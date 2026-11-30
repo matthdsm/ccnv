@@ -555,6 +555,39 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 ):
                     self.assertEqual(cfg_mod.available_cpu_count(), expected)
 
+            cg_root = root / "cgroup_tree"
+            (cg_root / "jobs" / "build").mkdir(parents=True)
+            proc_cg = root / "proc_self_cgroup"
+            proc_cg.write_text("0::/jobs/build\n", encoding="utf-8")
+            (cg_root / "jobs" / "cpu.max").write_text(
+                "400000 100000\n", encoding="utf-8"
+            )
+            (cg_root / "jobs" / "build" / "cpu.max").write_text(
+                "200000 100000\n", encoding="utf-8"
+            )
+
+            def _raise_perm() -> int:
+                raise PermissionError("EPERM")
+
+            with (
+                patch.object(cfg_mod.os, "process_cpu_count", _raise_perm, create=True),
+                patch.object(
+                    cfg_mod.os,
+                    "sched_getaffinity",
+                    lambda _pid: set(range(8)),
+                    create=True,
+                ),
+                patch.object(
+                    cfg_mod, "_CGROUP_CPU_MAX", cg_root / "cpu.max", create=True
+                ),
+                patch.object(cfg_mod, "_PROC_SELF_CGROUP", proc_cg, create=True),
+            ):
+                self.assertEqual(cfg_mod.available_cpu_count(), 2)
+                (cg_root / "jobs" / "cpu.max").write_text(
+                    "100000 100000\n", encoding="utf-8"
+                )
+                self.assertEqual(cfg_mod.available_cpu_count(), 1)
+
         import numpy as np
         import threadpoolctl
 
@@ -633,6 +666,34 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
         self.assertTrue(
             all(2 in lims for lims in matmul_limits),
             f"Expected Gram and loading @ products to run under limit 2, got {matmul_limits}",
+        )
+
+        backing = np.array([[10.0], [20.0], [30.0]], dtype=np.float32)
+        zero_pca = pca_mod.WhitenedPCAResult(
+            mean_rate=np.array([0.0, 1.0], dtype=np.float32),
+            loadings=np.empty((0, 1), dtype=np.float32),
+            singular_values=np.empty(0, dtype=np.float64),
+            mp_sigma=0.0,
+            scores=np.empty((0, 1), dtype=np.float64),
+        )
+        out_view = backing[1:]
+        shifted_out = pca_mod.reconstruct_whitened_pca_expected(
+            backing[:2],
+            np.array([False, True]),
+            zero_pca,
+            out=out_view,
+        )
+        self.assertIs(shifted_out, out_view)
+        np.testing.assert_allclose(
+            shifted_out, np.array([[0.0], [20.0]], dtype=np.float32)
+        )
+        inplace_buf = np.array([[10.0], [20.0]], dtype=np.float32)
+        inplace_res = pca_mod.reconstruct_whitened_pca_expected(
+            inplace_buf, np.array([False, True]), zero_pca, out=inplace_buf
+        )
+        self.assertIs(inplace_res, inplace_buf)
+        np.testing.assert_allclose(
+            inplace_res, np.array([[0.0], [20.0]], dtype=np.float32)
         )
 
 

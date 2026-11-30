@@ -346,6 +346,24 @@ def reconstruct_whitened_pca_expected(
         if u_count == 0:
             recon.fill(0.0)
             return recon
+        if np.shares_memory(out, exp_arr):
+            ar, ac = abs(out.strides[0]), abs(out.strides[1])
+            b = out.itemsize
+            disjoint = (
+                (n_bins <= 1 and (n_samples <= 1 or ac >= b))
+                or (n_samples <= 1 and ar >= b)
+                or (ac >= b and ar >= n_samples * ac)
+                or (ar >= b and ac >= n_bins * ar)
+            )
+            same_view = (
+                out.__array_interface__["data"][0]
+                == exp_arr.__array_interface__["data"][0]
+                and out.strides == exp_arr.strides
+                and out.dtype == exp_arr.dtype
+                and disjoint
+            )
+            if not same_view:
+                exp_arr = exp_arr.copy()
         recon[~mask] = 0.0
     else:
         recon = np.zeros((n_bins, n_samples), dtype=np.float32)
