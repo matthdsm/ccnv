@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -39,6 +41,72 @@ def _load_bump_module(repo_root: Path) -> ModuleType:
     return module
 
 
+def _load_update_genes_module(repo_root: Path) -> ModuleType:
+    script_path = repo_root / "scripts" / "update_genes.py"
+    spec = importlib.util.spec_from_file_location(
+        "ccnv_update_genes_script", script_path
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"failed to load module spec from {script_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _stage_synthetic_gene_sources(dest_dir: Path) -> dict[str, Path]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    hgnc = dest_dir / "hgnc.tsv"
+    hgnc.write_text(
+        "hgnc_id\tsymbol\tstatus\tlocus_group\tprev_symbol\tlocation\n"
+        "HGNC:1100\tBRCA1\tApproved\tprotein-coding gene\t\t17q21.31\n"
+        "HGNC:9118\tPMP22\tApproved\tprotein-coding gene\t\t17p12\n"
+        "HGNC:10853\tSHOX\tApproved\tprotein-coding gene\t\tXp22.33 and Yp11.2\n"
+        "HGNC:11387\tSRY\tApproved\tprotein-coding gene\t\tYp11.2\n",
+        encoding="utf-8",
+    )
+    dosage = dest_dir / "dosage.tsv"
+    dosage.write_text(
+        "#ClinGen Gene Curation\n"
+        "#Gene Symbol\tHGNC ID\tHaploinsufficiency Score\tTriplosensitivity Score\tGenomic Location\n"
+        "PMP22\tHGNC:9118\t3\t3\tchr17:15229779-15265357\n"
+        "SHOX\tHGNC:10853\t3\t3\tchrX:624344-659411\n",
+        encoding="utf-8",
+    )
+    validity = dest_dir / "validity.csv"
+    validity.write_text(
+        '"GENE SYMBOL","GENE ID (HGNC)","CLASSIFICATION"\n'
+        '"BRCA1","HGNC:1100","Definitive"\n',
+        encoding="utf-8",
+    )
+    gencc = dest_dir / "gencc.tsv"
+    gencc.write_text(
+        "gene_curie\tgene_symbol\tclassification_title\nHGNC:1100\tBRCA1\tDefinitive\n",
+        encoding="utf-8",
+    )
+    select = dest_dir / "select.txt"
+    select.write_text(
+        "0\tNM_007294.4\tchr17\t-\t43044294\t43125483\t43045677\t43124096\t23\t0,\t1,\t0\tBRCA1\n"
+        "0\tNM_000304.4\tchr17\t-\t15229778\t15265357\t15232000\t15264000\t5\t0,\t1,\t0\tPMP22\n"
+        "0\tNM_003140.3\tchrY\t-\t2786854\t2787682\t2786900\t2787600\t1\t0,\t1,\t0\tSRY\n",
+        encoding="utf-8",
+    )
+    curated = dest_dir / "curated.txt"
+    curated.write_text(
+        "0\tNM_000451.4\tchrY\t+\t624343\t659411\t625000\t658000\t6\t0,\t1,\t0\tSHOX\n"
+        "0\tNM_000451.4\tchrX\t+\t624343\t659411\t625000\t658000\t6\t0,\t1,\t0\tSHOX\n",
+        encoding="utf-8",
+    )
+    return {
+        "hgnc_complete": hgnc,
+        "clingen_dosage": dosage,
+        "clingen_validity": validity,
+        "gencc_submissions": gencc,
+        "ucsc_refseq_select": select,
+        "ucsc_refseq_curated": curated,
+    }
+
+
 def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
     rel_files = (
         "pyproject.toml",
@@ -49,6 +117,9 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
         "AGENTS.md",
         "CHANGELOG.md",
         "LICENSE.md",
+        "src/ccnv/io/cytoBand_hg38.gz",
+        "src/ccnv/io/genes_hg38.tsv.gz",
+        "src/ccnv/io/genes_hg38_provenance.json",
     )
     for rel in rel_files:
         src = repo_root / rel
@@ -96,11 +167,13 @@ def _ensure_unreleased_entry(changelog_path: Path, note_line: str) -> None:
 class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
     repo_root: Path
     bump_mod: ModuleType
+    genes_mod: ModuleType
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.repo_root = Path(__file__).resolve().parent.parent
         cls.bump_mod = _load_bump_module(cls.repo_root)
+        cls.genes_mod = _load_update_genes_module(cls.repo_root)
 
     def test_pixi_tasks_registered_and_dry_run_resolves(self) -> None:
         pyproject = tomllib.loads(
@@ -109,6 +182,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
         tasks = pyproject["tool"]["pixi"]["tasks"]
         self.assertEqual(tasks["bump-version"], "python scripts/bump.py version")
         self.assertEqual(tasks["bump-schema"], "python scripts/bump.py schema")
+        self.assertEqual(tasks["update-genes"], "python scripts/update_genes.py")
 
         pixi_bin = shutil.which("pixi")
         if pixi_bin is not None:
@@ -121,6 +195,10 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                     [pixi_bin, "run", "--no-config", "-n", "bump-schema", "3.0.0"],
                     "python scripts/bump.py schema 3.0.0",
                 ),
+                (
+                    [pixi_bin, "run", "--no-config", "-n", "update-genes"],
+                    "python scripts/update_genes.py",
+                ),
             ):
                 proc = subprocess.run(
                     cmd, cwd=self.repo_root, capture_output=True, text=True, check=False
@@ -132,6 +210,22 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _snapshot_repo_text_tree(self.repo_root, root)
+            src_overrides = _stage_synthetic_gene_sources(root / "_gene_sources")
+            self.genes_mod.update_bundled_genes(
+                root,
+                updated_date="2026-11-18",
+                source_overrides=src_overrides,
+                min_expected_genes=3,
+            )
+            init_prov = json.loads(
+                (root / "src/ccnv/io/genes_hg38_provenance.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(init_prov["gene_count"], 5)
+            self.assertEqual(init_prov["unique_gene_symbols"], 4)
+            self.assertEqual(init_prov["contig_counts"]["chrX"], 1)
+            self.assertEqual(init_prov["contig_counts"]["chrY"], 2)
             _ensure_unreleased_entry(root / "CHANGELOG.md", "Prepared 0.91.0 release.")
 
             out = io.StringIO()
@@ -200,10 +294,46 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
             )
 
             _ensure_unreleased_entry(root / "CHANGELOG.md", "Stabilized 99.0.0 API.")
+            # Cutting a new release without running update-genes since 0.91.0 must fail!
+            with self.assertRaisesRegex(
+                ValueError, "already consumed by release '0.91.0'"
+            ):
+                self.bump_mod.bump_version(root, "99.0.0", release_date="2026-12-01")
+
+            # Stale updated_date (>14 days before release_date) must also fail!
+            self.genes_mod.update_bundled_genes(
+                root,
+                updated_date="2026-10-01",
+                source_overrides=src_overrides,
+                min_expected_genes=3,
+            )
+            with self.assertRaisesRegex(ValueError, "stale relative to release date"):
+                self.bump_mod.bump_version(root, "99.0.0", release_date="2026-12-01")
+
+            # Refreshing bundled genes for the release date succeeds and stamps release_version
+            self.genes_mod.update_bundled_genes(
+                root,
+                updated_date="2026-12-01",
+                source_overrides=src_overrides,
+                min_expected_genes=3,
+            )
             ver_stable, _ = self.bump_mod.bump_version(
                 root, "99.0.0", release_date="2026-12-01"
             )
             self.assertEqual(ver_stable, "99.0.0")
+            prov_after = json.loads(
+                (root / "src/ccnv/io/genes_hg38_provenance.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(prov_after["release_version"], "99.0.0")
+            vis_stamped = (root / "docs/visualization.md").read_text(encoding="utf-8")
+            self.assertIn("## 1. What Is Visualized", vis_stamped)
+            self.assertIn("## 4. Bundled Gene Track Provenance", vis_stamped)
+            self.assertIn(
+                "| **Stamped Release Version** | `99.0.0` |",
+                vis_stamped,
+            )
             for doc_rel in ("README.md", "CHANGELOG.md", "docs/index.md"):
                 txt = (root / doc_rel).read_text(encoding="utf-8")
                 self.assertNotIn("active pre-1.0 alpha development", txt)
@@ -235,6 +365,22 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 root / "CHANGELOG.md",
                 f"Historical release using schema (`{orig_schema}`).",
             )
+            src_overrides = _stage_synthetic_gene_sources(root / "_gene_sources")
+            self.genes_mod.update_bundled_genes(
+                root,
+                updated_date="2026-11-18",
+                source_overrides=src_overrides,
+                min_expected_genes=3,
+            )
+            init_prov = json.loads(
+                (root / "src/ccnv/io/genes_hg38_provenance.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(init_prov["gene_count"], 5)
+            self.assertEqual(init_prov["unique_gene_symbols"], 4)
+            self.assertEqual(init_prov["contig_counts"]["chrX"], 1)
+            self.assertEqual(init_prov["contig_counts"]["chrY"], 2)
             self.bump_mod.bump_version(root, "0.91.0", release_date="2026-11-18")
             _ensure_unreleased_entry(
                 root / "CHANGELOG.md",
@@ -343,6 +489,15 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 os.chmod(target, 0o644)
 
             _ensure_unreleased_entry(root / "CHANGELOG.md", "Permission test entry.")
+            src_overrides = _stage_synthetic_gene_sources(root / "_gene_sources")
+            self.genes_mod.update_bundled_genes(
+                root,
+                updated_date="2026-11-29",
+                source_overrides=src_overrides,
+                min_expected_genes=3,
+            )
+            os.chmod(root / "src/ccnv/io/genes_hg38_provenance.json", 0o644)
+            os.chmod(root / "docs/visualization.md", 0o644)
             os.chmod(root / "CHANGELOG.md", 0o644)
 
             old_umask = os.umask(0o022)
@@ -504,6 +659,77 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 self.assertEqual(
                     out_file.read_text(encoding="utf-8").strip(), expected_tags
                 )
+
+            dev_proc = subprocess.run(
+                [bash_bin, "-eu", "-c", tag_script],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "GITHUB_OUTPUT": str(Path(tmpdir) / "dev.out"),
+                    "GITHUB_EVENT_NAME": "release",
+                    "EVENT_NAME": "release",
+                    "GITHUB_SHA": "deadbeef",
+                    "REPO_NAME": "matthdsm/ccnv",
+                    "RELEASE_TAG": "v0.92.0dev",
+                    "IS_PRERELEASE": "true",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(dev_proc.returncode, 0)
+            self.assertIn("Development version", dev_proc.stderr)
+
+            wheel_steps = jobs["wheel"]["steps"]
+            verify_step = next(
+                s
+                for s in wheel_steps
+                if s.get("name") == "Verify release tag and bundled gene provenance"
+            )
+            py_body = (
+                str(verify_step["run"])
+                .split("python - <<'PY'\n", 1)[1]
+                .rsplit("\nPY", 1)[0]
+            )
+            verify_py = textwrap.dedent(py_body)
+            work = Path(tmpdir) / "wheel_check"
+            (work / "src" / "ccnv" / "io").mkdir(parents=True)
+            gz_bytes = b"synthetic-gz"
+            gz_sha = hashlib.sha256(gz_bytes).hexdigest()
+            (work / "src" / "ccnv" / "io" / "genes_hg38.tsv.gz").write_bytes(gz_bytes)
+            (work / "pyproject.toml").write_text(
+                '[project]\nversion = "0.92.0dev"\n', encoding="utf-8"
+            )
+            (work / "src" / "ccnv" / "io" / "genes_hg38_provenance.json").write_text(
+                json.dumps({"bundle_sha256": gz_sha, "release_version": None}),
+                encoding="utf-8",
+            )
+            dev_py = subprocess.run(
+                [sys.executable, "-c", verify_py],
+                cwd=work,
+                env={**os.environ, "RELEASE_TAG": "v0.92.0dev"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(dev_py.returncode, 1)
+            self.assertIn("Development version", dev_py.stderr)
+
+            (work / "pyproject.toml").write_text(
+                '[project]\nversion = "1.2.0rc1"\n', encoding="utf-8"
+            )
+            (work / "src" / "ccnv" / "io" / "genes_hg38_provenance.json").write_text(
+                json.dumps({"bundle_sha256": gz_sha, "release_version": "1.2.0rc1"}),
+                encoding="utf-8",
+            )
+            ok_py = subprocess.run(
+                [sys.executable, "-c", verify_py],
+                cwd=work,
+                env={**os.environ, "RELEASE_TAG": "v1.2.0rc1"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_py.returncode, 0, msg=ok_py.stderr)
 
     def test_dockerfile_strips_rust_llvm_toolchain_and_enables_nonroot_read(
         self,

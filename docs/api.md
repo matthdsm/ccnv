@@ -19,7 +19,7 @@ flowchart TB
     ORCH --> QC["ccnv.qc (sample, reference, predict)"]
     ORCH --> REP["ccnv.report (bed, vcf, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, segmentation, prenatal_math, fragmentomics)"]
-    FEAT --> IO["ccnv.io (alignments, tracks, samplesheet, parquet)"]
+    FEAT --> IO["ccnv.io (alignments, tracks, genes, samplesheet, parquet)"]
     QC --> IO
     QC --> MOD["ccnv.models (config, domain, buffers, metadata, results, schemas, validation, exceptions)"]
     REP --> IO
@@ -173,6 +173,7 @@ flowchart TB
     PO_ANN --> PO_LOD["prenatal_origin.annotate_prenatal_origin_and_lod"]
     PO_LOD --> PO_5S["prenatal_origin.classify_segment_origin_5state"]
     R_PRD --> TR_CYTO["tracks.load_cytobands_track / tracks.load_default_cytobands_track"]
+    R_PRD --> TR_GENE["genes.load_genes_track / genes.load_default_genes_track"]
     R_PRD --> R_OUT["report.write_outputs"]
     R_OUT --> R_BED["bed.write_bins_bed_streaming / bed.write_segments_bed_streaming"]
     R_OUT --> R_VCF["vcf.write_bins_vcf / vcf.write_segments_vcf"]
@@ -222,7 +223,7 @@ Typer CLI application defining the four `ccnv` subcommands and runtime logging s
 - **`extract(alignment, prefix, bin_size, fasta, min_mapq, keep_duplicates, keep_secondary, keep_supplementary, allow_improper_pairs, all_contigs, threads, loglevel)`** — Typer command that builds an `ExtractConfig`, validates inputs, and invokes `ccnv.extract.run`.
 - **`reference(prefix, samplesheet, fasta, mode, prenatal_binsize, bin_size, all_contigs, autosomal_contig, sex_contig, sex_signal_contig, sex_cutoff, pca_components, max_batch_memory_mb, min_cohort_size, min_sex_group_size, qc_report, mappability, gc, min_mappability, threads, loglevel)`** — Typer command that validates CLI options, constructs a `ReferenceConfig`, and invokes `ccnv.reference.run`.
 - **`ref_qc(reference, prefix, loglevel)`** — Typer command that builds a `ReferenceQCConfig`, invokes `ccnv.ref_qc.run_reference_qc`, emits the verdict (`PASS`/`WARN`/`FAIL`) to `stderr`, and exits with code `0` even on `FAIL`.
-- **`predict(sample, reference, prefix, sex, penalty, z_threshold, ratio_threshold, min_reference_bins, mask_repeats, max_blacklist_gap, plot, cytobands, vcf, bins_vcf, threads, fasta, mappability, gc, min_mappability, mode, twins, loglevel)`** — Typer command that validates CLI options, constructs a `PredictConfig`, and invokes `ccnv.predict.run`.
+- **`predict(sample, reference, prefix, sex, penalty, z_threshold, ratio_threshold, min_reference_bins, mask_repeats, max_blacklist_gap, plot, cytobands, genes, vcf, bins_vcf, threads, fasta, mappability, gc, min_mappability, mode, twins, loglevel)`** — Typer command that validates CLI options, constructs a `PredictConfig`, and invokes `ccnv.predict.run`.
 - **`_version_callback(ctx, value)`** — Internal eager callback printing `ccnv <version>` to stdout and exiting cleanly before argument validation.
 - **`_build_version_option()`** — Internal factory compiling the eager `-v`/`--version` parameter through `typer.Option`.
 - **`_require_positive_float(value: float | None) -> float | None`** — Internal validator enforcing finite strictly positive numeric CLI options.
@@ -302,7 +303,7 @@ Immutable configuration dataclasses for read filters and the four CLI stages.
 - **`ExtractConfig`** — Dataclass holding input/output paths, bin size, thread budget, contig filtering, and `ReadFilters` for `extract`.
 - **`ReferenceConfig`** — Dataclass holding cohort samplesheet or FASTA inputs, track options, bin sizes, `--mode`, and output prefix for `reference`.
 - **`ReferenceQCConfig`** — Dataclass holding reference Parquet path, output prefix, and JSON flags for `ref-qc`.
-- **`PredictConfig`** — Dataclass holding sample/reference inputs, track overrides, caller/ploidy parameters, prenatal mode flags, output formats, and cytoband path for `predict`.
+- **`PredictConfig`** — Dataclass holding sample/reference inputs, track overrides, caller/ploidy parameters, prenatal mode flags, output formats, and optional cytoband and gene track paths for `predict`.
 - **`available_cpu_count() -> int`** — Resolves the process-available CPU thread budget (`DEFAULT_THREADS`) via `os.process_cpu_count()` (Python 3.13+), Linux cgroup v2 `_CGROUP_CPU_MAX` (`/sys/fs/cgroup/cpu.max`) clamped against `os.sched_getaffinity(0)`, and `os.cpu_count()` fallback clamped to $\ge 1$.
 - **`parquet_path(prefix: Path) -> Path`** — Resolves the canonical `<prefix>.ccnv` output Parquet path without duplicating suffixes.
 - **`_require_pos_int(val: object, name: str) -> None`** — Internal helper enforcing strictly positive integers.
@@ -314,6 +315,7 @@ Core biological domain entities and organism-agnostic chromosome naming utilitie
 
 - **`SamplesheetEntry`** — Dataclass representing a validated cohort samplesheet row (`filepath`, optional explicit `sex`, and optional prenatal `ff`).
 - **`Cytoband`** — Dataclass representing a parsed cytogenetic band (`contig`, `start`, `end`, `name`, `stain`) in 0-based half-open coordinates.
+- **`GeneInterval`** — Dataclass representing a canonical gene span (`contig`, `start`, `end`, `name`, `strand`) in 0-based half-open coordinates.
 - **`ContigLookup`** — Case- and prefix-insensitive contig name resolver handling UCSC `chr` vs plain naming across heterogeneous references.
   - **`ContigLookup.from_names(available)`** — Classmethod indexing an ordered iterable of available contig names in $O(1)$.
   - **`ContigLookup.resolve(contig: str) -> str | None`** — Resolves a candidate contig name to the authoritative reference contig name or returns `None`.
@@ -455,7 +457,16 @@ Ingestion of reference FASTA GC quantiles, BigWig mappability tracks, BED GC tra
 - **`load_cytobands_track(path, contig_lengths)`** — Parses standard UCSC cytoband BED/TSV files into ordered `Cytoband` records mapped to reference contigs.
 - **`load_default_cytobands_track(contig_lengths, *, target_contigs)`** — Returns bundled GRCh38 `Cytoband` records (optionally scoped to `target_contigs`) when at least one canonical chromosome matches exact GRCh38 base-pair length and zero canonical chromosomes conflict.
 - **`read_fasta_contigs(fasta_path, *, all_contigs)`** — Returns ordered `(contig, length)` mappings from `ccnv._core.read_fasta_contigs_core` filtered by canonical layout rules unless `all_contigs` is set, rejecting compressed inputs and enforcing `MAX_SCHEMA_CONTIGS` and `MAX_SCHEMA_COORD`.
-- **Internal track helpers** — `_has_gzip_magic`, `_ensure_uncompressed_file`, `_bin_weighted_mean`, `_extract_contig_grid`, `_load_bigwig_intervals`, `_compute_fasta_gc`, `_load_bed_gc`, `_classify_gc_source`, `_parse_cytoband_lines`, and `_load_bundled_hg38_cytobands` handle gzip header and uncompressed-file enforcement, interval weighting, streaming `.bgz`/`.bgzf` BED GC parsing, track format dispatch, and cached bundled cytoband loading.
+- **Internal track helpers** — `_has_gzip_magic`, `_ensure_uncompressed_file`, `_bin_weighted_mean`, `_extract_contig_grid`, `_load_bigwig_intervals`, `_compute_fasta_gc`, `_load_bed_gc`, `_classify_gc_source`, `_parse_cytoband_lines`, `_load_bundled_hg38_cytobands`, and `_matches_bundled_hg38_layout` handle gzip header and uncompressed-file enforcement, interval weighting, streaming `.bgz`/`.bgzf` BED GC parsing, track format dispatch, cached bundled cytoband loading, and canonical GRCh38 layout matching.
+
+### `ccnv.io.genes` (`src/ccnv/io/genes.py`)
+
+Ingestion of BED4+/TSV and GTF/GFF3 gene annotation tracks and bundled GRCh38 clinical/dosage-sensitive genes (`genes_hg38.tsv.gz` and `genes_hg38_provenance.json`).
+
+- **`BUNDLED_HG38_GENES_RESOURCE` / `BUNDLED_HG38_GENES_PROVENANCE_RESOURCE`** — Package resource filenames (`"genes_hg38.tsv.gz"` and `"genes_hg38_provenance.json"`) under `ccnv.io`.
+- **`load_genes_track(path, contig_lengths)`** — Parses plain or gzip/bgzip BED4+/TSV (0-based half-open) and GTF/GFF3 (1-based closed converted to 0-based half-open, preferring `gene` feature rows with transcript/exon span aggregation fallback) into sorted, contig-clamped `GeneInterval` records deduplicated by longest span per `(contig, name)`.
+- **`load_default_genes_track(contig_lengths, *, target_contigs)`** — Returns bundled GRCh38 clinical `GeneInterval` records (optionally scoped to `target_contigs`) when canonical chromosomes match exact GRCh38 base-pair lengths (`_load_bundled_hg38_cytobands`) with zero conflicting canonical chromosomes.
+- **Internal gene helpers** — `_normalize_strand`, `_clean_gene_name`, `_extract_gtf_gff_gene_name`, `_finalize_gene_intervals`, `_parse_bed_gene_lines`, `_parse_gtf_gff_gene_lines`, `_is_gtf_or_gff_path`, `_looks_like_gtf_gff_line`, and `_load_bundled_hg38_genes` normalize strand/symbol tokens, decode GTF/GFF3 attributes, sniff format headers, clamp/deduplicate intervals, and cache bundled GRCh38 clinical genes.
 
 ## 5. Statistical Kernels (`ccnv.stats`)
 
@@ -727,7 +738,7 @@ The `ccnv.report` package converts prediction results into indexed BED, VCFv4.2,
 
 ### `ccnv.report` (`src/ccnv/report/__init__.py`)
 
-- **`write_outputs(prefix, bins, segments, contig_lengths, plot, vcf, *, bins_vcf, threads, cytobands, z_threshold, ratio_threshold, prenatal_result, mode, qc_json_path)`** — Top-level report dispatcher orchestrating single-pass bgzipped/tabix BED export (`_bins.bed.gz`, `_segments.bed.gz`, `_calls.bed.gz`), optional VCFv4.2 output (`_segments.vcf.gz`, `_calls.vcf.gz`, plus `_bins.vcf.gz` with `--bins-vcf`), and interactive HTML rendering (`_plot.html`).
+- **`write_outputs(prefix, bins, segments, contig_lengths, plot, vcf, *, bins_vcf, threads, cytobands, genes, z_threshold, ratio_threshold, prenatal_result, mode, qc_json_path)`** — Top-level report dispatcher orchestrating single-pass bgzipped/tabix BED export (`_bins.bed.gz`, `_segments.bed.gz`, `_calls.bed.gz`), optional VCFv4.2 output (`_segments.vcf.gz`, `_calls.vcf.gz`, plus `_bins.vcf.gz` with `--bins-vcf`), and interactive HTML rendering (`_plot.html`).
 
 ### `ccnv.report._common` (`src/ccnv/report/_common.py`)
 
@@ -767,11 +778,11 @@ VCFv4.2 header generation and streaming variant record serialization (`<DEL>`, `
 - **`write_segments_vcf(gz_path, header, results, sample_name, *, calls_only, is_prenatal, contig_lengths, threads, segments_df)`** — Emits called CNV events (`_calls.vcf.gz`) or all segmented regions (`_segments.vcf.gz`) into VCFv4.2.
 - **Internal VCF helpers** — `_validate_vcf_sample_name`, `_fmt_vcf_float_expr`, `_extract_header_contigs`, and `_merge_vcf_contig_bounds` validate `#CHROM` sample identifiers, format float expressions, and merge VCF contig header lengths.
 
-### `ccnv.report.html` (`src/ccnv/report/html.py`, `src/ccnv/report/templates/genome_plot.html.j2`, `src/ccnv/report/templates/genome_plot.css`, `src/ccnv/report/templates/aberrations_table.js`, `src/ccnv/report/templates/genome_plot_viewer.js`)
+### `ccnv.report.html` (`src/ccnv/report/html.py`, `src/ccnv/report/templates/genome_plot.html.j2`, `src/ccnv/report/templates/genome_plot.css`, `src/ccnv/report/templates/gene_track.js`, `src/ccnv/report/templates/aberrations_table.js`, `src/ccnv/report/templates/genome_plot_viewer.js`)
 
-Self-contained offline Plotly genome browser generation (embedding bundled `plotly-gl2d-2.35.2.min.js.gz` inflated client-side via `DecompressionStream` and decomposed CSS/JS viewer assets) with M4 viewport-faithful bin decimation and optional UCSC cytoband ideogram tracks.
+Self-contained offline Plotly genome browser generation (embedding bundled `plotly-gl2d-2.35.2.min.js.gz` inflated client-side via `DecompressionStream` and decomposed CSS/JS viewer assets) with M4 viewport-faithful bin decimation, UCSC cytoband ideogram tracks, and synchronized clinical gene annotation tracks.
 
 - **`encode_b64(array)`** — Compacts typed numeric arrays as base64-encoded binary buffers for compact HTML embedding.
 - **`decimate_bins_m4(x, y, z, *, max_points, z_preserve)`** — Applies bounded M4 (`first`, `argmin`, `argmax`, `last` per bucket) and $\vert z \vert$-outlier decimation (`<= max_points`, default `DEFAULT_MAX_PLOT_BINS = 48_000`) across cumulative genome coordinates so full-genome interactive traces stay fast while preserving extreme peaks and troughs.
-- **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, interactive aberrations table metadata (`segment_cns`, `segment_qvals`, and prenatal `segment_mosaic_fracs`), high-contrast prenatal discordant highlights, optional cytoband tracks, and prenatal/QC header cards, then renders `genome_plot.html.j2` (with cached viewer CSS/JS assets via `_load_viewer_assets` and base64 `PLOTLY_BUNDLE_RESOURCE` at `PLOTLY_VERSION`) atomically to `<prefix>_plot.html`.
+- **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, genes, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, interactive aberrations table metadata (`segment_cns`, `segment_qvals`, and prenatal `segment_mosaic_fracs`), high-contrast prenatal discordant highlights, optional cytoband and columnar gene tracks (`genes`), and prenatal/QC header cards, then renders `genome_plot.html.j2` (with cached viewer CSS/JS assets via `_load_viewer_assets` and base64 `PLOTLY_BUNDLE_RESOURCE` at `PLOTLY_VERSION`) atomically to `<prefix>_plot.html`.
 - **Internal HTML helpers** — `_get_template`, `_load_viewer_assets`, `_load_plotly_gz_b64`, `_first_per_bucket`, `_map_contigs_to_indices`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 shell, decomposed CSS/JS asset, and gzipped Plotly bundle caching, M4 bucket indexing, and JSON-safe float sanitization.

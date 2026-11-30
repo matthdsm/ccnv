@@ -16,6 +16,7 @@ The `ccnv.io` package manages external format ingestion, genomic track loading, 
 - [`tracks.py:load_gc_track`](./tracks.py): Loads per-bin GC proportions, high-N masks, and 200 bp GC quantiles in a single pass from FASTA (`ccnv._core`), BigWig (`bigtools`), or tabular tracks.
 - [`tracks.py:load_mappability_track`](./tracks.py): Loads per-bin mappability scores from BigWig tracks via `bigtools` in `ccnv._core` (validating finite values lie in `[0.0, 1.0]`).
 - [`tracks.py:load_cytobands_track`](./tracks.py) & [`load_default_cytobands_track`](./tracks.py): Load UCSC cytoband intervals and Giemsa stain labels from `.txt`/`.bed`/`.tsv` (plain or `.gz`) files or auto-resolve bundled GRCh38 `cytoBand_hg38.gz` when canonical contig lengths match `hg38`.
+- [`genes.py:load_genes_track`](./genes.py) & [`load_default_genes_track`](./genes.py): Load gene intervals (`GeneInterval`) from BED4+/TSV or GTF/GFF3 files (plain or `.gz`/`.bgz`) or auto-resolve bundled GRCh38 clinical genes (`genes_hg38.tsv.gz`, tracked by `genes_hg38_provenance.json`) when canonical contig lengths match `hg38`.
 
 ## Invariants
 

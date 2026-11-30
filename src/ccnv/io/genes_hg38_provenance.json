@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.0.0",
+  "updated_date": "2026-11-30",
+  "release_version": null,
+  "genome_build": "GRCh38",
+  "license": "CC0-1.0 / Public Domain",
+  "bundle_resource": "src/ccnv/io/genes_hg38.tsv.gz",
+  "bundle_sha256": "a661c254b65bac19e3eb39b64fea3aa503a4de9ea0b4cb78ec95929dae56c50f",
+  "bundle_gzip_bytes": 84610,
+  "gene_count": 5956,
+  "unique_gene_symbols": 5952,
+  "category_counts": {
+    "clingen_dosage": 1180,
+    "clingen_validity": 2869,
+    "gencc": 5896,
+    "chry_msy_protein_coding": 43
+  },
+  "contig_counts": {
+    "chr1": 585,
+    "chr2": 420,
+    "chr3": 352,
+    "chr4": 235,
+    "chr5": 259,
+    "chr6": 295,
+    "chr7": 260,
+    "chr8": 200,
+    "chr9": 225,
+    "chr10": 224,
+    "chr11": 364,
+    "chr12": 316,
+    "chr13": 98,
+    "chr14": 192,
+    "chr15": 199,
+    "chr16": 259,
+    "chr17": 350,
+    "chr18": 85,
+    "chr19": 307,
+    "chr20": 162,
+    "chr21": 66,
+    "chr22": 138,
+    "chrX": 318,
+    "chrY": 47
+  },
+  "sources": [
+    {
+      "id": "clingen_dosage",
+      "name": "ClinGen Dosage Sensitivity Gene Curation List (GRCh38)",
+      "url": "https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv",
+      "license": "CC0-1.0",
+      "sha256": "a8bb804aea4e5f5d9630c36a88017f8de5fcd88344543dd4513662f3226fe75a",
+      "bytes": 249987,
+      "last_modified": "Mon, 30 Nov 2026 08:32:32 GMT",
+      "records_parsed": 1541
+    },
+    {
+      "id": "clingen_validity",
+      "name": "ClinGen Gene-Disease Validity Curations",
+      "url": "https://search.clinicalgenome.org/kb/gene-validity/download",
+      "license": "CC0-1.0",
+      "sha256": "5170c648e490569fd5ec60f7ee8e5c6e8d9a97069aa5eec61ee878ed37b57199",
+      "bytes": 1142445,
+      "last_modified": "Mon, 30 Nov 2026 16:49:55 GMT",
+      "records_parsed": 3741
+    },
+    {
+      "id": "gencc_submissions",
+      "name": "Gene Curation Coalition (GenCC) Curated Submissions",
+      "url": "https://search.thegencc.org/download/action/submissions-export-tsv",
+      "license": "CC0-1.0",
+      "sha256": "21367bbba6500e0910bd76330fd479a3d77a4ba965de959029c3669d3b152830",
+      "bytes": 27536251,
+      "last_modified": "Sun, 29 Nov 2026 06:03:30 GMT",
+      "records_parsed": 31856
+    },
+    {
+      "id": "hgnc_complete",
+      "name": "HGNC Complete Approved Human Gene Nomenclature Set",
+      "url": "https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt",
+      "license": "CC0-1.0",
+      "sha256": "46b83736ec351f15e22331575dce2f08416c5233765b26a08c65e6b42e56b651",
+      "bytes": 17037207,
+      "last_modified": "Mon, 23 Nov 2026 17:19:30 GMT",
+      "records_parsed": 45470
+    },
+    {
+      "id": "ucsc_refseq_select",
+      "name": "UCSC GRCh38 NCBI RefSeq Select / MANE Select Transcripts",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqSelect.txt.gz",
+      "license": "Public Domain",
+      "sha256": "c57ad06a75bf02c48a69ea233fa814e9f7d653b9b586d7f81435729cc1f49828",
+      "bytes": 2521395,
+      "last_modified": "Wed, 13 Aug 2025 15:30:41 GMT",
+      "records_parsed": 22438
+    },
+    {
+      "id": "ucsc_refseq_curated",
+      "name": "UCSC GRCh38 NCBI RefSeq Curated Transcripts",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqCurated.txt.gz",
+      "license": "Public Domain",
+      "sha256": "67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca",
+      "bytes": 4801131,
+      "last_modified": "Wed, 13 Aug 2025 15:30:40 GMT",
+      "records_parsed": 105019
+    }
+  ]
+}

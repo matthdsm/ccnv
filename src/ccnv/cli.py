@@ -598,6 +598,20 @@ def predict(
             ),
         ),
     ] = None,
+    genes: Annotated[
+        Path | None,
+        typer.Option(
+            "--genes",
+            exists=True,
+            file_okay=True,
+            dir_okay=False,
+            readable=True,
+            help=(
+                "Gene track file (.bed/.tsv/.gtf/.gff/.gff3, plain or .gz/.bgz) "
+                "to visualize in the HTML plot (overrides bundled GRCh38 clinical genes)"
+            ),
+        ),
+    ] = None,
     vcf: Annotated[
         bool,
         typer.Option(
@@ -666,6 +680,7 @@ def predict(
                 vcf=vcf,
                 bins_vcf=bins_vcf,
                 cytobands=cytobands,
+                genes=genes,
                 mappability=mappability,
                 gc=gc,
                 fasta=fasta,

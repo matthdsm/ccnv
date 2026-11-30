@@ -7,6 +7,12 @@ from ccnv.io.alignments import (
     scan_alignment_bins,
     validate_alignment_inputs,
 )
+from ccnv.io.genes import (
+    BUNDLED_HG38_GENES_PROVENANCE_RESOURCE,
+    BUNDLED_HG38_GENES_RESOURCE,
+    load_default_genes_track,
+    load_genes_track,
+)
 from ccnv.io.parquet import (
     filter_reference_branches,
     read_reference_parquet,
@@ -27,12 +33,16 @@ from ccnv.io.tracks import (
 )
 
 __all__ = [
+    "BUNDLED_HG38_GENES_PROVENANCE_RESOURCE",
+    "BUNDLED_HG38_GENES_RESOURCE",
     "ScanAlignmentResult",
     "alignment_format",
     "filter_reference_branches",
     "load_cytobands_track",
     "load_default_cytobands_track",
+    "load_default_genes_track",
     "load_gc_track",
+    "load_genes_track",
     "load_mappability_track",
     "load_samplesheet",
     "read_alignment_header",

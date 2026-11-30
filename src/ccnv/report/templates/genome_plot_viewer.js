@@ -108,10 +108,13 @@ const resolveCytoSpan = (ci, s, e) => {
   return first.shortLow === last.shortLow ? pFirst : `${pFirst}-${last.stripped}`;
 };
 
+const { hasGenes, resolveSegmentGenes, findGeneRange, buildGeneTraces, syncGeneLabelsForRange } =
+  initGeneTrack({ D, b64, offsets, escHtml, stripChr, contigMap, onError: err => reportInitError(err) });
+const geneAxisName = hasCyto ? "y3" : "y2";
+let geneLabelTraceIdx = -1;
+
 const parseSegZ = rawZ => (
-  rawZ === "+Inf" || rawZ === "Inf"
-    ? Infinity
-    : (rawZ === "-Inf" ? -Infinity : (typeof rawZ === "number" ? rawZ : null))
+  rawZ === "+Inf" || rawZ === "Inf" ? Infinity : (rawZ === "-Inf" ? -Infinity : (typeof rawZ === "number" ? rawZ : null))
 );
 const SEGMENTS = D.segments.map((seg, idx) => {
   const [ci, s, e, r, rawZ, bc] = seg;
@@ -121,7 +124,8 @@ const SEGMENTS = D.segments.map((seg, idx) => {
   const rawQv = D.segment_qvals[idx], qval = rawQv !== null && rawQv !== undefined ? Number(rawQv) : null;
   return {
     idx, ci, s, e, size: e - s, x0: offsets[ci] + s, x1: offsets[ci] + e, r, z, bc,
-    cyto: hasCyto ? resolveCytoSpan(ci, s, e) : "", origCall, rawCn, qval,
+    cyto: hasCyto ? resolveCytoSpan(ci, s, e) : "", genes: hasGenes ? resolveSegmentGenes(ci, s, e) : [],
+    origCall, rawCn, qval,
     rawDisc: isPrenatal && Boolean(seg[6]), impliedFF: isPrenatal ? seg[7] : null,
     expR: isPrenatal ? seg[8] : null, discReason: isPrenatal ? seg[9] : null,
     fragShortRatio: isPrenatal ? seg[10] : null, fragLLR: isPrenatal ? seg[11] : null,
@@ -130,30 +134,23 @@ const SEGMENTS = D.segments.map((seg, idx) => {
   };
 });
 
-const isDefaultThresholds = (zT, rT) => (
-  Math.abs(zT - D.z_thresh) < 1e-9 && Math.abs(rT - D.r_thresh) < 1e-9
-);
+const isDefaultThresholds = (zT, rT) => Math.abs(zT - D.z_thresh) < 1e-9 && Math.abs(rT - D.r_thresh) < 1e-9;
 
 const evaluateSegmentState = (seg, zT, rT, useInitialCalls) => {
   let activeCall = null;
-  if (useInitialCalls) {
-    activeCall = seg.origCall;
-  } else {
+  if (useInitialCalls) activeCall = seg.origCall;
+  else {
     const cls = classify(seg.r, seg.z, zT, rT);
     const cand = cls === 1 ? "gain" : (cls === -1 ? "loss" : null);
     if (cand !== null) {
-      if (seg.origCall !== null) {
-        activeCall = cand;
-      } else if (!(zT >= D.z_thresh && rT >= D.r_thresh) && seg.qval !== null && seg.qval <= 0.05) {
-        activeCall = cand;
-      }
+      if (seg.origCall !== null) activeCall = cand;
+      else if (!(zT >= D.z_thresh && rT >= D.r_thresh) && seg.qval !== null && seg.qval <= 0.05) activeCall = cand;
     }
   }
   let isDisc = false;
   if (seg.rawDisc) {
-    if (useInitialCalls || activeCall !== null) {
-      isDisc = true;
-    } else if (seg.origCall === null) {
+    if (useInitialCalls || activeCall !== null) isDisc = true;
+    else if (seg.origCall === null) {
       isDisc = (zT <= D.z_thresh && rT <= D.r_thresh)
         || (seg.z !== null && !Number.isNaN(seg.z) && Math.abs(seg.z) >= zT && Math.abs(seg.r) >= rT);
     }
@@ -166,66 +163,44 @@ const stainColor = {
   gpos75: "#525252", gpos100: "#1e293b", acen: "#dc2626", gvar: "#cbd5e1", stalk: "#94a3b8"
 };
 
-const baseShapes = [];
-const tickVals = [];
-const tickText = [];
+const baseShapes = [], tickVals = [], tickText = [];
 for (let i = 0; i < D.contigs.length; i++) {
-  const x0 = offsets[i];
-  const x1 = x0 + D.lengths[i];
+  const x0 = offsets[i], x1 = x0 + D.lengths[i];
   tickVals.push(0.5 * (x0 + x1));
   tickText.push(escHtml(D.contigs[i]));
   if (i % 2 === 1) {
-    baseShapes.push({
-      type: "rect", xref: "x", yref: "y", x0, x1, y0: -2.5, y1: 2.5,
-      fillcolor: "#f8fafc", line: { width: 0 }, layer: "below"
-    });
+    baseShapes.push({ type: "rect", xref: "x", yref: "y", x0, x1, y0: -2.5, y1: 2.5, fillcolor: "#f8fafc", line: { width: 0 }, layer: "below" });
+    if (hasGenes) baseShapes.push({ type: "rect", xref: "x", yref: geneAxisName, x0, x1, y0: 0, y1: 1, fillcolor: "#f8fafc", line: { width: 0 }, layer: "below" });
   }
-  if (i > 0) {
-    baseShapes.push({
-      type: "line", xref: "x", yref: "paper", x0, x1: x0, y0: 0, y1: 1,
-      line: { color: "#e2e8f0", width: 1 }, layer: "below"
-    });
-  }
+  if (i > 0) baseShapes.push({ type: "line", xref: "x", yref: "paper", x0, x1: x0, y0: 0, y1: 1, line: { color: "#e2e8f0", width: 1 }, layer: "below" });
 }
+if (hasGenes) baseShapes.push({ type: "line", xref: "x", yref: geneAxisName, x0: 0, x1: totalLen, y0: 1, y1: 1, line: { color: "#e2e8f0", width: 1 }, layer: "below" });
 
 const effFF = D.prenatal ? (D.prenatal.effective_ff ?? D.prenatal.active_ff) : 0;
 if (typeof effFF === "number" && effFF > 0 && D.contigs.length > 0) {
-  const posRef = Math.log2(1 + 0.5 * effFF);
-  const negRef = Math.log2(Math.max(1e-4, 1 - 0.5 * effFF));
-  const dipSpans = [];
+  const posRef = Math.log2(1 + 0.5 * effFF), negRef = Math.log2(Math.max(1e-4, 1 - 0.5 * effFF)), dipSpans = [];
   for (let i = 0; i < D.contigs.length; i++) {
     if (String(D.contigs[i]).replace(/^chr/i, "").toUpperCase() === "Y") continue;
-    const sx0 = offsets[i];
-    const sx1 = sx0 + D.lengths[i];
-    if (dipSpans.length > 0 && dipSpans[dipSpans.length - 1][1] === sx0) {
-      dipSpans[dipSpans.length - 1][1] = sx1;
-    } else {
-      dipSpans.push([sx0, sx1]);
-    }
+    const sx0 = offsets[i], sx1 = sx0 + D.lengths[i];
+    if (dipSpans.length > 0 && dipSpans[dipSpans.length - 1][1] === sx0) dipSpans[dipSpans.length - 1][1] = sx1;
+    else dipSpans.push([sx0, sx1]);
   }
   for (const [sx0, sx1] of dipSpans) {
     for (const yVal of [posRef, negRef]) {
-      baseShapes.push({
-        type: "line", xref: "x", yref: "y", x0: sx0, x1: sx1, y0: yVal, y1: yVal,
-        line: { color: "#9333ea", width: 1.5, dash: "dash" }, layer: "below"
-      });
+      baseShapes.push({ type: "line", xref: "x", yref: "y", x0: sx0, x1: sx1, y0: yVal, y1: yVal, line: { color: "#9333ea", width: 1.5, dash: "dash" }, layer: "below" });
     }
   }
 }
 
-const cytoX = [];
-const cytoY = [];
-const cytoText = [];
+const cytoX = [], cytoY = [], cytoText = [];
 if (hasCyto) {
   for (const [ci, s, e, name, stain] of D.cytobands) {
-    const x0 = offsets[ci] + s;
-    const x1 = offsets[ci] + e;
+    const x0 = offsets[ci] + s, x1 = offsets[ci] + e;
     baseShapes.push({
       type: "rect", xref: "x", yref: "y2", x0, x1, y0: 0.15, y1: 0.85,
       fillcolor: stainColor[stain] || "#e2e8f0", line: { color: "#64748b", width: 0.5 }, layer: "above"
     });
-    cytoX.push(0.5 * (x0 + x1));
-    cytoY.push(0.5);
+    cytoX.push(0.5 * (x0 + x1)); cytoY.push(0.5);
     cytoText.push(`${escHtml(D.contigs[ci])}${escHtml(name)} (${s.toLocaleString()}-${e.toLocaleString()}, ${escHtml(stain)})`);
   }
 }
@@ -242,14 +217,12 @@ const mkLines = (name, x, y, text, color, width) => ({
 const clsBuf = new Int8Array(N);
 let binTraceIdx = [new Uint32Array(0), new Uint32Array(0), new Uint32Array(0)];
 
-const buildTraces = (zT, rT) => {
+const buildTraces = (zT, rT, xRange = [0, totalLen]) => {
   let n0 = 0, n1 = 0, nNeg = 0;
   for (let i = 0; i < N; i++) {
     const c = classify(binR[i], binZ[i], zT, rT);
     clsBuf[i] = c;
-    if (c === 1) n1++;
-    else if (c === -1) nNeg++;
-    else n0++;
+    if (c === 1) n1++; else if (c === -1) nNeg++; else n0++;
   }
 
   const x0Arr = new Float64Array(n0), y0Arr = new Float32Array(n0), i0Arr = new Uint32Array(n0);
@@ -259,43 +232,39 @@ const buildTraces = (zT, rT) => {
   let p0 = 0, p1 = 0, pNeg = 0;
   for (let i = 0; i < N; i++) {
     const c = clsBuf[i];
-    if (c === 1) {
-      x1Arr[p1] = binX[i]; y1Arr[p1] = binY[i]; i1Arr[p1] = i; p1++;
-    } else if (c === -1) {
-      xNegArr[pNeg] = binX[i]; yNegArr[pNeg] = binY[i]; iNegArr[pNeg] = i; pNeg++;
-    } else {
-      x0Arr[p0] = binX[i]; y0Arr[p0] = binY[i]; i0Arr[p0] = i; p0++;
-    }
+    if (c === 1) { x1Arr[p1] = binX[i]; y1Arr[p1] = binY[i]; i1Arr[p1] = i; p1++; }
+    else if (c === -1) { xNegArr[pNeg] = binX[i]; yNegArr[pNeg] = binY[i]; iNegArr[pNeg] = i; pNeg++; }
+    else { x0Arr[p0] = binX[i]; y0Arr[p0] = binY[i]; i0Arr[p0] = i; p0++; }
   }
   binTraceIdx = [i0Arr, i1Arr, iNegArr];
 
   const segBuckets = {
-    neutral: { x: [], y: [], t: [] },
-    gain: { x: [], y: [], t: [] },
-    loss: { x: [], y: [], t: [] },
-    disc: { x: [], y: [], t: [] }
+    neutral: { x: [], y: [], t: [] }, gain: { x: [], y: [], t: [] },
+    loss: { x: [], y: [], t: [] }, disc: { x: [], y: [], t: [] }
   };
-  const pushSeg = (b, x0, x1, y, h) => {
-    b.x.push(x0, x1, null); b.y.push(y, y, null); b.t.push(h, h, "");
-  };
+  const pushSeg = (b, x0, x1, y, h) => { b.x.push(x0, x1, null); b.y.push(y, y, null); b.t.push(h, h, ""); };
+  const activeSegByContig = new Map();
 
   const useInitialCalls = isDefaultThresholds(zT, rT);
   for (let idx = 0; idx < SEGMENTS.length; idx++) {
     const seg = SEGMENTS[idx];
-    const { ci, s, e, r, z, bc, x0, x1, impliedFF, expR, discReason, fragShortRatio, fragLLR, originCall } = seg;
+    const { ci, s, e, r, z, bc, x0, x1, genes, impliedFF, expR, discReason, fragShortRatio, fragLLR, originCall } = seg;
     const { activeCall, isDisc } = evaluateSegmentState(seg, zT, rT, useInitialCalls);
+    if (hasGenes && (activeCall !== null || isDisc)) {
+      let cSegs = activeSegByContig.get(ci);
+      if (!cSegs) { cSegs = []; activeSegByContig.set(ci, cSegs); }
+      cSegs.push({ s, e, activeCall, isDisc });
+    }
     const yClip = clampY(r);
-    const zDisp = z === null || Number.isNaN(z)
-      ? "N/A"
-      : (Number.isFinite(z) ? z.toFixed(2) : (z > 0 ? "+Inf" : "-Inf"));
+    const zDisp = z === null || Number.isNaN(z) ? "N/A" : (Number.isFinite(z) ? z.toFixed(2) : (z > 0 ? "+Inf" : "-Inf"));
     let h = `${escHtml(D.contigs[ci])}:${s.toLocaleString()}-${e.toLocaleString()} (${bc} bins)<br>Segment Log2R: ${r.toFixed(3)} | Z: ${zDisp}`;
+    if (hasGenes && genes.length > 0) {
+      const gPrev = genes.slice(0, 6).map(escHtml).join(", ");
+      h += `<br>Genes (${genes.length}): ${gPrev}${genes.length > 6 ? ` (+${genes.length - 6})` : ""}`;
+    }
     const fragParts = [];
-    if (fragShortRatio !== null && fragShortRatio !== undefined) {
-      fragParts.push(`Short Frag: ${(Number(fragShortRatio) * 100).toFixed(1)}%`);
-    }
-    if (fragLLR !== null && fragLLR !== undefined) {
-      fragParts.push(`LLR_size: ${Number(fragLLR).toFixed(2)}`);
-    }
+    if (fragShortRatio !== null && fragShortRatio !== undefined) fragParts.push(`Short Frag: ${(Number(fragShortRatio) * 100).toFixed(1)}%`);
+    if (fragLLR !== null && fragLLR !== undefined) fragParts.push(`LLR_size: ${Number(fragLLR).toFixed(2)}`);
     if (fragParts.length > 0 || originCall) {
       h += `<br>${fragParts.join(" | ")}${originCall ? (fragParts.length > 0 ? ` (${escHtml(originCall)})` : `Origin: ${escHtml(originCall)}`) : ""}`;
     }
@@ -304,13 +273,9 @@ const buildTraces = (zT, rT) => {
       if (expR !== null && expR !== undefined) h += ` | Expected: ${Number(expR).toFixed(3)}`;
       if (impliedFF !== null && impliedFF !== undefined) h += ` | Implied FF: ${(Number(impliedFF) * 100).toFixed(1)}%`;
       pushSeg(segBuckets.disc, x0, x1, yClip, h);
-    } else if (activeCall === "gain") {
-      pushSeg(segBuckets.gain, x0, x1, yClip, h);
-    } else if (activeCall === "loss") {
-      pushSeg(segBuckets.loss, x0, x1, yClip, h);
-    } else {
-      pushSeg(segBuckets.neutral, x0, x1, yClip, h);
-    }
+    } else if (activeCall === "gain") pushSeg(segBuckets.gain, x0, x1, yClip, h);
+    else if (activeCall === "loss") pushSeg(segBuckets.loss, x0, x1, yClip, h);
+    else pushSeg(segBuckets.neutral, x0, x1, yClip, h);
   }
 
   const traces = [
@@ -333,9 +298,15 @@ const buildTraces = (zT, rT) => {
       text: cytoText, hoverinfo: "text", marker: { size: 8, opacity: 0 }, showlegend: false
     });
   }
+  if (hasGenes) {
+    const gTraces = buildGeneTraces(activeSegByContig, xRange, geneAxisName, plotEl);
+    for (let k = 0; k < gTraces.length; k++) traces.push(gTraces[k]);
+    geneLabelTraceIdx = traces.length - 1;
+  }
   return traces;
 };
 
+const yDomain = hasCyto && hasGenes ? [0.25, 0.91] : (hasCyto ? [0, 0.90] : (hasGenes ? [0.25, 1] : [0, 1]));
 const layout = {
   margin: { l: 55, r: 20, t: 12, b: 55 },
   dragmode: "pan",
@@ -343,18 +314,24 @@ const layout = {
   shapes: baseShapes,
   xaxis: {
     range: [0, totalLen], tickvals: tickVals, ticktext: tickText, tickangle: 45,
+    anchor: hasGenes ? geneAxisName : "y",
     zeroline: false, showgrid: false, title: { text: "Chromosome / Genomic Position", standoff: 10 }
   },
   yaxis: {
-    domain: hasCyto ? [0, 0.90] : [0, 1], range: [-Y_LIM, Y_LIM],
-    fixedrange: true,
+    domain: yDomain, range: [-Y_LIM, Y_LIM], fixedrange: true,
     title: "Log2 Ratio", zeroline: true, zerolinecolor: "#64748b", gridcolor: "#f1f5f9"
   }
 };
 if (hasCyto) {
   layout.yaxis2 = {
-    domain: [0.92, 1], range: [0, 1], fixedrange: true, showticklabels: false,
+    domain: hasGenes ? [0.93, 1] : [0.92, 1], range: [0, 1], fixedrange: true, showticklabels: false,
     showgrid: false, zeroline: false, title: { text: "Band", font: { size: 10 } }
+  };
+}
+if (hasGenes) {
+  layout[hasCyto ? "yaxis3" : "yaxis2"] = {
+    domain: [0, 0.22], range: [0, 1], fixedrange: true, showticklabels: false,
+    showgrid: false, zeroline: false, title: { text: "Genes", font: { size: 10 } }
   };
 }
 
@@ -364,20 +341,26 @@ const errEl = document.getElementById("search-err");
 const config = { responsive: true, scrollZoom: true, displaylogo: false };
 
 let plotMounted = false;
+const currentXRange = () => plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || layout.xaxis.range || [0, totalLen];
+const syncGenes = r => {
+  if (hasGenes && plotMounted && geneLabelTraceIdx >= 0) syncGeneLabelsForRange(plotEl, r, geneLabelTraceIdx);
+};
 const resizePlot = () => {
   if (typeof Plotly !== "undefined" && Plotly.Plots && typeof Plotly.Plots.resize === "function") {
-    Plotly.Plots.resize(plotEl);
+    Promise.resolve(Plotly.Plots.resize(plotEl)).then(() => syncGenes(currentXRange())).catch(reportInitError);
   }
 };
 const zoomToSegment = (x0, x1) => {
   if (typeof Plotly !== "undefined") {
     if (errEl) errEl.textContent = "";
+    layout.xaxis.range = [x0, x1];
     Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
+    syncGenes([x0, x1]);
   }
 };
 
 const { updateAberrationsTable } = initAberrationsTable({
-  D, SEGMENTS, offsets, hasCyto, isPrenatal, escHtml, isDefaultThresholds,
+  D, SEGMENTS, offsets, hasCyto, hasGenes, isPrenatal, escHtml, isDefaultThresholds,
   evaluateSegmentState, isPlotMounted: () => plotMounted, resizePlot, zoomToSegment
 });
 
@@ -407,6 +390,16 @@ const attachHoverHandlers = () => {
   plotEl.on("plotly_unhover", () => {
     tooltipEl.style.display = "none";
   });
+  plotEl.on("plotly_relayout", ev => {
+    if (!hasGenes || !ev) return;
+    let nx0 = null, nx1 = null;
+    if (Array.isArray(ev["xaxis.range"])) [nx0, nx1] = ev["xaxis.range"];
+    else if (ev["xaxis.range[0]"] !== undefined && ev["xaxis.range[1]"] !== undefined) {
+      nx0 = Number(ev["xaxis.range[0]"]); nx1 = Number(ev["xaxis.range[1]"]);
+    } else if (ev["xaxis.autorange"]) { nx0 = 0; nx1 = totalLen; }
+    else if (ev.autosize || ev.width !== undefined || ev.height !== undefined) [nx0, nx1] = currentXRange();
+    if (nx0 !== null && nx1 !== null) { layout.xaxis.range = [nx0, nx1]; syncGenes([nx0, nx1]); }
+  });
 };
 
 const renderPlotError = detail => {
@@ -427,8 +420,9 @@ const updateThresholds = () => {
   tooltipEl.style.display = "none";
   updateAberrationsTable(zT, rT, false);
   if (plotMounted) {
-    layout.xaxis.range = plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || [0, totalLen];
-    Promise.resolve(Plotly.react(plotEl, buildTraces(zT, rT), layout, config)).catch(reportInitError);
+    const curRange = plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || [0, totalLen];
+    layout.xaxis.range = curRange;
+    Promise.resolve(Plotly.react(plotEl, buildTraces(zT, rT, curRange), layout, config)).catch(reportInitError);
   }
 };
 
@@ -502,7 +496,9 @@ const mountPlot = () => {
 
   const zoomRange = (x0, x1) => {
     errEl.textContent = "";
+    layout.xaxis.range = [x0, x1];
     Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
+    syncGenes([x0, x1]);
   };
 
   document.getElementById("search-form").addEventListener("submit", () => {
@@ -531,21 +527,24 @@ const mountPlot = () => {
     }
     if (hasCyto) {
       const spanRange = findCytoSpanRange(q);
-      if (spanRange) {
-        zoomRange(spanRange[0], spanRange[1]);
-        return;
-      }
+      if (spanRange) { zoomRange(spanRange[0], spanRange[1]); return; }
+    }
+    if (hasGenes) {
+      const geneRange = findGeneRange(q);
+      if (geneRange) { zoomRange(geneRange[0], geneRange[1]); return; }
     }
     errEl.textContent = "Region not found";
   });
 
   document.getElementById("reset-btn").addEventListener("click", () => {
     document.getElementById("coord-input").value = "";
+    layout.xaxis.range = [0, totalLen];
     Plotly.relayout(plotEl, { "xaxis.range": [0, totalLen] });
+    syncGenes([0, totalLen]);
     errEl.textContent = "";
   });
 
-  return Plotly.newPlot(plotEl, buildTraces(initZ, initR), layout, config).then(res => {
+  return Plotly.newPlot(plotEl, buildTraces(initZ, initR, [0, totalLen]), layout, config).then(res => {
     plotMounted = true;
     attachHoverHandlers();
     return res;

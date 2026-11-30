@@ -46,6 +46,22 @@
             CYTOBANDS_PATH=cytobands.bed;
         fi;
     #end if
+    #if str($deliverables.plot) == "--plot" and $deliverables.genes:
+        #if $deliverables.genes.is_of_type("gtf"):
+            #set $genes_ext = "gtf"
+        #elif $deliverables.genes.is_of_type("gff3") or $deliverables.genes.is_of_type("gff"):
+            #set $genes_ext = "gff3"
+        #else:
+            #set $genes_ext = "bed"
+        #end if
+        if gzip -t '$deliverables.genes' 2>/dev/null; then
+            ln -s '$deliverables.genes' genes.${genes_ext}.gz;
+            GENES_PATH=genes.${genes_ext}.gz;
+        else
+            ln -s '$deliverables.genes' genes.${genes_ext};
+            GENES_PATH=genes.${genes_ext};
+        fi;
+    #end if
     cmd=(
         ccnv predict '$sample_input' reference.ccnv
         --prefix out_pred
@@ -71,6 +87,9 @@
     );
     #if str($deliverables.plot) == "--plot" and $deliverables.cytobands:
         cmd+=(--cytobands "\$CYTOBANDS_PATH");
+    #end if
+    #if str($deliverables.plot) == "--plot" and $deliverables.genes:
+        cmd+=(--genes "\$GENES_PATH");
     #end if
     cmd+=($deliverables.vcf $deliverables.bins_vcf);
     @FASTA_ARG@
@@ -111,8 +130,9 @@
             <param argument="--max-blacklist-gap" type="integer" value="2000000" min="0" label="Maximum masked gap (bp)" help="Contig gaps exceeding this span split segments into separate euchromatic arm blocks."/>
         </section>
         <section name="deliverables" title="Output deliverables" expanded="false">
-            <param argument="--plot" type="boolean" truevalue="--plot" falsevalue="--no-plot" checked="true" label="Generate self-contained offline HTML genome plot" help="Embeds bundled Plotly WebGL, GRCh38/custom cytobands, and a collapsible aberrations table with &lt;sample&gt;_aberrations.tsv export."/>
+            <param argument="--plot" type="boolean" truevalue="--plot" falsevalue="--no-plot" checked="true" label="Generate self-contained offline HTML genome plot" help="Embeds bundled Plotly WebGL, GRCh38/custom cytobands, GRCh38/custom gene annotations, and a collapsible aberrations table with &lt;sample&gt;_aberrations.tsv export."/>
             <param argument="--cytobands" type="data" format="bed,tabular,txt" optional="true" label="Custom cytoband track (optional)" help="UCSC cytoband BED/TSV (plain or gzipped), overriding bundled GRCh38 cytobands when plotting."/>
+            <param argument="--genes" type="data" format="bed,tabular,txt,gtf,gff,gff3" optional="true" label="Custom gene annotation track (optional)" help="Gene BED4+/TSV or GTF/GFF3 (plain or gzipped), overriding bundled GRCh38 clinical genes when plotting."/>
             <param argument="--vcf" type="boolean" truevalue="--vcf" falsevalue="--no-vcf" checked="true" label="Write VCFv4.2 segment and call outputs"/>
             <param argument="--bins-vcf" type="boolean" truevalue="--bins-vcf" falsevalue="--no-bins-vcf" checked="false" label="Write per-bin VCFv4.2 output (requires VCF output)"/>
         </section>
@@ -161,7 +181,7 @@ In ``prenatal`` mode, it additionally computes fused multi-modal fetal fraction 
 - **Bins / Segments / Calls BED**: Decompressed 0-based half-open BED tables for downstream Galaxy workflows.
 - **Segments / Calls / Bins VCF**: Bgzipped VCFv4.2 deliverables when ``--vcf`` (and optionally ``--bins-vcf``) is enabled.
 - **Prediction QC JSON**: Sample QC, fragmentomics summary, and prenatal metrics.
-- **Genome Plot HTML**: Self-contained offline Plotly WebGL CNV viewer with UCSC cytoband ideogram track and collapsible aberrations table (with filter pills, sortable columns, click-to-zoom, and ``<sample>_aberrations.tsv`` export).
+- **Genome Plot HTML**: Self-contained offline Plotly WebGL CNV viewer with UCSC cytoband ideogram track, synchronized clinical gene track, and collapsible aberrations table (with filter pills, sortable columns, click-to-zoom, and ``<sample>_aberrations.tsv`` export).
     ]]></help>
     <expand macro="citations"/>
 </tool>

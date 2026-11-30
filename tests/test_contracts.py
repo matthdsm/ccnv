@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import importlib.resources
 import io
+import json
 import os
 import shutil
 import stat
@@ -192,14 +193,40 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertEqual(len(by_contig), 711)
         self.assertEqual(sum(len(v) for v in by_contig.values()), 1_549)
         self.assertEqual(sum(1 for c in hg38_lengths if is_canonical_contig(c)), 24)
+
+        genes_res = importlib.resources.files("ccnv.io").joinpath("genes_hg38.tsv.gz")
+        prov_res = importlib.resources.files("ccnv.io").joinpath(
+            "genes_hg38_provenance.json"
+        )
+        self.assertTrue(genes_res.is_file())
+        self.assertTrue(prov_res.is_file())
+        prov = json.loads(prov_res.read_text(encoding="utf-8"))
+        self.assertEqual(
+            hashlib.sha256(genes_res.read_bytes()).hexdigest(),
+            prov["bundle_sha256"],
+        )
+        vis_doc = (self.repo_root / "docs" / "visualization.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("## 4. Bundled Gene Track Provenance", vis_doc)
+        self.assertIn(str(prov["bundle_sha256"]), vis_doc)
+        self.assertFalse((self.repo_root / "docs" / "gene_provenance.md").exists())
+
         git_bin = shutil.which("git")
         if git_bin is not None and (self.repo_root / ".git").exists():
-            proc = subprocess.run(
-                [git_bin, "check-ignore", "-q", "src/ccnv/io/cytoBand_hg38.gz"],
-                cwd=self.repo_root,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 1)
+            for tracked_rel in (
+                "src/ccnv/io/cytoBand_hg38.gz",
+                "src/ccnv/io/genes_hg38.tsv.gz",
+                "src/ccnv/io/genes_hg38_provenance.json",
+                "src/ccnv/report/templates/gene_track.js",
+                "docs/visualization.md",
+            ):
+                proc = subprocess.run(
+                    [git_bin, "check-ignore", "-q", tracked_rel],
+                    cwd=self.repo_root,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 1, msg=tracked_rel)
 
     def test_bundled_plotly_gz_resource_packaged_inside_ccnv_report(self) -> None:
         for mod in (report_mod, html_mod):
@@ -274,9 +301,12 @@ class TestPackagingContracts(unittest.TestCase):
             "src/ccnv/report/plotly-gl2d-2.35.2.min.js.gz",
             "src/ccnv/report/templates/genome_plot.html.j2",
             "src/ccnv/report/templates/genome_plot.css",
+            "src/ccnv/report/templates/gene_track.js",
             "src/ccnv/report/templates/aberrations_table.js",
             "src/ccnv/report/templates/genome_plot_viewer.js",
             "src/ccnv/io/cytoBand_hg38.gz",
+            "src/ccnv/io/genes_hg38.tsv.gz",
+            "src/ccnv/io/genes_hg38_provenance.json",
         ):
             self.assertIn(required_rel, rel_members)
 

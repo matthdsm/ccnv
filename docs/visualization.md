@@ -1,6 +1,6 @@
 # Visualization Overview
 
-`ccnv predict` generates a self-contained, offline interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched with cytogenetic bands automatically on GRCh38/`hg38` samples or via `--cytobands`). Rendered by `render_genome_plot` ([API Reference](api.md)), the viewer embeds a vendored, gzip-compressed Plotly.js (`2.35.2` `gl2d`) bundle inflated client-side via `DecompressionStream("gzip")` (supported in Chrome 80+, Edge 80+, Safari 16.4+, and Firefox 113+) alongside base64-encoded sample coordinates, copy-number signals, segment calls, and optional prenatal metrics inside a single HTML file with no backend server or internet/CDN requests.
+`ccnv predict` generates a self-contained, offline interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched automatically on GRCh38/`hg38` samples with cytogenetic bands and curated clinical genes, or overridden via `--cytobands` and `--genes`). Rendered by `render_genome_plot` ([API Reference](api.md)), the viewer embeds a vendored, gzip-compressed Plotly.js (`2.35.2` `gl2d`) bundle inflated client-side via `DecompressionStream("gzip")` (supported in Chrome 80+, Edge 80+, Safari 16.4+, and Firefox 113+) alongside base64-encoded sample coordinates, copy-number signals, segment calls, gene annotations, and optional prenatal metrics inside a single HTML file with no backend server or internet/CDN requests.
 
 ```mermaid
 flowchart LR
@@ -8,6 +8,7 @@ flowchart LR
     BINS["BinResult arrays (unmasked, M4-decimated)"] -->|Scattergl + base64| HTML
     SEGS["SegmentResult calls & Z-scores"] -->|"Scattergl step lines, discordant overlays & aberrations table"| HTML
     CYTO["Cytoband track (bundled hg38 or --cytobands)"] -->|"Top Giemsa ideogram (yaxis2)"| HTML
+    GENES["Gene track (bundled hg38 clinical or --genes)"] -->|"Bottom 4-lane strip, <=250 Mb labels, search & table"| HTML
     PRE["FetalFractionResult (--mode prenatal, optional)"] -->|"Banner badge & FF reference lines"| HTML
 ```
 
@@ -50,11 +51,18 @@ $$
 
 ### 1.6 Cytoband Ideogram Track (Bundled GRCh38 & `--cytobands`)
 
-When canonical chromosome names (`chr1`–`chr22`, `chrX`, `chrY` or `1`–`22`, `X`, `Y`) match exact GRCh38 (`hg38`) base-pair lengths without conflicting canonical contigs (or when a custom track is supplied via `--cytobands`) and at least one cytoband overlaps the modeled plot contigs, the viewer allocates the top 8% of the canvas (`yaxis2`, domain `[0.92, 1.00]`) above the copy-number panel (`yaxis`, domain `[0.00, 0.90]`) to a synchronized cytogenetic band strip labeled `Band` scoped to modeled plot contigs. Each cytoband draws as a colored rectangle (`y0 = 0.15` to `y1 = 0.85`) shaded by Giemsa stain intensity, with invisible midpoint hover targets revealing band coordinates and stain codes.
+When canonical chromosome names (`chr1`–`chr22`, `chrX`, `chrY` or `1`–`22`, `X`, `Y`) match exact GRCh38 (`hg38`) base-pair lengths without conflicting canonical contigs (or when a custom track is supplied via `--cytobands`) and at least one cytoband overlaps the modeled plot contigs, the viewer allocates the top strip of the canvas (`yaxis2`, domain `[0.93, 1.00]` when genes are also active, or `[0.92, 1.00]` otherwise) above the copy-number panel to a synchronized cytogenetic band strip labeled `Band` scoped to modeled plot contigs. Each cytoband draws as a colored rectangle (`y0 = 0.15` to `y1 = 0.85`) shaded by Giemsa stain intensity, with invisible midpoint hover targets revealing band coordinates and stain codes.
 
-### 1.7 Collapsible Aberrations Table
+### 1.7 Clinical Gene Track (Bundled GRCh38 & `--genes`)
 
-Below the WebGL plot canvas, `<prefix>_plot.html` renders a synchronized collapsible bottom split-pane (`#aberrations-panel`, expanding to `30vh` by default whenever one or more aberrations are called and auto-collapsing to a single header bar when zero aberrations are present). At the configured `z_threshold` and `ratio_threshold`, rows mirror `<prefix>_calls.bed.gz` via `segment_calls` (plus `SCA_DISCORDANT` sex-chromosome segments in prenatal mode); editing `|Z| >=` or `|Log2R| >=` updates the table live with a `Custom thresholds` warning badge while rendering `CN` as `—` whenever a previously neutral segment is promoted solely by relaxed custom numeric inputs ($q \le 0.05$) so stale baseline `CN` labels (`2` on diploid branches, `1` on haploid sex branches) never appear on promoted rows. Runs display `Region`, `Cytoband` (rendered automatically when cytobands are active, e.g., `17p11.2` or `17p12-p11.2`), `Size`, `Type` (`GAIN` / `LOSS`, plus a `DISCORDANT` badge on discordant prenatal segments), `CN` (`0`, `1`, `2`, `3`, `4+`, or `—`; `—` on diploid prenatal segments where maternal-fetal mixtures lack sample-wide integer ploidy, and discrete MSY `CN` on male-fetus `chrY`), `Log2R`, `Z-score`, `q-value` (rendering float64 underflow at `0` as `<1e-300`), and `Bins`; prenatal runs append `Origin` (including mosaic percentage when finite), `Implied FF` (capped at `100%`, with expected $\log_2 R$ hover tooltip), and `Discordance`.
+When canonical chromosome lengths match GRCh38 (`hg38`) without conflicts (auto-loading the bundled open-license ClinGen + GenCC clinical and dosage-sensitive protein-coding catalog documented in [Bundled Gene Track Provenance](#4-bundled-gene-track-provenance)) or when a custom BED4+/TSV or GTF/GFF3 file is passed via `--genes`, the viewer allocates the bottom 22% of the canvas (`yaxis3` at `[0.00, 0.22]` beneath `Log2 Ratio` `[0.25, 0.91]`, or `yaxis2` at `[0.00, 0.22]` beneath `[0.25, 1.00]` when cytobands are absent) to a synchronized `Genes` strip anchored directly above the chromosome X-axis labels:
+
+- **Four-Lane Staggered Gene Bars & Live CNV Coloring**: Overlapping and closely spaced genes pack deterministically across four vertical lanes (`y` in `{0.72, 0.50, 0.28, 0.06}`) as WebGL `scattergl` interval bars with hover tooltips at every zoom scale. Gene bars update color live with active `|Z| >=` and `|Log2R| >=` thresholds: crimson `#c43c39` on **Gain** segments, forest `#3c8c5a` on **Loss** segments, purple `#9333ea` on prenatal **Discordant** segments, and dark slate `#334155` on **Neutral** regions.
+- **Zoom-Adaptive Non-Overlapping Gene Symbols ($\le 250\text{ Mb}$)**: Whenever the horizontal viewport spans $\le 250\text{ Mb}$ (covering single-chromosome views as well as box/scroll zoom, gene/coordinate search, or clicking an aberration row), greedy pixel-width interval packing renders collision-free gene symbol labels with strand orientation (`BRCA2 ▸` on `+`, `◂ BRCA1` on `-`), prioritizing aberration-overlapping genes when crowded and updating only the single label trace via `Plotly.restyle`.
+
+### 1.8 Collapsible Aberrations Table
+
+Below the WebGL plot canvas, `<prefix>_plot.html` renders a synchronized collapsible bottom split-pane (`#aberrations-panel`, expanding to `30vh` by default whenever one or more aberrations are called and auto-collapsing to a single header bar when zero aberrations are present). At the configured `z_threshold` and `ratio_threshold`, rows mirror `<prefix>_calls.bed.gz` via `segment_calls` (plus `SCA_DISCORDANT` sex-chromosome segments in prenatal mode); editing `|Z| >=` or `|Log2R| >=` updates the table live with a `Custom thresholds` warning badge while rendering `CN` as `—` whenever a previously neutral segment is promoted solely by relaxed custom numeric inputs ($q \le 0.05$) so stale baseline `CN` labels (`2` on diploid branches, `1` on haploid sex branches) never appear on promoted rows. Runs display `Region`, `Cytoband` (rendered automatically when cytobands are active, e.g., `17p11.2` or `17p12-p11.2`), `Genes` (rendered automatically when genes are active, previewing up to 4 overlapping symbols plus `(+N)` with a bounded hover list and missing-last sort order), `Size`, `Type` (`GAIN` / `LOSS`, plus a `DISCORDANT` badge on discordant prenatal segments), `CN` (`0`, `1`, `2`, `3`, `4+`, or `—`; `—` on diploid prenatal segments where maternal-fetal mixtures lack sample-wide integer ploidy, and discrete MSY `CN` on male-fetus `chrY`), `Log2R`, `Z-score`, `q-value` (rendering float64 underflow at `0` as `<1e-300`), and `Bins`; prenatal runs append `Origin` (including mosaic percentage when finite), `Implied FF` (capped at `100%`, with expected $\log_2 R$ hover tooltip), and `Discordance`.
 
 ---
 
@@ -62,11 +70,11 @@ Below the WebGL plot canvas, `<prefix>_plot.html` renders a synchronized collaps
 
 The top control bar, Plotly WebGL canvas, and bottom aberrations panel support interactive inspection without re-running `ccnv predict`:
 
-- **Genomic Coordinate & Cytoband Search (`Go`)**: Accepts contig names (`chr21` or `21`), intervals (`chr21:13.1m-46.7m`, supporting commas and `k`/`kb`/`m`/`mb` suffixes), single positions (`chr21:15m`, zooming to a $100\text{ kb}$ window), or cytoband names and spans (`21q22.11`, `chr21q22`, `17p12-p11.2`) whenever cytobands are active (bundled `hg38` or `--cytobands`). Pressing `Enter` or clicking `Go` zooms the x-axis directly; `Whole Genome` resets to `[0, totalLen]`.
-- **Threshold Filters (`|Z| >=` and `|Log2R| >=`)**: Live numeric controls re-bin and re-color neutral, gain, and loss clouds, segments, and aberrations table rows after `100 ms` without resetting your current horizontal zoom window.
-- **Aberrations Table Filtering, Sorting, Click-to-Zoom & TSV Export**: Filter pills (`All`, `Gain`, `Loss`, plus `Discordant` in prenatal mode) narrow visible calls, clicking any column header toggles ascending/descending sort order, clicking any row highlights the segment and zooms `#plot` to $[\text{start} - \text{pad}, \text{end} + \text{pad}]$ where $\text{pad} = \max(\mathrm{round}(0.5 \times \text{size}), 250\text{ kb})$ clamped within the chromosome, `Aberrations (N)` collapses or expands the pane while resizing the Plotly canvas, and `Export TSV` downloads currently visible sorted rows offline as `<sample>_aberrations.tsv` (`contig`, `start`, `end`, `size_bp`, optional `cytoband`, `type`, `copy_number`, `log2_ratio`, `zscore`, `q_value`, `bins`, plus `origin`, `mosaic_fraction`, `implied_ff`, `expected_log2r`, `discordant`, `discordance_reason`, `frag_short_ratio`, `frag_llr_size` in prenatal mode).
+- **Genomic Coordinate, Cytoband & Gene Search (`Go`)**: Accepts contig names (`chr21` or `21`), intervals (`chr21:13.1m-46.7m`, supporting commas and `k`/`kb`/`m`/`mb` suffixes), single positions (`chr21:15m`, zooming to a $100\text{ kb}$ window), cytoband names and spans (`21q22.11`, `chr21q22`, `17p12-p11.2`) when cytobands are active, or case-insensitive gene symbols (`BRCA1`, `NKX2-1`, or contig-qualified `chrY:SHOX`) when genes are active. Pressing `Enter` or clicking `Go` zooms the x-axis directly; `Whole Genome` resets to `[0, totalLen]`.
+- **Threshold Filters (`|Z| >=` and `|Log2R| >=`)**: Live numeric controls re-bin and re-color neutral, gain, and loss clouds, segments, gene bars, and aberrations table rows after `100 ms` without resetting your current horizontal zoom window.
+- **Aberrations Table Filtering, Sorting, Click-to-Zoom & TSV Export**: Filter pills (`All`, `Gain`, `Loss`, plus `Discordant` in prenatal mode) narrow visible calls, clicking any column header toggles ascending/descending sort order, clicking any row highlights the segment and zooms `#plot` to $[\text{start} - \text{pad}, \text{end} + \text{pad}]$ where $\text{pad} = \max(\mathrm{round}(0.5 \times \text{size}), 250\text{ kb})$ clamped within the chromosome, `Aberrations (N)` collapses or expands the pane while resizing the Plotly canvas, and `Export TSV` downloads currently visible sorted rows offline as `<sample>_aberrations.tsv` (`contig`, `start`, `end`, `size_bp`, optional `cytoband`, optional `gene_count` and `genes`, `type`, `copy_number`, `log2_ratio`, `zscore`, `q_value`, `bins`, plus `origin`, `mosaic_fraction`, `implied_ff`, `expected_log2r`, `discordant`, `discordance_reason`, `frag_short_ratio`, `frag_llr_size` in prenatal mode).
 - **Bin Hover Card**: Hovering over any `scattergl` bin dot opens a dark floating tooltip displaying `<contig>:<start>-<end>` alongside unclamped `Log2R` (3 decimals) and `Z` (2 decimals).
-- **Segment & Cytoband Hover Text**: Hovering over a segment line reports `<contig>:<start>-<end> (<N> bins)`, `Segment Log2R | Z`, and in prenatal mode appends `Short Frag` percentage, `LLR_size`, `origin_call` (or `Origin: <call>`), and discordant diagnostics (`Discordant: <reason>`, `Expected`, and `Implied FF`). Hovering over the top `Band` strip reports `<contig><band> (<start>-<end>, <stain>)`.
+- **Segment, Cytoband & Gene Hover Text**: Hovering over a segment line reports `<contig>:<start>-<end> (<N> bins)`, `Segment Log2R | Z`, overlapping `Genes (N)` preview when genes are active, and in prenatal mode appends `Short Frag` percentage, `LLR_size`, `origin_call` (or `Origin: <call>`), and discordant diagnostics (`Discordant: <reason>`, `Expected`, and `Implied FF`). Hovering over the top `Band` strip reports `<contig><band> (<start>-<end>, <stain>)`, and hovering over any gene bar in the bottom `Genes` strip reports `<symbol> (strand +/-) | <contig>:<start>-<end>`.
 
 ---
 
@@ -135,3 +143,75 @@ The top control bar, Plotly WebGL canvas, and bottom aberrations panel support i
 
 !!! tip
     Hovering directly over any chromosome band rectangle near the top `Band` strip reveals its exact cytoband name (for example `chr21q22.11`), base-pair coordinates, and stain code, even while zoomed out to the whole genome.
+
+---
+
+## 4. Bundled Gene Track Provenance
+
+This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](cli.md)).
+
+!!! note
+    Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.
+
+### 4.1 Bundle Summary
+
+| Field | Value |
+| :--- | :--- |
+| **Genome Build** | `GRCh38` |
+| **Updated Date (UTC)** | `2026-11-30` |
+| **Stamped Release Version** | `Unreleased` |
+| **License** | `CC0-1.0 / Public Domain` |
+| **Bundle Resource** | `src/ccnv/io/genes_hg38.tsv.gz` |
+| **Bundle Gzip Size** | `84610` bytes |
+| **Bundle SHA-256** | `a661c254b65bac19e3eb39b64fea3aa503a4de9ea0b4cb78ec95929dae56c50f` |
+| **Total Gene Intervals** | `5956` |
+| **Unique HGNC Gene Symbols** | `5952` |
+
+### 4.2 Curation & Coordinate Inclusion Criteria
+
+- **Approved Protein-Coding Vocabulary**: Symbols and `HGNC` identifiers are normalized against the approved HGNC `protein-coding gene` nomenclature set, excluding pseudogenes, non-coding RNAs, and withdrawn symbols.
+- **ClinGen Dosage Sensitivity (`1180` genes)**: Genes with haploinsufficiency or triplosensitivity evidence scores in `1` (Little), `2` (Emerging), `3` (Sufficient), or `30` (Autosomal Recessive).
+- **ClinGen Gene-Disease Validity (`2869` genes)**: Genes carrying `Definitive`, `Strong`, `Moderate`, or `Limited` gene-disease validity classifications (excluding `Disputed`, `Refuted`, and `No Known Disease Relationship`).
+- **Gene Curation Coalition / GenCC (`5896` genes)**: Genes carrying `Definitive`, `Strong`, `Moderate`, `Limited`, or `Supportive` classifications across member clinical curation panels.
+- **Male-Specific `chrY` MSY Protein-Coding Genes (`43` genes)**: Approved `Yp`/`Yq` protein-coding genes ensuring complete microdeletion locus coverage (`SRY`, `AZFa`/`AZFb`/`AZFc`) in germline male and male-fetus prenatal profiles.
+- **GRCh38 Coordinate Mapping**: Primary 0-based half-open gene spans are resolved from UCSC `ncbiRefSeqSelect` (MANE Select / RefSeq Select canonical transcripts) on `chr1`–`chr22`, `chrX`, and `chrY` (retaining both `chrX` and `chrY` pseudoautosomal `PAR1`/`PAR2` homologs), with fallback to longest curated `NM_` transcripts in `ncbiRefSeqCurated` and ClinGen GRCh38 coordinates.
+
+### 4.3 Upstream Data Sources
+
+| Source | License | Records Parsed | Bytes | Last-Modified | SHA-256 |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| [ClinGen Dosage Sensitivity Gene Curation List (GRCh38)](https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv) | `CC0-1.0` | 1,541 | 249,987 | `Mon, 30 Nov 2026 08:32:32 GMT` | `a8bb804aea4e5f5d9630c36a88017f8de5fcd88344543dd4513662f3226fe75a` |
+| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,741 | 1,142,445 | `Mon, 30 Nov 2026 16:49:55 GMT` | `5170c648e490569fd5ec60f7ee8e5c6e8d9a97069aa5eec61ee878ed37b57199` |
+| [Gene Curation Coalition (GenCC) Curated Submissions](https://search.thegencc.org/download/action/submissions-export-tsv) | `CC0-1.0` | 31,856 | 27,536,251 | `Sun, 29 Nov 2026 06:03:30 GMT` | `21367bbba6500e0910bd76330fd479a3d77a4ba965de959029c3669d3b152830` |
+| [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,470 | 17,037,207 | `Mon, 23 Nov 2026 17:19:30 GMT` | `46b83736ec351f15e22331575dce2f08416c5233765b26a08c65e6b42e56b651` |
+| [UCSC GRCh38 NCBI RefSeq Select / MANE Select Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqSelect.txt.gz) | `Public Domain` | 22,438 | 2,521,395 | `Wed, 13 Aug 2025 15:30:41 GMT` | `c57ad06a75bf02c48a69ea233fa814e9f7d653b9b586d7f81435729cc1f49828` |
+| [UCSC GRCh38 NCBI RefSeq Curated Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqCurated.txt.gz) | `Public Domain` | 105,019 | 4,801,131 | `Wed, 13 Aug 2025 15:30:40 GMT` | `67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca` |
+
+### 4.4 Per-Chromosome Gene Interval Counts
+
+| Chromosome | Bundled Intervals |
+| :--- | ---: |
+| `chr1` | 585 |
+| `chr2` | 420 |
+| `chr3` | 352 |
+| `chr4` | 235 |
+| `chr5` | 259 |
+| `chr6` | 295 |
+| `chr7` | 260 |
+| `chr8` | 200 |
+| `chr9` | 225 |
+| `chr10` | 224 |
+| `chr11` | 364 |
+| `chr12` | 316 |
+| `chr13` | 98 |
+| `chr14` | 192 |
+| `chr15` | 199 |
+| `chr16` | 259 |
+| `chr17` | 350 |
+| `chr18` | 85 |
+| `chr19` | 307 |
+| `chr20` | 162 |
+| `chr21` | 66 |
+| `chr22` | 138 |
+| `chrX` | 318 |
+| `chrY` | 47 |

@@ -136,6 +136,7 @@ docs-build = "pixi run -e docs zensical build --clean --strict"
 docs-serve = "pixi run -e docs zensical serve"
 bump-version = "python scripts/bump.py version"
 bump-schema = "python scripts/bump.py schema"
+update-genes = "python scripts/update_genes.py"
 
 [tool.pytest.ini_options]
 addopts = "-ra"

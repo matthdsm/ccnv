@@ -287,6 +287,7 @@ class PredictConfig:
     vcf: bool = True
     bins_vcf: bool = False
     cytobands: Path | None = None
+    genes: Path | None = None
     mappability: Path | None = None
     gc: Path | None = None
     fasta: Path | None = None

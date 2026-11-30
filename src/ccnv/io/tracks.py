@@ -672,6 +672,27 @@ def _load_bundled_hg38_cytobands() -> tuple[
     return by_contig, frozen_lengths, ContigLookup.from_names(frozen_lengths.keys())
 
 
+def _matches_bundled_hg38_layout(
+    contig_lengths: Mapping[str, int],
+    hg38_lengths: Mapping[str, int],
+    hg38_lookup: ContigLookup,
+) -> bool:
+    """Return True when >=1 canonical contig matches hg38 length and none conflict."""
+    canonical_matches = 0
+    for name, length in contig_lengths.items():
+        if not is_canonical_contig(name):
+            continue
+        resolved = hg38_lookup.resolve(name)
+        if (
+            resolved is None
+            or not is_canonical_contig(resolved)
+            or length != hg38_lengths.get(resolved)
+        ):
+            return False
+        canonical_matches += 1
+    return canonical_matches > 0
+
+
 def load_default_cytobands_track(
     contig_lengths: Mapping[str, int],
     *,
@@ -684,20 +705,7 @@ def load_default_cytobands_track(
         return None
 
     by_contig, hg38_lengths, hg38_lookup = _load_bundled_hg38_cytobands()
-    canonical_matches = 0
-    for name, length in contig_lengths.items():
-        if not is_canonical_contig(name):
-            continue
-        resolved = hg38_lookup.resolve(name)
-        if (
-            resolved is None
-            or not is_canonical_contig(resolved)
-            or length != hg38_lengths.get(resolved)
-        ):
-            return None
-        canonical_matches += 1
-
-    if canonical_matches == 0:
+    if not _matches_bundled_hg38_layout(contig_lengths, hg38_lengths, hg38_lookup):
         return None
 
     emit_names = (
