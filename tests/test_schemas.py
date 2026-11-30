@@ -729,15 +729,21 @@ class TestSchemaContracts(unittest.TestCase):
             (32_768, 32_767, 32_768, 32_768),
         )
 
-        meta_bad = _grid_meta(32_769)
+        with self.assertRaises(M.SchemaError):
+            _grid_meta(32_769)
+
+        names_bad = tuple(f"c{i}" for i in range(32_769))
+        meta_bad = _grid_meta(1)
+        object.__setattr__(meta_bad, "contig_order", names_bad)
+        object.__setattr__(meta_bad, "contig_lengths", {c: 5000 for c in names_bad})
         with self.assertRaises(M.SchemaError):
             M.reconstruct_sample_grid(meta_bad)
 
-        n_bad = len(meta_bad.contig_order)
+        n_bad = len(names_bad)
         z_f32 = np.zeros(n_bad, dtype=np.float32)
         fit_bad = M.BranchFitArrays(
             branch=M.BRANCH_AUTOSOMAL,
-            contigs=meta_bad.contig_order,
+            contigs=names_bad,
             starts=np.zeros(n_bad, dtype=np.int64),
             ends=np.full(n_bad, 5000, dtype=np.int64),
             masked=np.zeros(n_bad, dtype=np.bool_),

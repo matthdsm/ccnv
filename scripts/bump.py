@@ -6,9 +6,10 @@ import argparse
 import datetime as dt
 import os
 import re
+import stat
 import sys
-import tempfile
 import tomllib
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,23 +107,19 @@ def _semver_tuple(version: str) -> tuple[int, int, int]:
 
 
 def _write_text_atomic(path: Path, content: str) -> None:
-    tmp_path: Path | None = None
+    existing_mode: int | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-            newline="\n",
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(content)
+        existing_mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        existing_mode = None
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8", newline="\n")
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
         os.replace(tmp_path, path)
     except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
 
 
@@ -475,6 +472,9 @@ def bump_schema(
         if base.is_dir():
             scan_paths.extend(sorted(base.rglob("*.py")))
             scan_paths.extend(sorted(base.rglob("*.md")))
+    galaxy_dir = repo_root / "galaxy"
+    if galaxy_dir.is_dir():
+        scan_paths.extend(sorted(galaxy_dir.glob("*.xml")))
     for root_doc in ("AGENTS.md", "README.md"):
         p = repo_root / root_doc
         if p.is_file():

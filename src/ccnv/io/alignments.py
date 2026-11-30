@@ -39,19 +39,35 @@ def validate_alignment_inputs(
     """Validate alignment path and mandatory reference FASTA for CRAM inputs."""
     resolved = Path(path).expanduser()
     fmt = alignment_format(resolved)
-    if fmt == "cram":
-        if fasta is None:
+    resolved_fasta = Path(fasta).expanduser() if fasta is not None else None
+    if fmt == "cram" and resolved_fasta is None:
+        raise AlignmentError(
+            f"{resolved} is CRAM and requires a reference FASTA. "
+            "Pass --fasta /path/to/reference.fa."
+        )
+    if resolved_fasta is not None:
+        gz_exts = {".gz", ".bgz", ".bgzf"}
+        if (
+            resolved_fasta.suffix.lower() in gz_exts
+            or resolved_fasta.resolve().suffix.lower() in gz_exts
+        ):
             raise AlignmentError(
-                f"{resolved} is CRAM and requires a reference FASTA. "
-                "Pass --fasta /path/to/reference.fa."
+                f"compressed reference FASTA {resolved_fasta} is not supported; "
+                "pass an uncompressed FASTA."
             )
-        resolved_fasta = Path(fasta).expanduser()
         if not resolved_fasta.is_file():
-            raise AlignmentError(f"CRAM reference FASTA not found: {resolved_fasta}")
-    else:
-        resolved_fasta = Path(fasta).expanduser() if fasta is not None else None
-        if resolved_fasta is not None and not resolved_fasta.is_file():
-            raise AlignmentError(f"reference FASTA not found: {resolved_fasta}")
+            label = "CRAM reference FASTA" if fmt == "cram" else "reference FASTA"
+            raise AlignmentError(f"{label} not found: {resolved_fasta}")
+        try:
+            with resolved_fasta.open("rb") as fh:
+                is_gzip = fh.read(2) == b"\x1f\x8b"
+        except OSError:
+            is_gzip = False
+        if is_gzip:
+            raise AlignmentError(
+                f"compressed reference FASTA {resolved_fasta} is not supported; "
+                "pass an uncompressed FASTA."
+            )
 
     if not resolved.is_file():
         raise AlignmentError(f"alignment not found: {resolved}")

@@ -184,15 +184,19 @@
   for (let i = 0; i < D.contigs.length; i++) {
     offsets[i] = totalLen;
     totalLen += D.lengths[i];
-    contigMap.set(D.contigs[i].toLowerCase(), i);
-    contigMap.set(stripChr(D.contigs[i]), i);
+    const low = D.contigs[i].toLowerCase();
+    if (!contigMap.has(low)) contigMap.set(low, i);
+  }
+  for (let i = 0; i < D.contigs.length; i++) {
+    const norm = stripChr(D.contigs[i]);
+    if (!contigMap.has(norm)) contigMap.set(norm, i);
   }
   if (totalLen <= 0) totalLen = 1;
 
   const Y_LIM = 2.5;
   const clampY = v => Math.max(-Y_LIM, Math.min(Y_LIM, v));
 
-  const binX = new Float32Array(N);
+  const binX = new Float64Array(N);
   const binY = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const ci = binC[i];
@@ -400,13 +404,13 @@
       else n0++;
     }
 
-    const x0Arr = new Float32Array(n0);
+    const x0Arr = new Float64Array(n0);
     const y0Arr = new Float32Array(n0);
     const i0Arr = new Uint32Array(n0);
-    const x1Arr = new Float32Array(n1);
+    const x1Arr = new Float64Array(n1);
     const y1Arr = new Float32Array(n1);
     const i1Arr = new Uint32Array(n1);
-    const xNegArr = new Float32Array(nNeg);
+    const xNegArr = new Float64Array(nNeg);
     const yNegArr = new Float32Array(nNeg);
     const iNegArr = new Uint32Array(nNeg);
 

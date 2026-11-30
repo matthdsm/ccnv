@@ -12,6 +12,8 @@ from numpy.typing import NDArray
 from ccnv.models.exceptions import SchemaError
 from ccnv.models.metadata import FRAGMENTOMICS_METADATA_KEY, SampleMetadata
 from ccnv.models.schemas import (
+    MAX_SCHEMA_CONTIGS,
+    MAX_SCHEMA_COORD,
     NUM_FRAG_BANDS,
     NUM_GC_QUANTILES,
     NUM_PROTOTYPES_PER_BIN,
@@ -234,9 +236,8 @@ class BranchFitArrays:
             b_vocab,
         )
 
-        max_int16_contigs = int(np.iinfo(np.int16).max) + 1
         if contig_vocab is not None and contig_to_code is not None:
-            if len(contig_vocab) > max_int16_contigs:
+            if len(contig_vocab) > MAX_SCHEMA_CONTIGS:
                 raise SchemaError(
                     f"contig count {len(contig_vocab)} exceeds int16 dictionary bounds"
                 )
@@ -246,7 +247,7 @@ class BranchFitArrays:
             c_vocab = contig_vocab
         else:
             uniq_c = list(dict.fromkeys(self.contigs))
-            if len(uniq_c) > max_int16_contigs:
+            if len(uniq_c) > MAX_SCHEMA_CONTIGS:
                 raise SchemaError(
                     f"contig count {len(uniq_c)} exceeds int16 dictionary bounds"
                 )
@@ -256,6 +257,24 @@ class BranchFitArrays:
         contig_col = pa.DictionaryArray.from_arrays(
             pa.array(c_codes, type=pa.int16()), c_vocab
         )
+
+        starts_arr = np.asarray(self.starts)
+        ends_arr = np.asarray(self.ends)
+        if starts_arr.shape != (n_bins,) or ends_arr.shape != (n_bins,):
+            raise SchemaError(
+                f"starts/ends shapes {starts_arr.shape}/{ends_arr.shape} must match ({n_bins},)"
+            )
+        if n_bins > 0 and (
+            bool(np.any(starts_arr < 0))
+            or bool(np.any(ends_arr < 0))
+            or bool(np.any(starts_arr > MAX_SCHEMA_COORD))
+            or bool(np.any(ends_arr > MAX_SCHEMA_COORD))
+        ):
+            raise SchemaError(
+                f"reference bin coordinates exceed uint32 bounds [0, {MAX_SCHEMA_COORD}]"
+            )
+        starts_u32 = starts_arr.astype(np.uint32, copy=False)
+        ends_u32 = ends_arr.astype(np.uint32, copy=False)
 
         gc_q_col: pa.Array = (
             pa.FixedSizeListArray.from_arrays(
@@ -309,8 +328,8 @@ class BranchFitArrays:
             {
                 "branch": branch_col,
                 "contig": contig_col,
-                "start": np.asarray(self.starts, dtype=np.uint32),
-                "end": np.asarray(self.ends, dtype=np.uint32),
+                "start": starts_u32,
+                "end": ends_u32,
                 "masked": np.asarray(self.masked, dtype=np.bool_),
                 "gc": _sentinel_f32(self.gc, n_bins),
                 "mappability": _sentinel_f32(self.mappability, n_bins),
@@ -361,7 +380,7 @@ def assemble_reference_table(
             if c not in seen_contigs:
                 seen_contigs.add(c)
                 ordered_contigs.append(c)
-    if len(ordered_contigs) > int(np.iinfo(np.int16).max) + 1:
+    if len(ordered_contigs) > MAX_SCHEMA_CONTIGS:
         raise SchemaError(
             f"contig count {len(ordered_contigs)} exceeds int16 dictionary bounds"
         )

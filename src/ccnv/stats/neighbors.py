@@ -18,13 +18,13 @@ from scipy.special import digamma, polygamma
 from scipy.stats import poisson
 from sklearn.cluster import MiniBatchKMeans
 from sklearn.exceptions import ConvergenceWarning
+from threadpoolctl import threadpool_limits
 
 from ccnv.models.exceptions import InvalidInputError
 
 logger = logging.getLogger(__name__)
 
 LN2_SQ: Final[float] = float(np.log(2.0) ** 2)
-_MAX_INMEM_RATIO_ELEMENTS: Final[int] = 32_000_000
 _DISPERSION_ROW_CHUNK: Final[int] = 32_768
 _WINSOR_DISPERSION_SIGMA: Final[float] = 3.5
 
@@ -143,6 +143,7 @@ def fit_prototype_graph(
     *,
     max_prototypes: int = 2048,
     top_r: int = 4,
+    threads: int = 1,
 ) -> tuple[
     NDArray[np.uint16],
     NDArray[np.float16],
@@ -153,6 +154,8 @@ def fit_prototype_graph(
         raise InvalidInputError("max_prototypes must be in [1, 65535]")
     if top_r < 1:
         raise InvalidInputError("top_r must be a positive integer")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise InvalidInputError("threads must be a positive integer")
 
     feats = np.asarray(features, dtype=np.float32)
     if feats.ndim == 1:
@@ -188,7 +191,7 @@ def fit_prototype_graph(
         k_query,
     )
 
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), threadpool_limits(limits=max(1, int(threads))):
         warnings.simplefilter("ignore", category=ConvergenceWarning)
         kmeans = MiniBatchKMeans(
             n_clusters=m_count,
@@ -200,7 +203,7 @@ def fit_prototype_graph(
 
     centers = np.asarray(kmeans.cluster_centers_, dtype=np.float32)
     tree = KDTree(centers)
-    raw_dists, raw_ids = tree.query(feats, k=k_query, p=2, workers=-1)
+    raw_dists, raw_ids = tree.query(feats, k=k_query, p=2, workers=int(threads))
     dists = np.asarray(raw_dists, dtype=np.float64).reshape(u_count, k_query)
     ids = np.asarray(raw_ids, dtype=np.uint16).reshape(u_count, k_query)
 
@@ -566,6 +569,8 @@ def calibrate_prototype_dispersion(
     *,
     pca_rank: int,
     kappa_frag: NDArray[np.floating] | None = None,
+    max_batch_memory_mb: int = 256,
+    scratch_dir: Path | None = None,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Calibrate full-cohort null_mean and depth-decomposed EB bio_dispersion across all samples."""
     counts_arr = counts if isinstance(counts, np.ndarray) else np.asarray(counts)
@@ -667,7 +672,7 @@ def calibrate_prototype_dispersion(
     obs_var_u = np.zeros(u_count, dtype=np.float64)
 
     with ExitStack() as stack:
-        if u_count * n_samples * 2 <= _MAX_INMEM_RATIO_ELEMENTS:
+        if u_count * n_samples * 2 * 4 <= max(0, max_batch_memory_mb) * 1024 * 1024:
             r_store: NDArray[np.float32] = np.empty(
                 (u_count, n_samples), dtype=np.float32
             )
@@ -675,7 +680,11 @@ def calibrate_prototype_dispersion(
                 (u_count, n_samples), dtype=np.float32
             )
         else:
-            tmp_dir = stack.enter_context(tempfile.TemporaryDirectory())
+            if scratch_dir is not None:
+                scratch_dir.mkdir(parents=True, exist_ok=True)
+            tmp_dir = stack.enter_context(
+                tempfile.TemporaryDirectory(prefix=".ccnv_disp_", dir=scratch_dir)
+            )
             r_store = np.memmap(
                 Path(tmp_dir) / "loco_ratios.f32",
                 dtype=np.float32,

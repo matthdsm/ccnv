@@ -69,6 +69,34 @@ def _plot_contigs(plot_path: Path | None) -> list[str]:
     return [str(c) for c in contigs]
 
 
+def _build_chry_unit_cohort() -> tuple[
+    dict[str, int], list[pa.Table], list[SamplesheetEntry]
+]:
+    contig_lengths = dict.fromkeys(("chr1", "chr2", "chrX"), 200_000) | {
+        "chrY": 300_000
+    }
+    tables: list[pa.Table] = []
+    entries: list[SamplesheetEntry] = []
+    for i in range(8):
+        is_male = i >= 4
+        ff = 0.06 + 0.03 * (i - 4) if is_male else None
+        counts = {
+            "chr1": 200.0,
+            "chr2": 200.0,
+            "chrX": 200.0 * (1.0 - 0.5 * (ff or 0.0)),
+            "chrY": 200.0 * (0.005 + 0.5 * (ff or 0.0)) if is_male else 1.0,
+        }
+        tables.append(
+            _build_synthetic_sample(contig_lengths, counts, 5000, 0.2, 100 + i)
+        )
+        entries.append(
+            SamplesheetEntry(
+                filepath=Path(f"s{i}.ccnv"), sex="M" if is_male else "F", ff=ff
+            )
+        )
+    return contig_lengths, tables, entries
+
+
 class TestNormalizePrenatalChrYUnit(unittest.TestCase):
     contig_lengths: dict[str, int]
     sample_tables: list[pa.Table]
@@ -76,30 +104,7 @@ class TestNormalizePrenatalChrYUnit(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.contig_lengths = dict.fromkeys(("chr1", "chr2", "chrX"), 200_000) | {
-            "chrY": 300_000
-        }
-        cls.sample_tables = []
-        cls.entries = []
-        for i in range(8):
-            is_male = i >= 4
-            ff = 0.06 + 0.03 * (i - 4) if is_male else None
-            counts = {
-                "chr1": 200.0,
-                "chr2": 200.0,
-                "chrX": 200.0 * (1.0 - 0.5 * (ff or 0.0)),
-                "chrY": 200.0 * (0.005 + 0.5 * (ff or 0.0)) if is_male else 1.0,
-            }
-            cls.sample_tables.append(
-                _build_synthetic_sample(cls.contig_lengths, counts, 5000, 0.2, 100 + i)
-            )
-            cls.entries.append(
-                SamplesheetEntry(
-                    filepath=Path(f"s{i}.ccnv"),
-                    sex="M" if is_male else "F",
-                    ff=ff,
-                )
-            )
+        cls.contig_lengths, cls.sample_tables, cls.entries = _build_chry_unit_cohort()
 
     def test_normalize_prenatal_chry_female_xy_xyy_and_fisher(self) -> None:
         raw_meta, (auto_fit, ffy_fit), _ = fit_prenatal_models(
@@ -873,6 +878,111 @@ class TestPrenatalCalibrationAndGridRegressions(unittest.TestCase):
         )
         self.assertEqual(fm_lo.twin.call, "FM")
         self.assertGreater(fm_lo.twin.posteriors["FM"], 0.98)
+
+    def test_msy_bio_dispersion_overdispersed_males_and_sparse_male_cohorts(
+        self,
+    ) -> None:
+        from ccnv.features.prenatal_grid import col_f64, estimate_msy_bio_dispersion
+
+        rng = np.random.default_rng(314)
+        lens = dict.fromkeys(("chr1", "chr2", "chrX", "chrY"), 200_000)
+        n_bins_y = 40
+        samples: list[SampleBuffers] = []
+        entries: list[SamplesheetEntry] = []
+        for idx in range(12):
+            is_m = idx >= 6
+            ff = 0.10 + 0.02 * (idx - 6) if is_m else 0.0
+            noise = np.exp(rng.normal(0.0, 0.25, n_bins_y)) if is_m else 0.0
+            c_y = rng.poisson(600.0 * (0.002 + 0.5 * ff * noise), n_bins_y)
+            c_all = np.concatenate(
+                [rng.poisson(600.0, 80), rng.poisson(600.0 * (1.0 - 0.5 * ff), 40), c_y]
+            ).astype(np.uint32)
+            samples.append(_make_sample_buffers(lens, 5000, c_all))
+            entries.append(
+                SamplesheetEntry(
+                    Path(f"od_{idx}.ccnv"), "M" if is_m else "F", ff if is_m else None
+                )
+            )
+        pm, (_, ffy_fit), _ = fit_prenatal_models(samples, entries, seed=42)
+        clean_idx = np.asarray(pm.clean_msy_bins, dtype=np.int64)
+        bd = col_f64(ffy_fit.to_table(), "bio_dispersion")
+        self.assertTrue(bool(np.all(np.isfinite(bd))))
+        self.assertGreater(float(np.median(bd[clean_idx])), 0.01)
+
+        for n_take in (6, 7, 8):
+            _, (_, sp), _ = fit_prenatal_models(
+                samples[:n_take], entries[:n_take], seed=42
+            )
+            np.testing.assert_array_equal(
+                col_f64(sp.to_table(), "bio_dispersion"), np.zeros(n_bins_y)
+            )
+
+        z = estimate_msy_bio_dispersion(
+            np.ones((10, 4)),
+            np.full((10, 4), 100.0),
+            np.arange(8, dtype=np.int64),
+            np.full(8, 0.002),
+            np.zeros(10),
+            np.array([False, False, True, True]),
+            np.array([0.0, 0.0, 0.08, 0.01]),
+            1.0,
+        )
+        self.assertEqual(z.dtype, np.float32)
+        np.testing.assert_array_equal(z, np.zeros(10, dtype=np.float32))
+
+    def test_rebin_sample_buffers_preserves_count_weighted_kappa_frag(self) -> None:
+        from ccnv.features.rebinning import rebin_sample_buffers
+
+        base = _make_sample_buffers(
+            {"chr1": 20_000}, 5000, np.array([10.0, 30.0, 0.0, 0.0])
+        )
+        weighted = replace(
+            base, kappa_frag=np.array([1.2, 1.6, 1.4, 1.4], dtype=np.float32)
+        )
+        reb_10k, reb_75k = (
+            rebin_sample_buffers(weighted, 10_000),
+            rebin_sample_buffers(weighted, 7_500),
+        )
+        if reb_10k.kappa_frag is None or reb_75k.kappa_frag is None:
+            self.fail("expected rebin_sample_buffers to preserve kappa_frag")
+        self.assertEqual(
+            (reb_10k.kappa_frag.dtype, reb_75k.kappa_frag.dtype),
+            (np.float32, np.float32),
+        )
+        np.testing.assert_allclose(reb_10k.kappa_frag, [1.5, 1.0], rtol=1e-6)
+        np.testing.assert_allclose(reb_75k.kappa_frag, [1.44, 1.6, 1.0], rtol=1e-6)
+        self.assertIsNone(rebin_sample_buffers(base, 10_000).kappa_frag)
+        self.assertIsNone(rebin_sample_buffers(base, 7_500).kappa_frag)
+
+        fine_lens = dict.fromkeys(("chr1", "chr2", "chrX"), 200_000) | {"chrY": 300_000}
+        fine_n = sum(fine_lens.values()) // 2500
+        fine_base = _make_sample_buffers(fine_lens, 2500, np.full(fine_n, 100.0))
+        fine_hi_k = replace(
+            fine_base, kappa_frag=np.full(fine_n, 2.5, dtype=np.float32)
+        )
+        _, unit_tables, unit_entries = _build_chry_unit_cohort()
+        pm, fits, _ = fit_prenatal_models(unit_tables, unit_entries, seed=42)
+        ref_tbl = assemble_reference_table(fits)
+        pr = FetalFractionResult(
+            "M",
+            0.12,
+            "FFY",
+            0.12,
+            0.12,
+            0.12,
+            0.94,
+            0.02,
+            0.005,
+            SCAResult("XY", False, 0.99, 0.0),
+        )
+        br_unw = normalize_prenatal_chry(fine_base, ref_tbl, pm, pr)
+        br_k = normalize_prenatal_chry(fine_hi_k, ref_tbl, pm, pr)
+        if br_unw is None or br_k is None:
+            self.fail("expected BinResult for 2.5 kb -> 5 kb chrY rebinning")
+        self.assertLess(
+            float(np.median(br_k.weights[~br_k.masked])),
+            float(np.median(br_unw.weights[~br_unw.masked])) * 0.6,
+        )
 
 
 if __name__ == "__main__":

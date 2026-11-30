@@ -187,9 +187,12 @@ def _integrate_mosaic_state(
     p_fetal_24: NDArray[np.float64],
     p_maternal_24: NDArray[np.float64],
     alpha_dm: float,
+    c_f0: float = 2.0,
+    se_slope: float | None = None,
 ) -> tuple[float, float, float]:
     """Integrate coupled depth + DM mosaic likelihood over [m_low, m_high] via 16-node Gauss-Legendre quadrature."""
     nodes_x, weights_w = _QUAD_NODES_16
+    eff_se_slope = abs(delta_cn) * f_se if se_slope is None else se_slope
     jacobian = max(abs(delta_cn) * depth_scale, 1e-6)
     denom = delta_cn * depth_scale
     m_star = (
@@ -198,29 +201,47 @@ def _integrate_mosaic_state(
         else 0.5 * (m_low + m_high)
     )
     r_star = 1.0 + denom * m_star
-    sig_eff = math.hypot(sigma_r, abs(delta_cn) * m_star * f_se)
+    sig_eff = math.hypot(sigma_r, m_star * eff_se_slope)
     z_boundary = abs(r_obs - r_star) / max(sig_eff, 1e-6)
     if z_boundary > 1.0:
         width = max(12.0 * (sig_eff / jacobian) / z_boundary, 1e-6)
     else:
         sig_hi = math.hypot(
             sigma_r,
-            abs(delta_cn) * min(m_high, m_star + 6.0 * (sig_eff / jacobian)) * f_se,
+            min(m_high, m_star + 6.0 * (sig_eff / jacobian)) * eff_se_slope,
         )
         width = 6.0 * (sig_hi / jacobian)
+
+    delta = 2.0 * delta_cn
 
     def _eval_joint_ll(m_vals: NDArray[np.float64]) -> NDArray[np.float64]:
         out = np.empty(m_vals.size, dtype=np.float64)
         for idx, m in enumerate(m_vals):
-            r_exp_m = 1.0 + delta_cn * float(m) * depth_scale
+            m_f = float(m)
+            r_exp_m = 1.0 + delta_cn * m_f * depth_scale
             if is_fetal:
-                f_mult = (1.0 + delta_cn * float(m)) * f_bio
-                phi_m = f_mult / (1.0 - f_bio + f_mult)
+                c_f_m = max(c_f0 + delta * m_f, 0.0)
+                phi_m = float(
+                    np.clip(
+                        (c_f_m * f_bio)
+                        / max(2.0 * (1.0 - f_bio) + c_f_m * f_bio, 1e-6),
+                        1e-6,
+                        1.0 - 1e-6,
+                    )
+                )
             else:
-                phi_m = f_bio / ((1.0 + delta_cn * float(m)) * (1.0 - f_bio) + f_bio)
+                c_m_m = max(2.0 + delta * m_f, 0.0)
+                phi_m = float(
+                    np.clip(
+                        (c_f0 * f_bio)
+                        / max(c_m_m * (1.0 - f_bio) + c_f0 * f_bio, 1e-6),
+                        1e-6,
+                        1.0 - 1e-6,
+                    )
+                )
             p_m_st = phi_m * p_fetal_24 + (1.0 - phi_m) * p_maternal_24
             out[idx] = _gaussian_depth_loglik(
-                r_obs, r_exp_m, sigma_r, abs(delta_cn) * float(m) * f_se
+                r_obs, r_exp_m, sigma_r, m_f * eff_se_slope
             ) + _dirichlet_multinomial_logpmf(k_band_counts, alpha_dm * p_m_st)
         return out
 
@@ -269,10 +290,13 @@ def classify_segment_origin_5state(
     *,
     depth_ff: float | None = None,
     twin_min_ff: float | None = None,
+    fetal_baseline_cn: int = 2,
     alpha_dm: float = 10000.0,
     sigma_r: float = 0.005,
 ) -> tuple[str, dict[str, float], float | None, tuple[float, float] | None]:
     """Classify segment biological origin across 5 coupled Depth + DM hypotheses."""
+    if isinstance(fetal_baseline_cn, bool) or fetal_baseline_cn not in (1, 2):
+        raise ValueError(f"fetal_baseline_cn must be 1 or 2, got {fetal_baseline_cn!r}")
     k_arr = np.asarray(k_band_counts, dtype=np.float64).ravel()
     if k_arr.size != NUM_FRAG_BANDS:
         raise ValueError(
@@ -282,12 +306,16 @@ def classify_segment_origin_5state(
     pm_24 = _to_24_band_density(p_maternal_24)
     p0_24 = _to_24_band_density(p_plasma_0)
 
-    cn_alt = 3.0 if is_gain else 1.0
-    delta_cn = cn_alt / 2.0 - 1.0
+    c_f0 = float(fetal_baseline_cn)
+    delta = 1.0 if is_gain else -1.0
+    delta_cn = 0.5 * delta
     f_bio = float(np.clip(active_ff, 0.001, 0.60))
     f_dep = float(np.clip(depth_ff if depth_ff is not None else active_ff, 0.001, 0.60))
     f_dep_deriv = (f_dep * (1.0 - f_dep)) / max(f_bio * (1.0 - f_bio), 1e-6)
     f_se = max(float(active_ff_se) * f_dep_deriv, 0.001)
+    b0_dep = 2.0 * (1.0 - f_dep) + c_f0 * f_dep
+    deriv_fetal = 2.0 / (b0_dep**2)
+    deriv_mat = c_f0 / (b0_dep**2)
 
     cand_ffs: tuple[float, ...] = (f_bio,)
     if twin_min_ff is not None and twin_min_ff > 0.0:
@@ -298,19 +326,20 @@ def classify_segment_origin_5state(
     cand_lls: list[float] = []
     for f_aff in cand_ffs:
         f_aff_dep = f_dep * (f_aff / f_bio)
-        r_exp_aff = 1.0 + delta_cn * f_aff_dep
+        r_exp_aff = 1.0 + (delta * f_aff_dep) / b0_dep
+        c_f_num = max(c_f0 * f_bio + delta * f_aff, 0.0)
         phi_aff = float(
             np.clip(
-                (f_bio + delta_cn * f_aff) / max(1.0 + delta_cn * f_aff, 1e-6),
+                c_f_num / max(2.0 * (1.0 - f_bio) + c_f_num, 1e-6),
                 1e-6,
                 1.0 - 1e-6,
             )
         )
         p_aff = phi_aff * pf_24 + (1.0 - phi_aff) * pm_24
         se_aff = (
-            abs(delta_cn) * f_se
+            deriv_fetal * f_se
             if f_aff == f_bio
-            else abs(delta_cn) * math.hypot(f_se * (f_aff / f_bio), 0.04 * f_dep)
+            else deriv_fetal * math.hypot(f_se * (f_aff / f_bio), 0.04 * f_dep)
         )
         cand_lls.append(
             _gaussian_depth_loglik(r_obs, r_exp_aff, sigma_r, se_aff)
@@ -323,7 +352,7 @@ def classify_segment_origin_5state(
         0.05,
         0.95,
         delta_cn,
-        f_dep,
+        (2.0 / b0_dep) * f_dep,
         f_bio,
         f_se,
         is_fetal=True,
@@ -333,25 +362,48 @@ def classify_segment_origin_5state(
         p_fetal_24=pf_24,
         p_maternal_24=pm_24,
         alpha_dm=alpha_dm,
+        c_f0=c_f0,
+        se_slope=deriv_fetal * f_se,
     )
     ll_cpm -= twin_occ
 
-    r_exp_mu = 1.0 + delta_cn * (1.0 - f_dep)
-    phi_mu = f_bio / (cn_alt / 2.0 * (1.0 - f_bio) + f_bio)
+    r_exp_mu = 1.0 + (delta * (1.0 - f_dep)) / b0_dep
+    phi_mu = float(
+        np.clip(
+            (c_f0 * f_bio) / max((2.0 + delta) * (1.0 - f_bio) + c_f0 * f_bio, 1e-6),
+            1e-6,
+            1.0 - 1e-6,
+        )
+    )
     p_mu = phi_mu * pf_24 + (1.0 - phi_mu) * pm_24
     ll_mu = _gaussian_depth_loglik(
-        r_obs, r_exp_mu, sigma_r, abs(delta_cn) * f_se
+        r_obs, r_exp_mu, sigma_r, deriv_mat * f_se
     ) + _dirichlet_multinomial_logpmf(k_arr, alpha_dm * p_mu)
 
+    r_exp_mfi = 1.0 + delta / b0_dep
+    se_mfi = (abs(2.0 - c_f0) / (b0_dep**2)) * f_se
+    if fetal_baseline_cn == 2:
+        p_mfi = p0_24
+    else:
+        c_f_mfi = max(c_f0 + delta, 0.0)
+        phi_mfi = float(
+            np.clip(
+                (c_f_mfi * f_bio)
+                / max((2.0 + delta) * (1.0 - f_bio) + c_f_mfi * f_bio, 1e-6),
+                1e-6,
+                1.0 - 1e-6,
+            )
+        )
+        p_mfi = phi_mfi * pf_24 + (1.0 - phi_mfi) * pm_24
     ll_mfi = _gaussian_depth_loglik(
-        r_obs, cn_alt / 2.0, sigma_r, 0.0
-    ) + _dirichlet_multinomial_logpmf(k_arr, alpha_dm * p0_24)
+        r_obs, r_exp_mfi, sigma_r, se_mfi
+    ) + _dirichlet_multinomial_logpmf(k_arr, alpha_dm * p_mfi)
 
     ll_mm, m_hat_mat, var_mat = _integrate_mosaic_state(
         0.01,
         0.95,
         delta_cn,
-        1.0 - f_dep,
+        (2.0 / b0_dep) * (1.0 - f_dep),
         f_bio,
         f_se,
         is_fetal=False,
@@ -361,6 +413,8 @@ def classify_segment_origin_5state(
         p_fetal_24=pf_24,
         p_maternal_24=pm_24,
         alpha_dm=alpha_dm,
+        c_f0=c_f0,
+        se_slope=deriv_mat * f_se,
     )
 
     log_joints: dict[str, float] = {
@@ -473,26 +527,74 @@ def annotate_prenatal_origin_and_lod(
 
     annotated: list[SegmentResult] = []
     is_aneuploid = sca_call not in ("XX", "XY")
-    total_y_bins = sum(
-        max(0, s.bin_count) for s in segments if normalize_chr(s.contig) == "Y"
-    )
+    total_x_bins = 0
+    total_y_bins = 0
+    called_x_by_dir: dict[str, int] = {"gain": 0, "loss": 0}
+    called_y_by_dir: dict[str, int] = {"gain": 0, "loss": 0}
+    x_segs_by_dir: dict[str, list[tuple[float, int]]] = {"gain": [], "loss": []}
+    for s in segments:
+        nc = normalize_chr(s.contig)
+        bc = max(0, s.bin_count)
+        if nc == "X":
+            total_x_bins += bc
+            if s.call in called_x_by_dir:
+                called_x_by_dir[s.call] += bc
+                if bc > 0:
+                    x_segs_by_dir[s.call].append((float(s.ratio), bc))
+        elif nc == "Y":
+            total_y_bins += bc
+            if s.call in called_y_by_dir:
+                called_y_by_dir[s.call] += bc
+
+    x_base_by_dir: dict[str, float] = {}
+    for d_key, pairs in x_segs_by_dir.items():
+        if total_x_bins > 0 and called_x_by_dir[d_key] >= 0.75 * total_x_bins and pairs:
+            half_w = 0.5 * called_x_by_dir[d_key]
+            acc_w = 0
+            for r_val, bc in sorted(pairs):
+                acc_w += bc
+                if acc_w >= half_w:
+                    x_base_by_dir[d_key] = r_val
+                    break
+
+    xy_base_offset = 0.0
+    if sca_call == "XY" and twin_min_ff is None and "loss" in x_base_by_dir:
+        xy_loss_base = x_base_by_dir["loss"]
+        exp_xy_hemi = (
+            math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff)) if f_min_eff > 0.0 else 0.0
+        )
+        imp_xy_eff = 2.0 * abs(2.0**xy_loss_base - 1.0)
+        imp_xy = (
+            (imp_xy_eff * mu_m)
+            / max((1.0 - imp_xy_eff) * mu_f + imp_xy_eff * mu_m, 1e-12)
+            if (imp_xy_eff < 0.9999 and abs(mu_f - mu_m) > 1e-9)
+            else imp_xy_eff
+        )
+        if abs(xy_loss_base) >= 0.5 * abs(exp_xy_hemi) and imp_xy <= max(
+            2.5 * f_act, f_act + 0.15
+        ):
+            xy_base_offset = xy_loss_base
 
     for seg in segments:
         norm_contig = normalize_chr(seg.contig)
         is_y = norm_contig == "Y"
         is_gonosome = norm_contig in {"X", "Y"}
-        has_call = (seg.call is not None) or (abs(seg.zscore) >= z_threshold)
+        has_call = seg.call is not None
 
         expected_ratio: float | None = None
         implied_ff: float | None = None
         discordant = False
         reason: str | None = None
+        concordant_xy_whole_x = False
+        fetal_baseline_cn = 2
+        ratio_rel = seg.ratio
+        exp_rel = 0.0
 
         if is_y:
             whole_y_call = (
                 seg.call is not None
                 and total_y_bins > 0
-                and seg.bin_count >= 0.75 * total_y_bins
+                and called_y_by_dir[seg.call] >= 0.75 * total_y_bins
             )
             if (
                 sca_call in ("XYY", "DISCORDANT_MIXED")
@@ -502,16 +604,52 @@ def annotate_prenatal_origin_and_lod(
                 discordant = True
                 reason = "SCA_DISCORDANT"
         else:
+            whole_x_call = False
+            if (
+                norm_contig == "X"
+                and seg.call is not None
+                and seg.call in x_base_by_dir
+            ):
+                r_dir_base = 2.0 ** x_base_by_dir[seg.call]
+                is_focal_x_dev = seg.bin_count < 0.25 * total_x_bins and abs(
+                    2.0**seg.ratio - r_dir_base
+                ) > max(1e-4, 0.25 * abs(1.0 - r_dir_base))
+                whole_x_call = not is_focal_x_dev
+            fetal_baseline_cn = (
+                1
+                if (
+                    norm_contig == "X"
+                    and sca_call == "XY"
+                    and twin_min_ff is None
+                    and not whole_x_call
+                )
+                else 2
+            )
+            base_offset = xy_base_offset if fetal_baseline_cn == 1 else 0.0
+            ratio_rel = seg.ratio - base_offset
             if f_min_eff <= 0.0:
-                exp_val = 0.0
-            elif seg.ratio >= 0.0:
-                exp_val = math.log2(1.0 + 0.5 * f_min_eff)
+                exp_rel = 0.0
+            elif fetal_baseline_cn == 1:
+                b0_min = max(1e-6, 2.0 - f_min_eff)
+                exp_rel = (
+                    math.log2(2.0 / b0_min)
+                    if ratio_rel >= 0.0
+                    else math.log2(max(1e-6, 2.0 * (1.0 - f_min_eff) / b0_min))
+                )
+            elif ratio_rel >= 0.0:
+                exp_rel = math.log2(1.0 + 0.5 * f_min_eff)
             else:
-                exp_val = math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff))
+                exp_rel = math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff))
+            exp_val = base_offset + exp_rel
             expected_ratio = float(exp_val)
 
-            r_obs = 2.0**seg.ratio
-            implied_eff = 2.0 * abs(r_obs - 1.0)
+            r_obs_rel = 2.0**ratio_rel
+            delta_r = abs(r_obs_rel - 1.0)
+            implied_eff = (
+                (2.0 * delta_r) / (1.0 + delta_r)
+                if fetal_baseline_cn == 1
+                else 2.0 * delta_r
+            )
             if implied_eff < 0.9999 and abs(mu_f - mu_m) > 1e-9:
                 imp_val = float(
                     (implied_eff * mu_m)
@@ -521,10 +659,21 @@ def annotate_prenatal_origin_and_lod(
                 imp_val = float(implied_eff)
             implied_ff = imp_val
 
-            if is_gonosome and (is_aneuploid or has_call):
+            if is_gonosome and is_aneuploid:
                 discordant = True
                 reason = "SCA_DISCORDANT"
-            elif has_call and abs(seg.ratio) < 0.5 * abs(exp_val):
+            elif whole_x_call:
+                if (
+                    sca_call == "XY"
+                    and seg.call == "loss"
+                    and abs(seg.ratio) >= 0.5 * abs(exp_val)
+                    and imp_val <= max(2.5 * f_act, f_act + 0.15)
+                ):
+                    concordant_xy_whole_x = True
+                else:
+                    discordant = True
+                    reason = "SCA_DISCORDANT"
+            elif has_call and abs(ratio_rel) < 0.5 * abs(exp_rel):
                 discordant = True
                 reason = "SUB_FETAL_RATIO"
             elif has_call and imp_val > max(2.5 * f_act, f_act + 0.15):
@@ -545,12 +694,17 @@ def annotate_prenatal_origin_and_lod(
                     np.sum(k_s[:_SHORT_FRAG_BAND_STOP]) / total_seg_k
                 )
                 frag_llr_size = float(np.sum(k_s * log_ratio_fm))
-                if has_call and not is_y:
-                    r_obs = 2.0**seg.ratio
+                if (
+                    has_call
+                    and not is_y
+                    and not concordant_xy_whole_x
+                    and reason != "SCA_DISCORDANT"
+                ):
+                    r_obs = 2.0**ratio_rel
                     is_gain = (
-                        seg.call == "gain"
-                        if seg.call is not None
-                        else (seg.ratio >= 0.0)
+                        ratio_rel >= 0.0
+                        if ratio_rel != seg.ratio
+                        else seg.call == "gain"
                     )
                     sigma_log2r = (
                         abs(seg.ratio / seg.zscore)
@@ -570,6 +724,7 @@ def annotate_prenatal_origin_and_lod(
                             is_gain=is_gain,
                             depth_ff=f_eff,
                             twin_min_ff=twin_min_ff,
+                            fetal_baseline_cn=fetal_baseline_cn,
                             sigma_r=sigma_r,
                         )
                     )

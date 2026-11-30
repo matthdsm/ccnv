@@ -5,20 +5,28 @@ from __future__ import annotations
 import ast
 import importlib.resources
 import io
+import os
 import shutil
+import stat
 import subprocess
+import tempfile
 import tokenize
 import tomllib
 import unittest
 from pathlib import Path
 
+import helpers
+import yaml
+
 import ccnv._core as core_mod
 import ccnv.features.fragmentomics as ff_mod
+import ccnv.models as models_mod
 import ccnv.predict as pred_mod
 from ccnv import stats
 from ccnv._core import FRAG_BAND_EDGES, GC_QUANTILE_EDGES
 from ccnv.io.tracks import _load_bundled_hg38_cytobands
 from ccnv.models import PrenatalModelMetadata, is_canonical_contig
+from ccnv.qc.sample import QC_COUNTERS
 
 
 class TestPackagingContracts(unittest.TestCase):
@@ -43,6 +51,24 @@ class TestPackagingContracts(unittest.TestCase):
             "binutils",
             pyproject["tool"]["pixi"]["target"]["linux"]["dependencies"],
         )
+        for pattern in (
+            "librustc_driver*",
+            "libLLVM*",
+            "bin/maturin*",
+            "libexec/gcc",
+            "chmod -R a+rX",
+        ):
+            self.assertIn(pattern, dockerfile)
+
+        proj_deps = pyproject["project"]["dependencies"]
+        pixi_deps = pyproject["tool"]["pixi"]["dependencies"]
+        linux64_deps = pyproject["tool"]["pixi"]["target"]["linux-64"]["dependencies"]
+        self.assertFalse(any(dep.startswith("jsonschema") for dep in proj_deps))
+        self.assertNotIn("jsonschema", pixi_deps)
+        self.assertNotIn("polars-runtime-compat", proj_deps)
+        self.assertIn("polars-runtime-compat; platform_machine == 'x86_64'", proj_deps)
+        self.assertNotIn("polars-runtime-compat", pixi_deps)
+        self.assertIn("polars-runtime-compat", linux64_deps)
 
     def test_ci_preserves_action_versions_and_expands_multiarch_matrix(self) -> None:
         ci = (self.repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -59,6 +85,52 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("maturin build --release", ci)
         self.assertIn("maturin sdist", ci)
         self.assertIn("pixi run docs-build", ci)
+
+        ci_yaml = yaml.safe_load(ci)
+        for job_cfg in ci_yaml["jobs"].values():
+            for step in job_cfg.get("steps", []):
+                run_cmd = step.get("run")
+                if isinstance(run_cmd, str):
+                    self.assertNotIn("github.event.release", run_cmd)
+        self.assertIn('IS_PRERELEASE}" != "true"', ci)
+
+    def test_tracked_files_readable_and_obsolete_schemas_removed(self) -> None:
+        from ccnv.io.parquet import write_text_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            prev_umask = os.umask(0o022)
+            try:
+                p_pub = out_dir / "public_qc.json"
+                write_text_atomic(p_pub, "{}\n")
+                mode_pub = stat.S_IMODE(p_pub.stat().st_mode)
+                self.assertEqual(mode_pub, 0o644)
+                os.umask(0o077)
+                p_priv = out_dir / "private_qc.json"
+                write_text_atomic(p_priv, "{}\n")
+                self.assertEqual(stat.S_IMODE(p_priv.stat().st_mode), 0o600)
+            finally:
+                os.umask(prev_umask)
+        qc_readme = (self.repo_root / "src/ccnv/qc/README.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("15-counter", qc_readme)
+        for legacy_key in ("header_mapped", "header_unmapped", "header_no_coordinate"):
+            self.assertNotIn(legacy_key, qc_readme)
+        self.assertFalse(
+            (self.repo_root / "src/ccnv/io/samplesheet.schema.json").exists()
+        )
+        self.assertFalse(
+            (
+                self.repo_root / "tests/fixtures/benchmark/synthetic/statistics.json"
+            ).exists()
+        )
+        for sym in ("MAX_SCHEMA_CONTIGS", "MAX_SCHEMA_COORD", "available_cpu_count"):
+            self.assertIn(sym, models_mod.__all__)
+            self.assertIsNotNone(getattr(models_mod, sym, None))
+        self.assertEqual(len(QC_COUNTERS), 15)
+        for legacy_key in ("header_mapped", "header_unmapped", "header_no_coordinate"):
+            self.assertNotIn(legacy_key, QC_COUNTERS)
 
     def test_bundled_hg38_cytobands_resource_packaged_inside_ccnv_io(self) -> None:
         resource = importlib.resources.files("ccnv.io").joinpath("cytoBand_hg38.gz")
@@ -284,7 +356,6 @@ class TestStatsPackageExports(unittest.TestCase):
             "PoissonFFYModel",
             "SCARayClassification",
             "TwinClassification",
-            "WeightedL2Cost",
             "WhitenedPCAResult",
             "align_histogram",
             "build_exogenous_covariate_basis",
@@ -302,7 +373,6 @@ class TestStatsPackageExports(unittest.TestCase):
             "compute_motif_diversity_score",
             "deconvolve_fetal_maternal_densities",
             "effective_ffa_sigma",
-            "encode_kmer_4",
             "estimate_dyadic_inflation",
             "estimate_sample_landmarks",
             "estimate_superblock_scales",
@@ -338,6 +408,10 @@ class TestStatsPackageExports(unittest.TestCase):
         self.assertEqual(stats.__all__, expected_symbols)
         for symbol in expected_symbols:
             self.assertTrue(hasattr(stats, symbol), f"Symbol {symbol} missing in stats")
+        self.assertFalse(hasattr(stats, "WeightedL2Cost"))
+        self.assertFalse(hasattr(stats, "encode_kmer_4"))
+        self.assertTrue(hasattr(helpers, "WeightedL2Cost"))
+        self.assertTrue(hasattr(helpers, "encode_kmer_4"))
 
     def test_exported_constants_match_v2_spec(self) -> None:
         expected_frag_edges = (

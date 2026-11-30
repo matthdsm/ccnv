@@ -28,6 +28,7 @@ from ccnv.features.binning import bin_intervals, compute_bin_exposure, rebin_cou
 from ccnv.features.cohort import (
     Cohort,
     alloc_cohort_counts,
+    build_fisher_weighted_cohort,
     estimate_size_factors,
     load_and_assemble_cohort,
     mask_low_coverage_per_contig,
@@ -482,6 +483,102 @@ class TestCohortLoading(unittest.TestCase):
         self.assertFalse(isinstance(in_ram, np.memmap))
         spilled = alloc_cohort_counts(262_145, 1, max_batch_memory_mb=1)
         self.assertIsInstance(spilled, np.memmap)
+
+    def test_scratch_dir_memmap_routing_with_readonly_temp_and_samplesheet_dirs(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ro_tmp, sample_dir = root / "ro_tmp", root / "ro_samples"
+            ro_tmp.mkdir()
+            sample_dir.mkdir()
+            paths = _make_paired_cohort_files(sample_dir, n_samples=4, bin_size=100)
+            ro_tmp.chmod(0o555)
+            sample_dir.chmod(0o555)
+            try:
+                entries = [SamplesheetEntry(filepath=p) for p in paths]
+                weights = np.linspace(0.6, 1.8, NUM_FRAG_BANDS, dtype=np.float64)
+                d_alloc = root / "out" / "nested_alloc"
+                d_load = root / "out" / "nested_load"
+                d_fisher = root / "out" / "nested_fisher"
+                with patch.object(tempfile, "tempdir", str(ro_tmp)):
+                    spilled = alloc_cohort_counts(500, 20, 0, scratch_dir=d_alloc)
+                    cohort = load_and_assemble_cohort(
+                        entries, 100, max_batch_memory_mb=0, scratch_dir=d_load
+                    )
+                    w_cohort = build_fisher_weighted_cohort(
+                        cohort, weights, max_batch_memory_mb=0, scratch_dir=d_fisher
+                    )
+                for arr, expected_dir in (
+                    (spilled, d_alloc),
+                    (cohort.counts, d_load),
+                    (w_cohort.counts, d_fisher),
+                ):
+                    self.assertIsInstance(arr, np.memmap)
+                    if isinstance(arr, np.memmap) and arr.filename is not None:
+                        self.assertEqual(
+                            Path(arr.filename).parent.resolve(), expected_dir.resolve()
+                        )
+            finally:
+                ro_tmp.chmod(0o755)
+                sample_dir.chmod(0o755)
+
+    def test_build_fisher_weighted_cohort_prunes_parquet_columns(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = _make_paired_cohort_files(Path(tmpdir), n_samples=4, bin_size=100)
+            entries = [SamplesheetEntry(filepath=p) for p in paths]
+            weights = np.linspace(0.5, 2.0, NUM_FRAG_BANDS, dtype=np.float64)
+            real_read = pq.read_table
+
+            for target_bin in (100, 200):
+                disk = load_and_assemble_cohort(entries, target_bin_size=target_bin)
+                inmem = validate_cohort(
+                    [real_read(p) for p in paths], paths, target_bin
+                )
+                expected = build_fisher_weighted_cohort(inmem, weights)
+                recorded_cols: list[object] = []
+
+                def _spy(
+                    src: object,
+                    *args: object,
+                    _rec: list[object] = recorded_cols,
+                    **kw: object,
+                ) -> pa.Table:
+                    _rec.append(kw.get("columns"))
+                    return real_read(src, *args, **kw)
+
+                with (
+                    patch.object(pq, "read_table", side_effect=_spy),
+                    patch.object(
+                        SampleBuffers,
+                        "from_table",
+                        side_effect=AssertionError("from_table should not be called"),
+                    ),
+                ):
+                    actual = build_fisher_weighted_cohort(disk, weights, threads=2)
+
+                self.assertEqual(
+                    recorded_cols,
+                    [
+                        [
+                            "count",
+                            "paired_count",
+                            "frag_len_sum",
+                            "endpoint_count",
+                            "frag_bands",
+                        ]
+                    ]
+                    * 4,
+                )
+                np.testing.assert_allclose(actual.counts, expected.counts, rtol=1e-6)
+                for attr in ("ref_frag_len", "ref_ep_rate", "ref_kappa_frag"):
+                    act_v, exp_v = getattr(actual, attr), getattr(expected, attr)
+                    self.assertIsNotNone(act_v)
+                    np.testing.assert_allclose(act_v, exp_v, rtol=1e-6)
 
 
 class TestCohortDepthAndRebinning(unittest.TestCase):

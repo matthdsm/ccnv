@@ -24,10 +24,9 @@ classifiers = [
 ]
 dependencies = [
     "jinja2",
-    "jsonschema>=4.20.0",
     "numpy>=2.5,<3",
     "polars>=2,<3",
-    "polars-runtime-compat",
+    "polars-runtime-compat; platform_machine == 'x86_64'",
     "pyarrow>=26,<27",
     "pyyaml>=6.0",
     "scikit-learn>=1.9,<2",
@@ -57,7 +56,6 @@ platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
 [tool.pixi.dependencies]
 numpy = ">=2.5,<3"
 polars = ">=2,<3"
-polars-runtime-compat = "*"
 pyarrow = ">=26,<27"
 python = ">=3.12,<4"
 scikit-learn = ">=1.9,<2"
@@ -66,12 +64,14 @@ typer = ">=0.29,<0.30"
 jinja2 = ">=3.1.6,<4"
 gcc = ">=16.2.0,<16.3"
 pyyaml = ">=6.0"
-jsonschema = ">=4.20.0"
 rust = "*"
 maturin = ">=1.8,<2.0"
 
 [tool.pixi.target.linux.dependencies]
 binutils = "*"
+
+[tool.pixi.target.linux-64.dependencies]
+polars-runtime-compat = "*"
 
 [tool.pixi.pypi-dependencies]
 ccnv = { path = ".", editable = true }

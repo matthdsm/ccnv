@@ -8,6 +8,7 @@ from dataclasses import replace
 import numpy as np
 from numpy.typing import NDArray
 
+from ccnv.features.binning import bin_intervals, rebin_counts
 from ccnv.models import (
     BinCompatibilityError,
     InvalidInputError,
@@ -68,6 +69,17 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
                 np.uint32
             )
         )
+        dst_kappa: NDArray[np.float32] | None = None
+        if bufs.kappa_frag is not None:
+            c_f64 = np.asarray(bufs.count, dtype=np.float64)
+            kf_f64 = np.asarray(bufs.kappa_frag, dtype=np.float64)
+            c_pos = np.where(np.isfinite(c_f64) & (c_f64 > 0.0), c_f64, 0.0)
+            kf_pos = np.where(np.isfinite(kf_f64) & (kf_f64 > 0.0), kf_f64, 1.0)
+            num_k = np.add.reduceat(c_pos * kf_pos, r_idx)
+            den_k = np.add.reduceat(c_pos, r_idx)
+            dst_kappa = np.where(
+                den_k > 0.0, num_k / np.maximum(den_k, 1e-12), 1.0
+            ).astype(np.float32)
         return SampleBuffers(
             meta=replace(meta, bin_size=target_bin_size),
             count=dst_count,
@@ -87,6 +99,7 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
                 bufs.frag_gc_sum.astype(np.float64), r_idx
             ).astype(np.float32),
             frag_bands=dst_bands,
+            kappa_frag=dst_kappa,
         )
 
     if (
@@ -101,12 +114,17 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
             target_bin_size,
         )
     dst_parts: list[NDArray[np.uint32] | NDArray[np.float64]] = []
+    num_k_parts: list[NDArray[np.float64]] = []
+    den_k_parts: list[NDArray[np.float64]] = []
     off = 0
     for name in meta.contig_order:
         length = meta.contig_lengths[name]
         src_n = (length + meta.bin_size - 1) // meta.bin_size
         dst_n = (length + target_bin_size - 1) // target_bin_size
         c_slice = bufs.count[off : off + src_n]
+        k_slice = (
+            bufs.kappa_frag[off : off + src_n] if bufs.kappa_frag is not None else None
+        )
         off += src_n
         src_ends = np.minimum(
             np.arange(1, src_n + 1, dtype=np.int64) * meta.bin_size, length
@@ -130,9 +148,26 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
                 np.concatenate((np.array([0], dtype=np.int64), rounded_cum))
             )
             dst_parts.append(dst_c.astype(np.uint32))
+        if k_slice is not None:
+            s_src, e_src = bin_intervals(length, meta.bin_size)
+            s_dst, e_dst = bin_intervals(length, target_bin_size)
+            c_f = np.asarray(c_slice, dtype=np.float64)
+            k_f = np.asarray(k_slice, dtype=np.float64)
+            c_p = np.where(np.isfinite(c_f) & (c_f > 0.0), c_f, 0.0)
+            k_p = np.where(np.isfinite(k_f) & (k_f > 0.0), k_f, 1.0)
+            num_k_parts.append(rebin_counts(s_src, e_src, c_p * k_p, s_dst, e_dst))
+            den_k_parts.append(rebin_counts(s_src, e_src, c_p, s_dst, e_dst))
 
     dst_counts: NDArray[np.uint32] | NDArray[np.float64] = np.concatenate(dst_parts)
     n_dst = int(dst_counts.size)
+    non_nested_kappa: NDArray[np.float32] | None = None
+    if bufs.kappa_frag is not None:
+        num_all = np.concatenate(num_k_parts)
+        den_all = np.concatenate(den_k_parts)
+        has_pos = (dst_counts > 0) & (den_all > 0.0)
+        non_nested_kappa = np.where(
+            has_pos, num_all / np.maximum(den_all, 1e-12), 1.0
+        ).astype(np.float32)
     return SampleBuffers(
         meta=replace(meta, bin_size=target_bin_size, fragmentomics=None),
         count=dst_counts,
@@ -142,4 +177,5 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
         endpoint_count=np.zeros(n_dst, dtype=np.uint32),
         frag_gc_sum=np.zeros(n_dst, dtype=np.float32),
         frag_bands=None,
+        kappa_frag=non_nested_kappa,
     )

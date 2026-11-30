@@ -13,6 +13,7 @@ from ccnv.io.parquet import (
     read_sample_buffers,
     write_reference_parquet,
     write_sample_parquet,
+    write_text_atomic,
 )
 from ccnv.io.samplesheet import (
     load_samplesheet,
@@ -42,4 +43,5 @@ __all__ = [
     "validate_alignment_inputs",
     "write_reference_parquet",
     "write_sample_parquet",
+    "write_text_atomic",
 ]

@@ -35,6 +35,7 @@ from ccnv.models import (
     InvalidInputError,
     PredictConfig,
     ReferenceConfig,
+    ReferenceError,
     ReferenceMetadata,
     SampleBuffers,
     SampleMetadata,
@@ -251,6 +252,26 @@ class TestFeaturesSexAndSuperblocks(unittest.TestCase):
         result = infer_sample_sexes(fractions, min_group_size=1, cutoff=0.01)
         self.assertTrue(result.passed)
         self.assertEqual(result.labels, ("female", "male"))
+
+    def test_infer_sample_sexes_rejects_non_finite_fractions_and_bool_cutoff(
+        self,
+    ) -> None:
+        nan_res = infer_sample_sexes(
+            np.array([0.001, 0.001, np.nan, np.nan]), min_group_size=2
+        )
+        self.assertFalse(nan_res.passed)
+        self.assertIsNone(nan_res.labels)
+        self.assertIsNone(nan_res.cutoff)
+        self.assertIn("non-finite", nan_res.reason)
+
+        inf_cutoff_res = infer_sample_sexes(
+            np.array([0.001, np.inf]), min_group_size=1, cutoff=0.01
+        )
+        self.assertFalse(inf_cutoff_res.passed)
+        self.assertIsNone(inf_cutoff_res.labels)
+
+        with self.assertRaises(ReferenceError):
+            infer_sample_sexes(np.array([0.001, 0.02]), min_group_size=1, cutoff=True)
 
 
 class TestSuperblockDepthAndSex(unittest.TestCase):

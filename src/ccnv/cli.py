@@ -2,7 +2,6 @@
 
 import logging
 import math
-import os
 import sys
 from enum import StrEnum
 from pathlib import Path
@@ -17,6 +16,7 @@ from ccnv import __version__
 from ccnv.models.config import (
     DEFAULT_BIN_SIZE,
     DEFAULT_MIN_MAPPABILITY,
+    DEFAULT_THREADS,
     AnalysisMode,
     ExtractConfig,
     PredictConfig,
@@ -84,7 +84,6 @@ app = typer.Typer(
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 
-DEFAULT_THREADS = os.cpu_count() or 1
 cli_logger = logging.getLogger("ccnv.cli")
 
 

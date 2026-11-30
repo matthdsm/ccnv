@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import gzip
 import json
+import operator
 import re
 import shutil
 import subprocess
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -168,6 +171,370 @@ def _param_galaxy_name(param_el: ET.Element) -> str:
         return param_el.attrib["name"]
     arg = param_el.attrib["argument"]
     return arg.lstrip("-").replace("-", "_")
+
+
+_CHEETAH_VAR_RE = re.compile(
+    r"\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
+)
+
+
+class _AttrDict(dict[str, object]):
+    """Dictionary exposing keys as attributes for Galaxy Cheetah evaluation."""
+
+    def __getattr__(self, key: str) -> object:
+        try:
+            return self[key]
+        except KeyError as err:
+            raise AttributeError(key) from err
+
+
+class _GalaxyDataset:
+    """Simulated Galaxy HistoryDatasetAssociation value inside Cheetah context."""
+
+    def __init__(
+        self,
+        path: Path | str,
+        fmt: str,
+        *,
+        bam_index: Path | str | None = None,
+        cram_index: Path | str | None = None,
+    ) -> None:
+        self.path = str(path)
+        self.fmt = fmt
+        self.metadata = _AttrDict(
+            bam_index=str(bam_index) if bam_index is not None else None,
+            cram_index=str(cram_index) if cram_index is not None else None,
+        )
+
+    def __str__(self) -> str:
+        return self.path
+
+    def __bool__(self) -> bool:
+        return bool(self.path)
+
+    def is_of_type(self, candidate: str) -> bool:
+        return self.fmt == candidate
+
+
+_CMP_OPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.In: lambda a, b: operator.contains(b, a),
+    ast.NotIn: lambda a, b: not operator.contains(b, a),
+}
+
+
+def _eval_ast(node: ast.AST, env: dict[str, object]) -> object:
+    """Safely evaluate a restricted Python/Cheetah AST expression without eval/exec."""
+    if isinstance(node, ast.Expression):
+        return _eval_ast(node.body, env)
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env[node.id]
+    if isinstance(node, ast.Attribute):
+        return getattr(_eval_ast(node.value, env), node.attr)
+    if isinstance(node, ast.Tuple):
+        return tuple(_eval_ast(el, env) for el in node.elts)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return not bool(_eval_ast(node.operand, env))
+    if isinstance(node, ast.BinOp):
+        lhs, rhs = _eval_ast(node.left, env), _eval_ast(node.right, env)
+        fn = operator.add if isinstance(node.op, ast.Add) else operator.sub
+        return fn(lhs, rhs)
+    if isinstance(node, ast.BoolOp):
+        want_truthy = isinstance(node.op, ast.Or)
+        val: object = not want_truthy
+        for sub in node.values:
+            val = _eval_ast(sub, env)
+            if bool(val) is want_truthy:
+                return val
+        return val
+    if isinstance(node, ast.IfExp):
+        return _eval_ast(node.body if _eval_ast(node.test, env) else node.orelse, env)
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        lhs = _eval_ast(node.left, env)
+        rhs = _eval_ast(node.comparators[0], env)
+        return _CMP_OPS[type(node.ops[0])](lhs, rhs)
+    if isinstance(node, ast.Call):
+        fn_obj = _eval_ast(node.func, env)
+        if not callable(fn_obj):
+            raise TypeError(f"Uncallable expression in Cheetah: {ast.dump(node)}")
+        return fn_obj(*[_eval_ast(arg, env) for arg in node.args])
+    raise ValueError(f"Unsupported Cheetah AST node: {ast.dump(node)}")
+
+
+def _eval_cheetah_expr(raw_expr: str, env: dict[str, object]) -> object:
+    py_expr = re.sub(r"\$([A-Za-z_]\w*)", r"\1", raw_expr)
+    return _eval_ast(ast.parse(py_expr, mode="eval"), env)
+
+
+def _render_cheetah_lines(
+    lines: list[str], idx: int, env: dict[str, object], out: list[str], *, active: bool
+) -> int:
+    while idx < len(lines):
+        raw_line = lines[idx]
+        s = raw_line.strip()
+        if s in {"#end if", "#end for", "#else:"} or s.startswith("#elif "):
+            return idx
+        if s.startswith("#if ") and s.endswith(":"):
+            ok = active and bool(_eval_cheetah_expr(s[4:-1], env))
+            taken = ok
+            idx = _render_cheetah_lines(lines, idx + 1, env, out, active=ok)
+            while idx < len(lines) and lines[idx].strip().startswith("#elif "):
+                expr = lines[idx].strip()[6:-1]
+                ok = active and (not taken) and bool(_eval_cheetah_expr(expr, env))
+                taken = taken or ok
+                idx = _render_cheetah_lines(lines, idx + 1, env, out, active=ok)
+            if idx < len(lines) and lines[idx].strip() == "#else:":
+                idx = _render_cheetah_lines(
+                    lines, idx + 1, env, out, active=active and not taken
+                )
+            idx += 1
+        elif s.startswith("#for ") and s.endswith(":"):
+            lhs_str, rhs_str = s[5:-1].split(" in ", 1)
+            names = [tok.strip().lstrip("$") for tok in lhs_str.split(",")]
+            body = idx + 1
+            raw_it = _eval_cheetah_expr(rhs_str, env) if active else ()
+            items = list(raw_it) if isinstance(raw_it, Iterable) else []
+            if active and items:
+                for item in items:
+                    vals = item if isinstance(item, tuple) else (item,)
+                    env.update(zip(names, vals, strict=True))
+                    idx = _render_cheetah_lines(lines, body, env, out, active=True)
+            else:
+                idx = _render_cheetah_lines(lines, body, env, out, active=False)
+            idx += 1
+        elif s.startswith("#set "):
+            if active:
+                k, v = s[5:].split("=", 1)
+                env[k.strip().lstrip("$")] = _eval_cheetah_expr(v.strip(), env)
+            idx += 1
+        else:
+            if active:
+                esc = raw_line.replace(r"\$", "\x00")
+                rendered = _CHEETAH_VAR_RE.sub(
+                    lambda m: str(_eval_cheetah_expr(m.group(1) or m.group(2), env)),
+                    esc,
+                ).replace("\x00", "$")
+                out.append(rendered)
+            idx += 1
+    return idx
+
+
+def _render_cheetah_command(
+    xml_name: str, context: dict[str, object], *, xml_dir: Path = _GALAXY_DIR
+) -> str:
+    """Expand XML macros/tokens and evaluate Cheetah directives in <command>."""
+    tokens, xml_macros = _load_macros()
+    root = ET.parse(xml_dir / xml_name).getroot()
+    _expand_macros_in_tree(root, xml_macros)
+    cmd_el = root.find("command")
+    if cmd_el is None or cmd_el.text is None:
+        raise AssertionError(f"Missing <command> in {xml_name}")
+    template = _resolve_tokens(cmd_el.text, tokens)
+    env: dict[str, object] = {
+        "bool": bool,
+        "enumerate": enumerate,
+        "float": float,
+        "int": int,
+        "len": len,
+        "str": str,
+        **context,
+    }
+    out_lines: list[str] = []
+    lines = template.splitlines()
+    end_idx = _render_cheetah_lines(lines, 0, env, out_lines, active=True)
+    if end_idx != len(lines):
+        raise AssertionError(f"Unconsumed Cheetah lines in {xml_name}")
+    return " ".join(line.strip() for line in out_lines).strip() + "\n"
+
+
+def _run_rendered_galaxy_command(
+    script_body: str, work_dir: Path
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Syntax-check with `bash -n` and execute against a stub `ccnv` shell function."""
+    bash_bin = shutil.which("bash")
+    if bash_bin is None:
+        raise RuntimeError("bash binary is required for Galaxy command execution tests")
+
+    syntax_proc = subprocess.run(
+        [bash_bin, "-n"],
+        input=script_body,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if syntax_proc.returncode != 0:
+        return syntax_proc, []
+
+    stub_header = """\
+ccnv() {
+    printf '%s\\n' "$@" > ccnv_argv.txt
+    if [ "${1:-}" = "predict" ]; then
+        printf '#contig\\tstart\\tend\\n' | gzip -c > out_pred_bins.bed.gz
+        printf '#contig\\tstart\\tend\\n' | gzip -c > out_pred_segments.bed.gz
+        printf '#contig\\tstart\\tend\\n' | gzip -c > out_pred_calls.bed.gz
+    fi
+}
+"""
+    exec_proc = subprocess.run(
+        [bash_bin, "-c", stub_header + "\n" + script_body],
+        cwd=work_dir,
+        env={"PATH": "/usr/bin:/bin", "GALAXY_SLOTS": "4"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    argv_file = work_dir / "ccnv_argv.txt"
+    recorded = (
+        argv_file.read_text(encoding="utf-8").splitlines()
+        if argv_file.is_file()
+        else []
+    )
+    return exec_proc, recorded
+
+
+def _command_cases(
+    store: Path,
+) -> list[tuple[str, str, str, dict[str, object], str | None]]:
+    for fname, payload in (
+        ("align.dat", b"BAM\x01"),
+        ("index_bai.dat", b"BAI\x01\x00\x00\x00\x00"),
+        ("index_csi.dat", b"\x1f\x8b\x08\x04TRUNCATED"),
+        ("ref_fa.dat", b">chr1\nACGT\n"),
+        ("ref_fa.dat.fai", b"chr1\t4\t6\t4\t5\n"),
+        ("map_bw.dat", b"\x26\xfc\x8f\x88"),
+        ("gc_bed.dat", b"chr1\t0\t100\t0.5\n"),
+        ("cyto.dat", gzip.compress(b"chr1\t0\t100\tp1\tgneg\n")),
+        ("sample_ccnv.dat", b"PAR1"),
+        ("ref_ccnv.dat", b"PAR1"),
+    ):
+        (store / fname).write_bytes(payload)
+
+    bam_bai = _GalaxyDataset(
+        store / "align.dat", "bam", bam_index=store / "index_bai.dat"
+    )
+    bam_csi = _GalaxyDataset(
+        store / "align.dat", "bam", bam_index=store / "index_csi.dat"
+    )
+    dat_sample = _GalaxyDataset(store / "sample_ccnv.dat", "parquet")
+    dat_ref = _GalaxyDataset(store / "ref_ccnv.dat", "parquet")
+    fa_none = _AttrDict(fasta_select="none")
+    fa_cached = _AttrDict(
+        fasta_select="cached",
+        fasta_cached=_AttrDict(fields=_AttrDict(path=str(store / "ref_fa.dat"))),
+    )
+    cov_min = _AttrDict(mappability=None, gc=None, min_mappability="0.5")
+    cov_max = _AttrDict(
+        mappability=_GalaxyDataset(store / "map_bw.dat", "bigwig"),
+        gc=_GalaxyDataset(store / "gc_bed.dat", "bed"),
+        min_mappability="0.6",
+    )
+
+    def _ad(spec: str, **extra: object) -> _AttrDict:
+        res = _AttrDict(extra)
+        for pair in spec.split(";"):
+            if pair:
+                k, v = pair.split("=", 1)
+                res[k] = v
+        return res
+
+    flt_min = _ad(
+        "min_mapq=1;keep_duplicates=;keep_secondary=;keep_supplementary=;allow_improper_pairs="
+    )
+    flt_max = _ad(
+        "min_mapq=20;keep_duplicates=--keep-duplicates;keep_secondary=--keep-secondary;keep_supplementary=--keep-supplementary;allow_improper_pairs=--allow-improper-pairs"
+    )
+    ctg_min = _ad("autosomal_contig=;sex_contig=;sex_signal_contig=;sex_cutoff=")
+    ctg_max = _ad(
+        "autosomal_contig=chr1,chr2;sex_contig=chrX,chrY;sex_signal_contig=chrY;sex_cutoff=0.005"
+    )
+    adv_min = _ad(
+        "pca_components=;max_batch_memory_mb=256;min_cohort_size=10;min_sex_group_size=5;qc_report=--qc-report"
+    )
+    adv_max = _ad(
+        "pca_components=8;max_batch_memory_mb=512;min_cohort_size=12;min_sex_group_size=4;qc_report=--no-qc-report"
+    )
+    call_min = _ad(
+        "penalty=1.0;z_threshold=3.0;ratio_threshold=;min_reference_bins=3;mask_repeats=3;max_blacklist_gap=2000000"
+    )
+    call_max = _ad(
+        "penalty=1.2;z_threshold=3.5;ratio_threshold=0.15;min_reference_bins=4;mask_repeats=2;max_blacklist_gap=1500000"
+    )
+    deliv_min = _ad(
+        "plot=--no-plot;vcf=--no-vcf;bins_vcf=--no-bins-vcf", cytobands=None
+    )
+    deliv_max = _ad(
+        "plot=--plot;vcf=--vcf;bins_vcf=--bins-vcf",
+        cytobands=_GalaxyDataset(store / "cyto.dat", "bed"),
+    )
+    src_min = _AttrDict(source_type="cohort_collection", samples=[dat_sample])
+    src_max = _AttrDict(
+        source_type="cohort_annotated",
+        entries=[_ad("sex=M;ff=0.12", sample=dat_sample)],
+    )
+    e0 = _ad(
+        "bin_size=5000;all_contigs=;loglevel=WARNING",
+        alignment=bam_bai,
+        fasta_cond=fa_none,
+        filters=flt_min,
+    )
+    e1 = _ad(
+        "bin_size=10000;all_contigs=--all-contigs;loglevel=INFO",
+        alignment=bam_csi,
+        fasta_cond=fa_cached,
+        filters=flt_max,
+    )
+    r0 = _ad(
+        "bin_size=5000;loglevel=WARNING",
+        source_cond=src_min,
+        mode_cond=_ad("mode=germline"),
+        covariates=cov_min,
+        contigs=ctg_min,
+        advanced=adv_min,
+    )
+    r1 = _ad(
+        "bin_size=5000;loglevel=DEBUG",
+        source_cond=src_max,
+        mode_cond=_ad("mode=prenatal;prenatal_binsize=100000"),
+        covariates=cov_max,
+        contigs=ctg_max,
+        advanced=adv_max,
+    )
+    q0 = _ad("loglevel=WARNING", reference=dat_ref)
+    q1 = _ad("loglevel=INFO", reference=dat_ref)
+    p0 = _ad(
+        "loglevel=WARNING",
+        sample=bam_bai,
+        reference=dat_ref,
+        mode_cond=_ad("mode=germline;sex=autosomal"),
+        fasta_cond=fa_none,
+        covariates=cov_min,
+        calling=call_min,
+        deliverables=deliv_min,
+    )
+    p1 = _ad(
+        "loglevel=DEBUG",
+        sample=bam_csi,
+        reference=dat_ref,
+        mode_cond=_ad("mode=prenatal;twins=--twins"),
+        fasta_cond=fa_cached,
+        covariates=cov_max,
+        calling=call_max,
+        deliverables=deliv_max,
+    )
+    return [
+        ("extract_min", "ccnv_extract.xml", "extract", e0, "input.bam.bai"),
+        ("extract_max_csi", "ccnv_extract.xml", "extract", e1, "input.bam.csi"),
+        ("reference_min", "ccnv_reference.xml", "reference", r0, None),
+        ("reference_max", "ccnv_reference.xml", "reference", r1, None),
+        ("ref_qc_min", "ccnv_ref_qc.xml", "ref-qc", q0, None),
+        ("ref_qc_max", "ccnv_ref_qc.xml", "ref-qc", q1, None),
+        ("predict_min", "ccnv_predict.xml", "predict", p0, "sample.bam.bai"),
+        ("predict_max_csi", "ccnv_predict.xml", "predict", p1, "sample.bam.csi"),
+    ]
 
 
 class TestGalaxyToolSuite(unittest.TestCase):
@@ -539,6 +906,70 @@ class TestGalaxyToolSuite(unittest.TestCase):
                 "<html",
                 (pred_work / "out_pred_plot.html").read_text(encoding="utf-8").lower(),
             )
+
+    def test_gc_macro_excludes_unsupported_wig_format(self) -> None:
+        _, xml_macros = _load_macros()
+        cov_macro = xml_macros["covariate_tracks_macro"]
+        gc_params = [
+            p for p in cov_macro.iter("param") if p.attrib.get("argument") == "--gc"
+        ]
+        self.assertEqual(len(gc_params), 1)
+        formats = {
+            f.strip().lower()
+            for f in gc_params[0].attrib.get("format", "").split(",")
+            if f.strip()
+        }
+        self.assertNotIn("wig", formats)
+        self.assertNotRegex(gc_params[0].attrib.get("help", ""), r"(?i)\bwig\b")
+
+    def test_all_tool_commands_execute_minimal_maximal_and_detect_csi_index(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = Path(tmpdir) / "store"
+            store.mkdir()
+            for (
+                label,
+                xml_name,
+                expected_subcmd,
+                ctx,
+                expected_index_link,
+            ) in _command_cases(store):
+                with self.subTest(case=label):
+                    work_dir = Path(tmpdir) / f"work_{label}"
+                    work_dir.mkdir()
+                    rendered = _render_cheetah_command(xml_name, ctx)
+                    proc, argv = _run_rendered_galaxy_command(rendered, work_dir)
+                    self.assertEqual(
+                        proc.returncode, 0, msg=f"{label}: {proc.stderr}\n{rendered}"
+                    )
+                    self.assertEqual(argv[0], expected_subcmd)
+                    self.assertIn("--prefix", argv)
+                    self.assertIn("--loglevel", argv)
+                    self.assertNotIn("", argv)
+                    if xml_name == "ccnv_reference.xml":
+                        self.assertGreaterEqual(
+                            len(load_samplesheet(work_dir / "samplesheet.json")), 1
+                        )
+                    if expected_index_link is not None:
+                        self.assertTrue((work_dir / expected_index_link).is_symlink())
+                        alt_ext = (
+                            ".bai" if expected_index_link.endswith(".csi") else ".csi"
+                        )
+                        alt_link = expected_index_link.rsplit(".", 1)[0] + alt_ext
+                        self.assertFalse((work_dir / alt_link).exists())
+
+            bad_work = Path(tmpdir) / "work_multiline_if"
+            bad_work.mkdir()
+            (Path(tmpdir) / "bad_tool.xml").write_text(
+                "<tool><command><![CDATA[\n"
+                "if [ -f ref.fa ]\nthen\n    ccnv ref-qc ref.ccnv\nfi\n"
+                "]]></command></tool>\n",
+                encoding="utf-8",
+            )
+            bad_cmd = _render_cheetah_command("bad_tool.xml", {}, xml_dir=Path(tmpdir))
+            bad_proc, _ = _run_rendered_galaxy_command(bad_cmd, bad_work)
+            self.assertNotEqual(bad_proc.returncode, 0)
 
 
 if __name__ == "__main__":

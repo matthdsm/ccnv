@@ -50,7 +50,6 @@ _HAPLOID_FALLBACK_LOG2: Final[dict[int, float]] = {
 __all__ = [
     "DEFAULT_MAX_BLACKLIST_GAP",
     "ContigSegmentationInput",
-    "WeightedL2Cost",
     "estimate_dyadic_inflation",
     "interpolate_dyadic_inflation",
     "segment_and_score_genome",
@@ -101,99 +100,80 @@ class _PreScoredSegment:
     log_bf: float | None
 
 
-class WeightedL2Cost:
-    """Weighted residual sum-of-squares segment cost."""
-
-    model = "weighted_l2"
-    min_size = 1
-
-    def __init__(self) -> None:
-        """Initialize empty weighted L2 cost accumulator."""
-        self.signal = np.empty((0, 2), dtype=np.float64)
-        self._n = 0
-        self._weight_sum: NDArray[np.float64] = np.zeros(1, dtype=np.float64)
-        self._weighted_value_sum: NDArray[np.float64] = np.zeros(1, dtype=np.float64)
-        self._weighted_square_sum: NDArray[np.float64] = np.zeros(1, dtype=np.float64)
-        self._w_list: list[float] = [0.0]
-        self._wv_list: list[float] = [0.0]
-        self._wsq_list: list[float] = [0.0]
-
-    def fit(self, signal: ArrayLike) -> WeightedL2Cost:
-        """Fit contiguous prefix sums from a 2D ``(N, 2)`` ``(values, weights)`` matrix."""
-        array = np.asarray(signal, dtype=np.float64)
-        if array.ndim != 2 or array.shape[1] != 2:
-            raise InvalidInputError(
-                "signal must be a 2D array of shape (N, 2) containing (values, weights)"
-            )
-        values = array[:, 0]
-        weight_array = array[:, 1]
-        if np.any(np.isfinite(weight_array) & (weight_array < 0.0)):
-            raise InvalidInputError("weights must be non-negative")
-
-        usable = np.isfinite(values) & np.isfinite(weight_array) & (weight_array > 0.0)
-        clean_weights = np.where(usable, weight_array, 0.0)
-        clean_values = np.where(usable, values, 0.0)
-
-        total_w = float(np.sum(clean_weights))
-        mu_0 = (
-            float(np.sum(clean_weights * clean_values) / total_w)
-            if total_w > 0.0
-            else 0.0
-        )
-        shifted = np.where(usable, clean_values - mu_0, 0.0)
-
-        self.signal = np.column_stack((clean_values, clean_weights))
-        self._n = int(clean_values.size)
-        self._weight_sum = _cumulative(clean_weights)
-        self._weighted_value_sum = _cumulative(clean_weights * shifted)
-        self._weighted_square_sum = _cumulative(clean_weights * np.square(shifted))
-        self._w_list = self._weight_sum.tolist()
-        self._wv_list = self._weighted_value_sum.tolist()
-        self._wsq_list = self._weighted_square_sum.tolist()
-        return self
-
-    def error(self, start: int, end: int) -> float:
-        """Return weighted residual sum of squares for ``[start, end)``."""
-        if start < 0 or end > self._n or start >= end:
-            raise InvalidInputError("cost interval must be a non-empty in-bounds slice")
-        weight = self._w_list[end] - self._w_list[start]
-        if weight <= 0.0:
-            return 0.0
-        weighted_val = self._wv_list[end] - self._wv_list[start]
-        weighted_sq = self._wsq_list[end] - self._wsq_list[start]
-        rss = weighted_sq - (weighted_val * weighted_val) / weight
-        return max(0.0, rss)
-
-    def sum_of_costs(self, bkps: Sequence[int]) -> float:
-        """Return sum of weighted segment errors across breakpoint end indices."""
-        total = 0.0
-        start = 0
-        for end in bkps:
-            total += self.error(start, end)
-            start = end
-        return total
-
-
 def estimate_dyadic_inflation(
     zscores: NDArray[np.float64],
     usable: NDArray[np.bool_],
     *,
     scales: Sequence[int] = _DEFAULT_DYADIC_SCALES,
+    starts: NDArray[np.int64] | None = None,
+    ends: NDArray[np.int64] | None = None,
+    max_blacklist_gap: int = DEFAULT_MAX_BLACKLIST_GAP,
 ) -> NDArray[np.float64]:
     """Estimate scale-dependent variance inflation kappa(L) over unmasked runs."""
-    z = np.ravel(np.asarray(zscores, dtype=np.float64))
-    u = np.ravel(np.asarray(usable, dtype=np.bool_))
+    if (
+        (starts is None) != (ends is None)
+        or isinstance(max_blacklist_gap, bool)
+        or max_blacklist_gap < 0
+    ):
+        raise InvalidInputError("invalid dyadic coordinate or blacklist gap inputs")
+    z_raw = np.asarray(zscores, dtype=np.float64)
+    u_raw = np.asarray(usable, dtype=np.bool_)
+    if z_raw.ndim != 1 or u_raw.ndim != 1 or z_raw.shape != u_raw.shape:
+        raise InvalidInputError("zscores and usable must be matching 1D arrays")
+    z = z_raw
+    u = u_raw
     n_scales = len(scales)
-    if z.size != u.size or z.size == 0 or n_scales == 0:
+    s_arr: NDArray[np.int64] | None = None
+    e_arr: NDArray[np.int64] | None = None
+    if starts is not None and ends is not None:
+        s_arr = np.asarray(starts, dtype=np.int64)
+        e_arr = np.asarray(ends, dtype=np.int64)
+        if (
+            s_arr.ndim != 1
+            or e_arr.ndim != 1
+            or s_arr.shape != z.shape
+            or e_arr.shape != z.shape
+        ):
+            raise InvalidInputError(
+                "starts and ends must be 1D arrays matching zscores"
+            )
+        if z.size > 0 and (
+            bool(np.any(s_arr < 0))
+            or bool(np.any(e_arr <= s_arr))
+            or bool(np.any(s_arr[1:] < e_arr[:-1]))
+        ):
+            raise InvalidInputError(
+                "starts and ends must be sorted non-overlapping 0-based half-open intervals"
+            )
+    if z.size == 0 or n_scales == 0:
         return np.ones(n_scales, dtype=np.float64)
 
     valid_mask = u & np.isfinite(z)
-    z_eval = np.where(valid_mask, np.clip(z, -2.5, 2.5), 0.0)
-    padded = np.concatenate(([False], valid_mask, [False]))
-    diff = np.diff(padded.astype(np.int8))
-    run_starts = np.flatnonzero(diff == 1)
-    run_ends = np.flatnonzero(diff == -1)
-    run_lengths = run_ends - run_starts
+    if s_arr is not None and e_arr is not None:
+        z_clip = np.clip(z, -2.5, 2.5)
+        blocks = _split_blacklist_gaps(
+            0,
+            z.size,
+            starts=s_arr,
+            ends=e_arr,
+            usable=valid_mask,
+            max_gap=max_blacklist_gap,
+        )
+        arms = [
+            z_clip[lo:hi][valid_mask[lo:hi]]
+            for lo, hi in blocks
+            if hi > lo and np.any(valid_mask[lo:hi])
+        ]
+        z_eval = np.concatenate(arms) if arms else np.empty(0, dtype=np.float64)
+        run_lengths = np.array([a.size for a in arms], dtype=np.int64)
+        run_starts = np.zeros_like(run_lengths)
+        if len(arms) > 1:
+            np.cumsum(run_lengths[:-1], out=run_starts[1:])
+    else:
+        z_eval = np.where(valid_mask, np.clip(z, -2.5, 2.5), 0.0)
+        diff = np.diff(np.concatenate(([False], valid_mask, [False])).astype(np.int8))
+        run_starts = np.flatnonzero(diff == 1)
+        run_lengths = np.flatnonzero(diff == -1) - run_starts
 
     cumsum_z = _cumulative(z_eval)
     inflations = np.empty(n_scales, dtype=np.float64)
@@ -553,7 +533,16 @@ def _segment_and_prescore_contig(
     if not np.any(u):
         return []
 
-    kappa_local = float(estimate_dyadic_inflation(c_z, u, scales=(1,))[0])
+    kappa_local = float(
+        estimate_dyadic_inflation(
+            c_z,
+            u,
+            scales=(1,),
+            starts=c_starts,
+            ends=c_ends,
+            max_blacklist_gap=max_blacklist_gap,
+        )[0]
+    )
     s_bins, e_bins = _segment_bin_spans(
         c_starts,
         c_ends,
@@ -573,28 +562,29 @@ def _segment_and_prescore_contig(
     clean_w, seg_w, seg_u, seg_ratios = _reduce_segment_means(
         c_ratios, c_weights, u, s_bins, e_bins
     )
+    z_for_infl = c_z
     if s_bins.size > 1:
-        c_z_resid = c_z.copy()
-        cumsum_z_raw = _cumulative(np.where(u, c_z, 0.0))
-        seg_z_sum = cumsum_z_raw[e_bins] - cumsum_z_raw[s_bins]
-        has_step = False
-        for k_idx in range(s_bins.size):
-            n_k = int(seg_u[k_idx])
-            if n_k >= 2 and abs(float(seg_z_sum[k_idx])) >= 5.0 * math.sqrt(float(n_k)):
+        cz_cum = _cumulative(np.where(u, c_z, 0.0))
+        seg_z_sum = cz_cum[e_bins] - cz_cum[s_bins]
+        sig_k = np.flatnonzero(
+            (seg_u >= 2) & (np.abs(seg_z_sum) >= 5.0 * np.sqrt(np.maximum(seg_u, 0)))
+        )
+        if sig_k.size > 0:
+            z_for_infl = c_z.copy()
+            for k_idx in sig_k:
                 sl = slice(int(s_bins[k_idx]), int(e_bins[k_idx]))
-                u_sl = u[sl]
-                c_z_resid[sl] = np.where(
-                    u_sl, c_z_resid[sl] - float(seg_z_sum[k_idx]) / float(n_k), 0.0
-                )
-                has_step = True
-        infl = estimate_dyadic_inflation(c_z_resid if has_step else c_z, u)
-    else:
-        infl = estimate_dyadic_inflation(c_z, u)
+                shift = float(seg_z_sum[k_idx]) / float(seg_u[k_idx])
+                z_for_infl[sl] = np.where(u[sl], z_for_infl[sl] - shift, 0.0)
+    infl = estimate_dyadic_inflation(
+        z_for_infl, u, starts=c_starts, ends=c_ends, max_blacklist_gap=max_blacklist_gap
+    )
 
     cumsum_wz = _cumulative(np.sqrt(np.maximum(clean_w, 0.0)) * c_z)
     seg_wz = cumsum_wz[e_bins] - cumsum_wz[s_bins]
 
     has_counts = c_counts is not None and c_exp is not None
+    seg_c, seg_e, seg_bg = (np.zeros(s_bins.size, dtype=np.float64) for _ in range(3))
+    seg_w0 = seg_w
     if c_counts is not None and c_exp is not None:
         u_cnt = (
             u
@@ -607,33 +597,14 @@ def _segment_and_prescore_contig(
         cumsum_e = _cumulative(np.where(u_cnt, c_exp, 0.0))
         seg_c = cumsum_c[e_bins] - cumsum_c[s_bins]
         seg_e = cumsum_e[e_bins] - cumsum_e[s_bins]
-        seg_bg = (
-            (
-                _cumulative(
-                    np.where(u_cnt & np.isfinite(c_bg), np.maximum(c_bg, 0.0), 0.0)
-                )[e_bins]
-                - _cumulative(
-                    np.where(u_cnt & np.isfinite(c_bg), np.maximum(c_bg, 0.0), 0.0)
-                )[s_bins]
-            )
-            if c_bg is not None
-            else np.zeros(s_bins.size, dtype=np.float64)
-        )
+        if c_bg is not None:
+            bg_pos = np.where(u_cnt & np.isfinite(c_bg), np.maximum(c_bg, 0.0), 0.0)
+            cumsum_bg = _cumulative(bg_pos)
+            seg_bg = cumsum_bg[e_bins] - cumsum_bg[s_bins]
         if item.poisson_pooled:
-            w0_bins = np.where(
-                u_cnt,
-                LN2_SQ / np.maximum(exact_poisson_log_variance(c_exp), 1e-12),
-                0.0,
-            )
-            cumsum_w0 = _cumulative(w0_bins)
+            w0_raw = LN2_SQ / np.maximum(exact_poisson_log_variance(c_exp), 1e-12)
+            cumsum_w0 = _cumulative(np.where(u_cnt, w0_raw, 0.0))
             seg_w0 = cumsum_w0[e_bins] - cumsum_w0[s_bins]
-        else:
-            seg_w0 = seg_w
-    else:
-        seg_c = np.zeros(s_bins.size, dtype=np.float64)
-        seg_e = np.zeros(s_bins.size, dtype=np.float64)
-        seg_bg = np.zeros(s_bins.size, dtype=np.float64)
-        seg_w0 = seg_w
 
     ploidy = int(item.baseline_ploidy)
     base_var = float(item.baseline_log2_var)
@@ -958,13 +929,22 @@ def _split_blacklist_gaps(
     index = left
     while index < right:
         if usable[index]:
+            if index > cursor and int(starts[index] - ends[index - 1]) > max_gap:
+                splits.append((cursor, index))
+                cursor = index
             index += 1
             continue
         gap_start = index
         while index < right and not usable[index]:
             index += 1
         gap_end = index
-        gap_bases = int(ends[gap_end - 1] - starts[gap_start])
+        prev_end = (
+            int(ends[gap_start - 1]) if gap_start > cursor else int(starts[gap_start])
+        )
+        next_start = int(starts[gap_end]) if gap_end < right else int(ends[gap_end - 1])
+        gap_bases = max(
+            int(ends[gap_end - 1] - starts[gap_start]), next_start - prev_end
+        )
         if gap_bases > max_gap:
             splits.append((cursor, gap_start))
             cursor = gap_end

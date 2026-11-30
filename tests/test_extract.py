@@ -793,7 +793,10 @@ class TestExtractPublishedCram(unittest.TestCase):
             self.assertEqual(cram_tbl.column("count").to_pylist(), pe_exp["counts"])
             self.assertEqual(smeta.contig_lengths, PUBLISHED_CANONICAL_CONTIGS)
             self.assertEqual(smeta.bin_size, PUBLISHED_BIN_SIZE)
-            self.assertEqual(smeta.qc, pe_exp["qc"])
+            self.assertEqual(
+                smeta.qc,
+                {k: v for k, v in pe_exp["qc"].items() if k in QC_COUNTERS},
+            )
             self.assertIn(FRAGMENTOMICS_METADATA_KEY, cram_tbl.schema.metadata or {})
             frag_meta = FragmentomicsMetadata.from_dict(
                 json.loads(
@@ -873,7 +876,10 @@ class TestExtractPublishedCram(unittest.TestCase):
                     self.assertEqual(meta.paired_end, exp_pe)
                     self.assertEqual(list(meta.contig_order), exp["contig_order"])
                     self.assertEqual(tbl.column("count").to_pylist(), exp["counts"])
-                    self.assertEqual(meta.qc, exp["qc"])
+                    self.assertEqual(
+                        meta.qc,
+                        {k: v for k, v in exp["qc"].items() if k in QC_COUNTERS},
+                    )
 
 
 if __name__ == "__main__":

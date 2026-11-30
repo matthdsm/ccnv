@@ -1,5 +1,6 @@
 """Unit tests for domain models, configurations, and result types."""
 
+import tempfile
 import unittest
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
@@ -133,6 +134,49 @@ class TestReferenceConfig(unittest.TestCase):
             ReferenceConfig(threads=0)
         with self.assertRaisesRegex(ValueError, "threads must be a positive integer"):
             ReferenceConfig(threads=-1)
+
+    def test_available_cpu_count_fallbacks_and_cli_default_threads(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import ccnv.cli as cli_mod
+        import ccnv.models.config as cfg_mod
+        from ccnv.models.config import DEFAULT_THREADS, available_cpu_count
+
+        self.assertGreaterEqual(DEFAULT_THREADS, 1)
+        self.assertEqual(cli_mod.DEFAULT_THREADS, DEFAULT_THREADS)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            no_cg, cg = Path(tmpdir) / "missing_cpu.max", Path(tmpdir) / "cpu.max"
+            with patch.object(cfg_mod, "_CGROUP_CPU_MAX", no_cg):
+                for fake_os, expected in (
+                    (
+                        SimpleNamespace(
+                            process_cpu_count=lambda: 2, cpu_count=lambda: 128
+                        ),
+                        2,
+                    ),
+                    (
+                        SimpleNamespace(
+                            sched_getaffinity=lambda _pid: {0, 1, 2},
+                            cpu_count=lambda: 64,
+                        ),
+                        3,
+                    ),
+                    (SimpleNamespace(cpu_count=lambda: 6), 6),
+                    (SimpleNamespace(cpu_count=lambda: None), 1),
+                ):
+                    with patch.object(cfg_mod, "os", fake_os):
+                        self.assertEqual(available_cpu_count(), expected)
+            cg.write_text("200000 100000\n", encoding="utf-8")
+            with (
+                patch.object(cfg_mod, "_CGROUP_CPU_MAX", cg),
+                patch.object(
+                    cfg_mod,
+                    "os",
+                    SimpleNamespace(process_cpu_count=lambda: 64, cpu_count=lambda: 64),
+                ),
+            ):
+                self.assertEqual(available_cpu_count(), 2)
 
 
 class TestPredictConfig(unittest.TestCase):

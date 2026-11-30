@@ -1,3 +1,5 @@
+use std::ops::{Index, IndexMut};
+
 use crate::normalize_chr_name;
 
 pub(super) const NUM_FRAG_BANDS: usize = 24;
@@ -5,6 +7,60 @@ pub(super) const HIST_LEN: usize = 571;
 pub(super) const FRAG_MIN: i32 = 30;
 pub(super) const FRAG_MAX: i32 = 600;
 const TILE_TARGET_BP: usize = 50_000_000;
+
+pub(super) struct LazyHist<const N: usize>(Option<Box<[u64; N]>>);
+
+impl<const N: usize> Default for LazyHist<N> {
+    #[inline]
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<const N: usize> LazyHist<N> {
+    #[cfg(test)]
+    pub(super) fn is_allocated(&self) -> bool {
+        self.0.is_some()
+    }
+
+    #[inline]
+    pub(super) fn merge_from(&mut self, other: &Self) {
+        if let Some(src) = &other.0 {
+            let dst = self.0.get_or_insert_with(|| Box::new([0u64; N]));
+            for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                *d += s;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn into_boxed(self) -> Box<[u64; N]> {
+        self.0.unwrap_or_else(|| Box::new([0u64; N]))
+    }
+}
+
+impl<const N: usize> Index<usize> for LazyHist<N> {
+    type Output = u64;
+
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        const ZERO: u64 = 0;
+        match &self.0 {
+            Some(arr) => &arr[index],
+            None => {
+                assert!(index < N, "histogram index {index} out of bounds for {N}");
+                &ZERO
+            }
+        }
+    }
+}
+
+impl<const N: usize> IndexMut<usize> for LazyHist<N> {
+    #[inline]
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.0.get_or_insert_with(|| Box::new([0u64; N]))[index]
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContigRole {
@@ -78,6 +134,7 @@ pub(super) struct MidpointOverflow {
     pub(super) gc_frac: f64,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct TileSpec {
     pub(super) tile_idx: usize,
     pub(super) target_idx: usize,
@@ -85,6 +142,220 @@ pub(super) struct TileSpec {
     pub(super) tile_end: usize,
     pub(super) local_bin_start: usize,
     pub(super) local_n_bins: usize,
+}
+
+pub(super) struct TileBinSlices<'a> {
+    count: &'a mut [u32],
+    paired_count: &'a mut [u32],
+    frag_len_sum: &'a mut [u64],
+    short_frag_count: &'a mut [u32],
+    endpoint_count: &'a mut [u32],
+    frag_gc_sum_f64: &'a mut [f64],
+    frag_bands: &'a mut [u32],
+}
+
+struct TileOverflowBatch {
+    tile_idx: usize,
+    midpoint_overflows: Vec<MidpointOverflow>,
+    endpoint_overflows: Vec<usize>,
+}
+
+pub(super) struct TileScalarSummary {
+    tile_idx: usize,
+    midpoint_overflows: Vec<MidpointOverflow>,
+    endpoint_overflows: Vec<usize>,
+    hist_autosomal: LazyHist<HIST_LEN>,
+    hist_chrx: LazyHist<HIST_LEN>,
+    hist_chry: LazyHist<HIST_LEN>,
+    motif_counts: LazyHist<256>,
+    paired_end: bool,
+    qc: QcCounters,
+}
+
+#[derive(Default)]
+pub(super) struct WorkerSummary {
+    hist_autosomal: LazyHist<HIST_LEN>,
+    hist_chrx: LazyHist<HIST_LEN>,
+    hist_chry: LazyHist<HIST_LEN>,
+    motif_counts: LazyHist<256>,
+    paired_end: bool,
+    qc: QcCounters,
+    overflows: Vec<TileOverflowBatch>,
+}
+
+impl WorkerSummary {
+    pub(super) fn absorb(&mut self, tile: TileScalarSummary) {
+        self.hist_autosomal.merge_from(&tile.hist_autosomal);
+        self.hist_chrx.merge_from(&tile.hist_chrx);
+        self.hist_chry.merge_from(&tile.hist_chry);
+        self.motif_counts.merge_from(&tile.motif_counts);
+        self.paired_end |= tile.paired_end;
+        self.qc.merge(&tile.qc);
+        if !tile.midpoint_overflows.is_empty() || !tile.endpoint_overflows.is_empty() {
+            self.overflows.push(TileOverflowBatch {
+                tile_idx: tile.tile_idx,
+                midpoint_overflows: tile.midpoint_overflows,
+                endpoint_overflows: tile.endpoint_overflows,
+            });
+        }
+    }
+
+    pub(super) fn merge(&mut self, mut other: Self) {
+        self.hist_autosomal.merge_from(&other.hist_autosomal);
+        self.hist_chrx.merge_from(&other.hist_chrx);
+        self.hist_chry.merge_from(&other.hist_chry);
+        self.motif_counts.merge_from(&other.motif_counts);
+        self.paired_end |= other.paired_end;
+        self.qc.merge(&other.qc);
+        self.overflows.append(&mut other.overflows);
+    }
+}
+
+pub(super) struct PreallocatedGenomeBins {
+    count: Vec<u32>,
+    paired_count: Vec<u32>,
+    frag_len_sum: Vec<u64>,
+    short_frag_count: Vec<u32>,
+    endpoint_count: Vec<u32>,
+    frag_gc_sum_f64: Vec<f64>,
+    frag_bands: Vec<u32>,
+    collect_bands: bool,
+}
+
+impl PreallocatedGenomeBins {
+    pub(super) fn new(total_bins: usize, collect_bands: bool) -> Self {
+        Self {
+            count: vec![0u32; total_bins],
+            paired_count: vec![0u32; total_bins],
+            frag_len_sum: vec![0u64; total_bins],
+            short_frag_count: vec![0u32; total_bins],
+            endpoint_count: vec![0u32; total_bins],
+            frag_gc_sum_f64: vec![0.0f64; total_bins],
+            frag_bands: if collect_bands {
+                vec![0u32; total_bins * NUM_FRAG_BANDS]
+            } else {
+                Vec::new()
+            },
+            collect_bands,
+        }
+    }
+
+    pub(super) fn split_lpt_jobs<'a>(
+        &'a mut self,
+        lpt_tiles: &[TileSpec],
+    ) -> Vec<(TileSpec, TileBinSlices<'a>)> {
+        let mut order: Vec<(usize, TileSpec)> = lpt_tiles.iter().copied().enumerate().collect();
+        order.sort_by_key(|(_, t)| (t.local_bin_start, t.tile_idx));
+
+        let mut rem_count = self.count.as_mut_slice();
+        let mut rem_paired = self.paired_count.as_mut_slice();
+        let mut rem_len_sum = self.frag_len_sum.as_mut_slice();
+        let mut rem_short = self.short_frag_count.as_mut_slice();
+        let mut rem_endpoint = self.endpoint_count.as_mut_slice();
+        let mut rem_gc = self.frag_gc_sum_f64.as_mut_slice();
+        let mut rem_bands = self.frag_bands.as_mut_slice();
+        let mut cursor = 0usize;
+
+        let mut indexed_jobs: Vec<(usize, (TileSpec, TileBinSlices<'a>))> =
+            Vec::with_capacity(order.len());
+        for (lpt_pos, tile) in order {
+            let skip = tile.local_bin_start.checked_sub(cursor).expect("disjoint tiles");
+            if skip > 0 {
+                (_, rem_count) = rem_count.split_at_mut(skip);
+                (_, rem_paired) = rem_paired.split_at_mut(skip);
+                (_, rem_len_sum) = rem_len_sum.split_at_mut(skip);
+                (_, rem_short) = rem_short.split_at_mut(skip);
+                (_, rem_endpoint) = rem_endpoint.split_at_mut(skip);
+                (_, rem_gc) = rem_gc.split_at_mut(skip);
+                if self.collect_bands {
+                    (_, rem_bands) = rem_bands.split_at_mut(skip * NUM_FRAG_BANDS);
+                }
+            }
+            let n = tile.local_n_bins;
+            let (s_count, next_count) = rem_count.split_at_mut(n);
+            let (s_paired, next_paired) = rem_paired.split_at_mut(n);
+            let (s_len_sum, next_len_sum) = rem_len_sum.split_at_mut(n);
+            let (s_short, next_short) = rem_short.split_at_mut(n);
+            let (s_endpoint, next_endpoint) = rem_endpoint.split_at_mut(n);
+            let (s_gc, next_gc) = rem_gc.split_at_mut(n);
+            let s_bands = if self.collect_bands {
+                let (sb, next_bands) = rem_bands.split_at_mut(n * NUM_FRAG_BANDS);
+                rem_bands = next_bands;
+                sb
+            } else {
+                &mut [][..]
+            };
+            rem_count = next_count;
+            rem_paired = next_paired;
+            rem_len_sum = next_len_sum;
+            rem_short = next_short;
+            rem_endpoint = next_endpoint;
+            rem_gc = next_gc;
+            cursor = tile.local_bin_start + n;
+
+            indexed_jobs.push((
+                lpt_pos,
+                (
+                    tile,
+                    TileBinSlices {
+                        count: s_count,
+                        paired_count: s_paired,
+                        frag_len_sum: s_len_sum,
+                        short_frag_count: s_short,
+                        endpoint_count: s_endpoint,
+                        frag_gc_sum_f64: s_gc,
+                        frag_bands: s_bands,
+                    },
+                ),
+            ));
+        }
+        indexed_jobs.sort_by_key(|(lpt_pos, _)| *lpt_pos);
+        indexed_jobs.into_iter().map(|(_, job)| job).collect()
+    }
+
+    pub(super) fn finalize(mut self, mut summary: WorkerSummary) -> GlobalScanOutput {
+        summary.overflows.sort_by_key(|b| b.tile_idx);
+        for batch in summary.overflows {
+            for ov in batch.midpoint_overflows {
+                self.count[ov.global_bin] += 1;
+                self.frag_gc_sum_f64[ov.global_bin] += ov.gc_frac;
+                if ov.paired_in_range {
+                    self.paired_count[ov.global_bin] += 1;
+                    self.frag_len_sum[ov.global_bin] += ov.tlen;
+                    if ov.is_short {
+                        self.short_frag_count[ov.global_bin] += 1;
+                    }
+                    if self.collect_bands {
+                        self.frag_bands
+                            [ov.global_bin * NUM_FRAG_BANDS + usize::from(ov.band_idx)] += 1;
+                    }
+                }
+            }
+            for ep_bin in batch.endpoint_overflows {
+                self.endpoint_count[ep_bin] += 1;
+            }
+        }
+        let frag_gc_sum = self.frag_gc_sum_f64.into_iter().map(|v| v as f32).collect();
+        GlobalScanOutput {
+            count: self.count,
+            paired_count: self.paired_count,
+            frag_len_sum: self.frag_len_sum,
+            short_frag_count: self.short_frag_count,
+            endpoint_count: self.endpoint_count,
+            frag_gc_sum,
+            frag_bands: if self.collect_bands {
+                Some(self.frag_bands)
+            } else {
+                None
+            },
+            hist_autosomal: summary.hist_autosomal.into_boxed(),
+            hist_chrx: summary.hist_chrx.into_boxed(),
+            hist_chry: summary.hist_chry.into_boxed(),
+            motif_counts: summary.motif_counts.into_boxed(),
+            paired_end: summary.paired_end,
+            qc: summary.qc,
+        }
+    }
 }
 
 pub(super) struct TileAccumulator {
@@ -99,10 +370,10 @@ pub(super) struct TileAccumulator {
     pub(super) frag_bands: Vec<u32>,
     pub(super) midpoint_overflows: Vec<MidpointOverflow>,
     pub(super) endpoint_overflows: Vec<usize>,
-    pub(super) hist_autosomal: Box<[u64; HIST_LEN]>,
-    pub(super) hist_chrx: Box<[u64; HIST_LEN]>,
-    pub(super) hist_chry: Box<[u64; HIST_LEN]>,
-    pub(super) motif_counts: Box<[u64; 256]>,
+    pub(super) hist_autosomal: LazyHist<HIST_LEN>,
+    pub(super) hist_chrx: LazyHist<HIST_LEN>,
+    pub(super) hist_chry: LazyHist<HIST_LEN>,
+    pub(super) motif_counts: LazyHist<256>,
     pub(super) paired_end: bool,
     pub(super) qc: QcCounters,
 }
@@ -130,12 +401,81 @@ impl TileAccumulator {
             },
             midpoint_overflows: Vec::new(),
             endpoint_overflows: Vec::new(),
-            hist_autosomal: Box::new([0u64; HIST_LEN]),
-            hist_chrx: Box::new([0u64; HIST_LEN]),
-            hist_chry: Box::new([0u64; HIST_LEN]),
-            motif_counts: Box::new([0u64; 256]),
+            hist_autosomal: LazyHist::default(),
+            hist_chrx: LazyHist::default(),
+            hist_chry: LazyHist::default(),
+            motif_counts: LazyHist::default(),
             paired_end: false,
             qc: QcCounters::default(),
+        }
+    }
+
+    pub(super) fn flush_bins_into(self, dst: &mut TileBinSlices<'_>) -> TileScalarSummary {
+        dst.count.copy_from_slice(&self.count);
+        dst.paired_count.copy_from_slice(&self.paired_count);
+        dst.frag_len_sum.copy_from_slice(&self.frag_len_sum);
+        dst.short_frag_count.copy_from_slice(&self.short_frag_count);
+        dst.endpoint_count.copy_from_slice(&self.endpoint_count);
+        dst.frag_gc_sum_f64.copy_from_slice(&self.frag_gc_sum);
+        if !dst.frag_bands.is_empty() {
+            dst.frag_bands.copy_from_slice(&self.frag_bands);
+        }
+        TileScalarSummary {
+            tile_idx: self.tile_idx,
+            midpoint_overflows: self.midpoint_overflows,
+            endpoint_overflows: self.endpoint_overflows,
+            hist_autosomal: self.hist_autosomal,
+            hist_chrx: self.hist_chrx,
+            hist_chry: self.hist_chry,
+            motif_counts: self.motif_counts,
+            paired_end: self.paired_end,
+            qc: self.qc,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn flush_into(self, dst: &mut TileBinSlices<'_>, worker: &mut WorkerSummary) {
+        let scalar = self.flush_bins_into(dst);
+        worker.absorb(scalar);
+    }
+
+    pub(super) fn into_global_output(mut self, collect_bands: bool) -> GlobalScanOutput {
+        for ov in self.midpoint_overflows {
+            self.count[ov.global_bin] += 1;
+            self.frag_gc_sum[ov.global_bin] += ov.gc_frac;
+            if ov.paired_in_range {
+                self.paired_count[ov.global_bin] += 1;
+                self.frag_len_sum[ov.global_bin] += ov.tlen;
+                if ov.is_short {
+                    self.short_frag_count[ov.global_bin] += 1;
+                }
+                if collect_bands {
+                    self.frag_bands[ov.global_bin * NUM_FRAG_BANDS + usize::from(ov.band_idx)] += 1;
+                }
+            }
+        }
+        for ep_bin in self.endpoint_overflows {
+            self.endpoint_count[ep_bin] += 1;
+        }
+        let frag_gc_sum = self.frag_gc_sum.into_iter().map(|v| v as f32).collect();
+        GlobalScanOutput {
+            count: self.count,
+            paired_count: self.paired_count,
+            frag_len_sum: self.frag_len_sum,
+            short_frag_count: self.short_frag_count,
+            endpoint_count: self.endpoint_count,
+            frag_gc_sum,
+            frag_bands: if collect_bands {
+                Some(self.frag_bands)
+            } else {
+                None
+            },
+            hist_autosomal: self.hist_autosomal.into_boxed(),
+            hist_chrx: self.hist_chrx.into_boxed(),
+            hist_chry: self.hist_chry.into_boxed(),
+            motif_counts: self.motif_counts.into_boxed(),
+            paired_end: self.paired_end,
+            qc: self.qc,
         }
     }
 
@@ -253,98 +593,124 @@ pub(super) fn build_lpt_tiles(targets: &[TargetContig], bin_size: usize) -> Vec<
     tiles
 }
 
+#[cfg(test)]
 pub(super) fn reduce_tile_accumulators(
     mut tiles: Vec<TileAccumulator>,
     total_bins: usize,
     collect_bands: bool,
 ) -> GlobalScanOutput {
+    if tiles.len() == 1 && tiles[0].global_bin_start == 0 && tiles[0].count.len() == total_bins {
+        return tiles.pop().unwrap().into_global_output(collect_bands);
+    }
     tiles.sort_by_key(|t| t.tile_idx);
+    let specs: Vec<TileSpec> = tiles
+        .iter()
+        .map(|t| TileSpec {
+            tile_idx: t.tile_idx,
+            target_idx: 0,
+            tile_start: 0,
+            tile_end: 0,
+            local_bin_start: t.global_bin_start,
+            local_n_bins: t.count.len(),
+        })
+        .collect();
+    let mut genome = PreallocatedGenomeBins::new(total_bins, collect_bands);
+    let mut summary = WorkerSummary::default();
+    for (acc, (_, mut slices)) in tiles.into_iter().zip(genome.split_lpt_jobs(&specs)) {
+        acc.flush_into(&mut slices, &mut summary);
+    }
+    genome.finalize(summary)
+}
 
-    let mut count = vec![0u32; total_bins];
-    let mut paired_count = vec![0u32; total_bins];
-    let mut frag_len_sum = vec![0u64; total_bins];
-    let mut short_frag_count = vec![0u32; total_bins];
-    let mut endpoint_count = vec![0u32; total_bins];
-    let mut frag_gc_sum_f64 = vec![0.0f64; total_bins];
-    let mut frag_bands = if collect_bands {
-        vec![0u32; total_bins * NUM_FRAG_BANDS]
-    } else {
-        Vec::new()
+#[cfg(test)]
+mod tests {
+    use super::{
+        ContigRole, PreallocatedGenomeBins, TargetContig, TileAccumulator, WorkerSummary,
+        build_lpt_tiles,
     };
-    let mut hist_autosomal = Box::new([0u64; HIST_LEN]);
-    let mut hist_chrx = Box::new([0u64; HIST_LEN]);
-    let mut hist_chry = Box::new([0u64; HIST_LEN]);
-    let mut motif_counts = Box::new([0u64; 256]);
-    let mut paired_end = false;
-    let mut qc = QcCounters::default();
 
-    for t in tiles {
-        let b0 = t.global_bin_start;
-        let n = t.count.len();
-        for i in 0..n {
-            count[b0 + i] += t.count[i];
-            paired_count[b0 + i] += t.paired_count[i];
-            frag_len_sum[b0 + i] += t.frag_len_sum[i];
-            short_frag_count[b0 + i] += t.short_frag_count[i];
-            endpoint_count[b0 + i] += t.endpoint_count[i];
-            frag_gc_sum_f64[b0 + i] += t.frag_gc_sum[i];
-        }
-        if collect_bands && n > 0 {
-            let start_flat = b0 * NUM_FRAG_BANDS;
-            for (dst, &src) in frag_bands[start_flat..start_flat + n * NUM_FRAG_BANDS]
-                .iter_mut()
-                .zip(&t.frag_bands)
-            {
-                *dst += src;
-            }
-        }
-        for ov in t.midpoint_overflows {
-            count[ov.global_bin] += 1;
-            frag_gc_sum_f64[ov.global_bin] += ov.gc_frac;
-            if ov.paired_in_range {
-                paired_count[ov.global_bin] += 1;
-                frag_len_sum[ov.global_bin] += ov.tlen;
-                if ov.is_short {
-                    short_frag_count[ov.global_bin] += 1;
-                }
-                if collect_bands {
-                    frag_bands[ov.global_bin * NUM_FRAG_BANDS + usize::from(ov.band_idx)] += 1;
-                }
-            }
-        }
-        for ep_bin in t.endpoint_overflows {
-            endpoint_count[ep_bin] += 1;
-        }
-        for i in 0..HIST_LEN {
-            hist_autosomal[i] += t.hist_autosomal[i];
-            hist_chrx[i] += t.hist_chrx[i];
-            hist_chry[i] += t.hist_chry[i];
-        }
-        for i in 0..256 {
-            motif_counts[i] += t.motif_counts[i];
-        }
-        paired_end |= t.paired_end;
-        qc.merge(&t.qc);
+    #[test]
+    fn lazy_histograms_defer_box_allocation_until_first_hit() {
+        let mut acc = TileAccumulator::new(0, 0, 4, false);
+        assert!(!acc.hist_autosomal.is_allocated());
+        assert!(!acc.hist_chrx.is_allocated());
+        assert!(!acc.hist_chry.is_allocated());
+        assert!(!acc.motif_counts.is_allocated());
+        assert_eq!(acc.hist_autosomal[0], 0);
+        assert!(!acc.hist_autosomal.is_allocated());
+
+        acc.hist_autosomal[12] += 3;
+        acc.motif_counts[85] += 2;
+
+        assert!(acc.hist_autosomal.is_allocated());
+        assert!(acc.motif_counts.is_allocated());
+        assert!(!acc.hist_chrx.is_allocated());
+        assert!(!acc.hist_chry.is_allocated());
+        assert_eq!(acc.hist_autosomal[12], 3);
+        assert_eq!(acc.motif_counts[85], 2);
     }
 
-    let frag_gc_sum = frag_gc_sum_f64.into_iter().map(|v| v as f32).collect();
-    GlobalScanOutput {
-        count,
-        paired_count,
-        frag_len_sum,
-        short_frag_count,
-        endpoint_count,
-        frag_gc_sum,
-        frag_bands: if collect_bands {
-            Some(frag_bands)
-        } else {
-            None
-        },
-        hist_autosomal,
-        hist_chrx,
-        hist_chry,
-        motif_counts,
-        paired_end,
-        qc,
+    #[test]
+    fn preallocated_slices_and_worker_fold_preserve_overflows_and_empty_scaffolds() {
+        let targets = vec![
+            TargetContig {
+                header_ref_id: 0,
+                length: 55_000_000,
+                bin_offset: 0,
+                role: ContigRole::Autosomal,
+            },
+            TargetContig {
+                header_ref_id: 1,
+                length: 5_000,
+                bin_offset: 11_000,
+                role: ContigRole::Other,
+            },
+        ];
+        let total_bins = 11_001;
+        let tiles = build_lpt_tiles(&targets, 5_000);
+        assert_eq!(tiles.len(), 3);
+
+        let mut genome = PreallocatedGenomeBins::new(total_bins, true);
+        let jobs = genome.split_lpt_jobs(&tiles);
+        let mut w_a = WorkerSummary::default();
+        let mut w_b = WorkerSummary::default();
+
+        for (idx, (t, mut slices)) in jobs.into_iter().enumerate() {
+            let mut acc = TileAccumulator::new(t.tile_idx, t.local_bin_start, t.local_n_bins, true);
+            if t.tile_idx == 0 {
+                acc.add_endpoint(9_999);
+                acc.add_endpoint(10_000);
+                acc.add_midpoint(10_000, true, 140, true, 9, 0.5, true);
+                acc.hist_autosomal[110] += 1;
+                acc.motif_counts[7] += 1;
+                acc.paired_end = true;
+                acc.qc.reads_kept += 1;
+            } else if t.tile_idx == 1 {
+                acc.add_endpoint(10_000);
+                acc.add_midpoint(10_000, true, 180, false, 13, 0.25, true);
+                acc.hist_autosomal[150] += 1;
+                acc.qc.reads_kept += 1;
+            }
+            let dst = if idx % 2 == 0 { &mut w_a } else { &mut w_b };
+            acc.flush_into(&mut slices, dst);
+        }
+
+        w_a.merge(w_b);
+        let out = genome.finalize(w_a);
+        assert_eq!(out.count[10_000], 2);
+        assert_eq!(out.paired_count[10_000], 2);
+        assert_eq!(out.frag_len_sum[10_000], 320);
+        assert_eq!(out.short_frag_count[10_000], 1);
+        assert_eq!(out.endpoint_count[9_999], 1);
+        assert_eq!(out.endpoint_count[10_000], 2);
+        assert!((out.frag_gc_sum[10_000] - 0.75).abs() < 1e-6);
+        let bands = out.frag_bands.as_ref().expect("bands enabled");
+        assert_eq!(bands[10_000 * 24 + 9], 1);
+        assert_eq!(bands[10_000 * 24 + 13], 1);
+        assert_eq!(out.hist_autosomal[110], 1);
+        assert_eq!(out.hist_autosomal[150], 1);
+        assert_eq!(out.motif_counts[7], 1);
+        assert!(out.paired_end);
+        assert_eq!(out.qc.reads_kept, 2);
     }
 }

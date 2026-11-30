@@ -8,66 +8,78 @@
     <expand macro="stdio"/>
     <expand macro="version_command"/>
     <command detect_errors="exit_code"><![CDATA[
-    CCNV_THREADS="\${GALAXY_SLOTS:-1}" &&
+    set -e;
+    CCNV_THREADS="\${GALAXY_SLOTS:-1}";
     #if $sample.is_of_type("cram"):
-        ln -s '$sample' sample.cram &&
+        ln -s '$sample' sample.cram;
         #if $sample.metadata.cram_index and str($sample.metadata.cram_index) != 'None':
-            ln -s '$sample.metadata.cram_index' sample.cram.crai &&
+            ln -s '$sample.metadata.cram_index' sample.cram.crai;
         #else:
-            CCNV_THREADS=1 &&
+            CCNV_THREADS=1;
         #end if
         #set $sample_input = "sample.cram"
     #elif $sample.is_of_type("bam"):
-        ln -s '$sample' sample.bam &&
+        ln -s '$sample' sample.bam;
         #if $sample.metadata.bam_index and str($sample.metadata.bam_index) != 'None':
-            ln -s '$sample.metadata.bam_index' sample.bam.bai &&
+            if [ "\$(head -c 2 '$sample.metadata.bam_index' | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+                ln -s '$sample.metadata.bam_index' sample.bam.csi;
+            else
+                ln -s '$sample.metadata.bam_index' sample.bam.bai;
+            fi;
         #else:
-            CCNV_THREADS=1 &&
+            CCNV_THREADS=1;
         #end if
         #set $sample_input = "sample.bam"
     #else:
-        ln -s '$sample' sample.ccnv &&
+        ln -s '$sample' sample.ccnv;
         #set $sample_input = "sample.ccnv"
     #end if
-    ln -s '$reference' reference.ccnv &&
+    ln -s '$reference' reference.ccnv;
     @STAGE_OPTIONAL_FASTA@
     @STAGE_COVARIATE_TRACKS@
     #if $deliverables.plot and $deliverables.cytobands:
         if gzip -t '$deliverables.cytobands' 2>/dev/null; then
-            ln -s '$deliverables.cytobands' cytobands.bed.gz && CYTOBANDS_PATH=cytobands.bed.gz;
+            ln -s '$deliverables.cytobands' cytobands.bed.gz;
+            CYTOBANDS_PATH=cytobands.bed.gz;
         else
-            ln -s '$deliverables.cytobands' cytobands.bed && CYTOBANDS_PATH=cytobands.bed;
-        fi &&
+            ln -s '$deliverables.cytobands' cytobands.bed;
+            CYTOBANDS_PATH=cytobands.bed;
+        fi;
     #end if
-    ccnv predict '$sample_input' reference.ccnv
+    cmd=(
+        ccnv predict '$sample_input' reference.ccnv
         --prefix out_pred
         --mode '$mode_cond.mode'
-        #if $mode_cond.mode == "prenatal":
-            $mode_cond.twins
-        #else:
-            --sex '$mode_cond.sex'
-        #end if
+    );
+    #if $mode_cond.mode == "prenatal":
+        cmd+=($mode_cond.twins);
+    #else:
+        cmd+=(--sex '$mode_cond.sex');
+    #end if
+    cmd+=(
         --penalty '$calling.penalty'
         --z-threshold '$calling.z_threshold'
-        #if str($calling.ratio_threshold) not in ("", "None"):
-            --ratio-threshold '$calling.ratio_threshold'
-        #end if
+    );
+    #if str($calling.ratio_threshold) not in ("", "None"):
+        cmd+=(--ratio-threshold '$calling.ratio_threshold');
+    #end if
+    cmd+=(
         --min-reference-bins '$calling.min_reference_bins'
         --mask-repeats '$calling.mask_repeats'
         --max-blacklist-gap '$calling.max_blacklist_gap'
         $deliverables.plot
-        #if $deliverables.plot and $deliverables.cytobands:
-            --cytobands "\$CYTOBANDS_PATH"
-        #end if
-        $deliverables.vcf
-        $deliverables.bins_vcf
-        @FASTA_ARG@
-        @COVARIATE_ARGS@
-        --threads "\$CCNV_THREADS"
-        --loglevel '$loglevel'
-    && gzip -dc out_pred_bins.bed.gz > out_pred_bins.bed
-    && gzip -dc out_pred_segments.bed.gz > out_pred_segments.bed
-    && gzip -dc out_pred_calls.bed.gz > out_pred_calls.bed
+    );
+    #if $deliverables.plot and $deliverables.cytobands:
+        cmd+=(--cytobands "\$CYTOBANDS_PATH");
+    #end if
+    cmd+=($deliverables.vcf $deliverables.bins_vcf);
+    @FASTA_ARG@
+    @COVARIATE_ARGS@
+    cmd+=(--threads "\$CCNV_THREADS" --loglevel '$loglevel');
+    "\${cmd[@]}";
+    gzip -dc out_pred_bins.bed.gz > out_pred_bins.bed;
+    gzip -dc out_pred_segments.bed.gz > out_pred_segments.bed;
+    gzip -dc out_pred_calls.bed.gz > out_pred_calls.bed;
     ]]></command>
     <inputs>
         <param name="sample" type="data" format="parquet,bam,cram" label="Sample input (.ccnv, BAM, or CRAM)" help="Sample Parquet from ccnv extract, or a BAM/CRAM alignment streamed directly on the reference grid."/>

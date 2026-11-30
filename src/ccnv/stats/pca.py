@@ -14,6 +14,7 @@ from sklearn.decomposition import PCA
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import HuberRegressor
 from sklearn.utils.extmath import svd_flip
+from threadpoolctl import threadpool_limits
 
 from ccnv.models.exceptions import InvalidInputError
 
@@ -134,6 +135,7 @@ def fit_whitened_pca(
     usable: NDArray[np.bool_],
     *,
     max_components: int | None = None,
+    threads: int = 1,
 ) -> WhitenedPCAResult:
     """Fit chunked variance-whitened outlier-clipped PCA with SVHT rank selection."""
     counts_arr = counts if isinstance(counts, np.ndarray) else np.asarray(counts)
@@ -153,6 +155,8 @@ def fit_whitened_pca(
         or max_components < 0
     ):
         raise InvalidInputError("max_components must be None or a non-negative integer")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise InvalidInputError("threads must be a positive integer")
 
     n_bins, n_samples = counts_arr.shape
     mask = np.asarray(usable, dtype=np.bool_)
@@ -170,92 +174,97 @@ def fit_whitened_pca(
     m_nontrivial = min(u_count, s_eff)
     empty_scores = np.empty((0, n_samples), dtype=np.float64)
 
-    if n_samples <= u_count:
-        gram = np.zeros((n_samples, n_samples), dtype=np.float64)
-        for c0 in range(0, u_count, chunk_rows):
-            c1 = min(u_count, c0 + chunk_rows)
-            rows = u_idx[c0:c1]
-            mu_chunk, zc = _fit_chunk_mean_and_whitened(counts_arr[rows], exp_arr[rows])
-            mu_u[c0:c1] = mu_chunk
-            if m_nontrivial > 0:
-                gram += zc.T @ zc
-        mean_rate[u_idx] = mu_u
-        if m_nontrivial == 0:
+    with threadpool_limits(limits=threads):
+        if n_samples <= u_count:
+            gram = np.zeros((n_samples, n_samples), dtype=np.float64)
+            for c0 in range(0, u_count, chunk_rows):
+                c1 = min(u_count, c0 + chunk_rows)
+                rows = u_idx[c0:c1]
+                mu_chunk, zc = _fit_chunk_mean_and_whitened(
+                    counts_arr[rows], exp_arr[rows]
+                )
+                mu_u[c0:c1] = mu_chunk
+                if m_nontrivial > 0:
+                    gram += zc.T @ zc
+            mean_rate[u_idx] = mu_u
+            if m_nontrivial == 0:
+                logger.debug(
+                    "PCA fitted 0 components: explained variance [] (mp_sigma=0.0000)"
+                )
+                return WhitenedPCAResult(
+                    mean_rate=mean_rate,
+                    loadings=np.empty((0, u_count), dtype=np.float32),
+                    singular_values=np.empty(0, dtype=np.float64),
+                    mp_sigma=0.0,
+                    scores=empty_scores,
+                )
+            evals, evecs = scipy.linalg.eigh(0.5 * (gram + gram.T))
+            s_all = np.sqrt(np.maximum(evals[::-1][:m_nontrivial], 0.0))
+            u_samp_all = np.asarray(evecs[:, ::-1][:, :m_nontrivial], dtype=np.float64)
+            u_bins_all: NDArray[np.float64] | None = None
+        else:
+            zc_full = np.empty((u_count, n_samples), dtype=np.float64)
+            for c0 in range(0, u_count, chunk_rows):
+                c1 = min(u_count, c0 + chunk_rows)
+                rows = u_idx[c0:c1]
+                mu_chunk, zc = _fit_chunk_mean_and_whitened(
+                    counts_arr[rows], exp_arr[rows]
+                )
+                mu_u[c0:c1] = mu_chunk
+                zc_full[c0:c1] = zc
+            mean_rate[u_idx] = mu_u
+            if m_nontrivial == 0:
+                return WhitenedPCAResult(
+                    mean_rate=mean_rate,
+                    loadings=np.empty((0, u_count), dtype=np.float32),
+                    singular_values=np.empty(0, dtype=np.float64),
+                    mp_sigma=0.0,
+                    scores=empty_scores,
+                )
+            u_bins_raw, s_raw, vt_raw = scipy.linalg.svd(zc_full, full_matrices=False)
+            s_all = np.asarray(s_raw[:m_nontrivial], dtype=np.float64)
+            u_bins_all = np.asarray(u_bins_raw[:, :m_nontrivial], dtype=np.float64)
+            u_samp_all = np.asarray(vt_raw[:m_nontrivial, :], dtype=np.float64).T
+
+        mp_sigma = _svht_noise_cutoff(s_all, s_eff, u_count)
+        if n_samples <= 2 or u_count <= 1:
+            rank = 0
+        else:
+            cap = (
+                min(60, max(5, n_samples // 5))
+                if max_components is None
+                else max_components
+            )
+            max_rank = max(0, min(cap, n_samples - 2, u_count - 1))
+            rank = min(int(np.count_nonzero(s_all > max(mp_sigma, 1e-12))), max_rank)
+
+        if rank == 0:
             logger.debug(
-                "PCA fitted 0 components: explained variance [] (mp_sigma=0.0000)"
+                "PCA fitted 0 components: explained variance [] (mp_sigma=%.4f)",
+                mp_sigma,
             )
             return WhitenedPCAResult(
                 mean_rate=mean_rate,
                 loadings=np.empty((0, u_count), dtype=np.float32),
                 singular_values=np.empty(0, dtype=np.float64),
-                mp_sigma=0.0,
+                mp_sigma=mp_sigma,
                 scores=empty_scores,
             )
-        evals, evecs = scipy.linalg.eigh(0.5 * (gram + gram.T))
-        s_all = np.sqrt(np.maximum(evals[::-1][:m_nontrivial], 0.0))
-        u_samp_all = np.asarray(evecs[:, ::-1][:, :m_nontrivial], dtype=np.float64)
-        u_bins_all: NDArray[np.float64] | None = None
-    else:
-        zc_full = np.empty((u_count, n_samples), dtype=np.float64)
-        for c0 in range(0, u_count, chunk_rows):
-            c1 = min(u_count, c0 + chunk_rows)
-            rows = u_idx[c0:c1]
-            mu_chunk, zc = _fit_chunk_mean_and_whitened(counts_arr[rows], exp_arr[rows])
-            mu_u[c0:c1] = mu_chunk
-            zc_full[c0:c1] = zc
-        mean_rate[u_idx] = mu_u
-        if m_nontrivial == 0:
-            return WhitenedPCAResult(
-                mean_rate=mean_rate,
-                loadings=np.empty((0, u_count), dtype=np.float32),
-                singular_values=np.empty(0, dtype=np.float64),
-                mp_sigma=0.0,
-                scores=empty_scores,
-            )
-        u_bins_raw, s_raw, vt_raw = scipy.linalg.svd(zc_full, full_matrices=False)
-        s_all = np.asarray(s_raw[:m_nontrivial], dtype=np.float64)
-        u_bins_all = np.asarray(u_bins_raw[:, :m_nontrivial], dtype=np.float64)
-        u_samp_all = np.asarray(vt_raw[:m_nontrivial, :], dtype=np.float64).T
 
-    mp_sigma = _svht_noise_cutoff(s_all, s_eff, u_count)
-    if n_samples <= 2 or u_count <= 1:
-        rank = 0
-    else:
-        cap = (
-            min(60, max(5, n_samples // 5))
-            if max_components is None
-            else max_components
-        )
-        max_rank = max(0, min(cap, n_samples - 2, u_count - 1))
-        rank = min(int(np.count_nonzero(s_all > max(mp_sigma, 1e-12))), max_rank)
-
-    if rank == 0:
-        logger.debug(
-            "PCA fitted 0 components: explained variance [] (mp_sigma=%.4f)",
-            mp_sigma,
-        )
-        return WhitenedPCAResult(
-            mean_rate=mean_rate,
-            loadings=np.empty((0, u_count), dtype=np.float32),
-            singular_values=np.empty(0, dtype=np.float64),
-            mp_sigma=mp_sigma,
-            scores=empty_scores,
-        )
-
-    u_top = u_samp_all[:, :rank]
-    if u_bins_all is not None:
-        v_bins = u_bins_all[:, :rank].copy()
-    else:
-        v_bins = np.empty((u_count, rank), dtype=np.float64)
-        for c0 in range(0, u_count, chunk_rows):
-            c1 = min(u_count, c0 + chunk_rows)
-            rows = u_idx[c0:c1]
-            zc = _whitened_centered_from_mu(
-                np.asarray(counts_arr[rows], dtype=np.float64),
-                np.asarray(exp_arr[rows], dtype=np.float64),
-                mu_u[c0:c1],
-            )
-            v_bins[c0:c1] = zc @ u_top
+        u_top = u_samp_all[:, :rank]
+        if u_bins_all is not None:
+            v_bins = u_bins_all[:, :rank].copy()
+        else:
+            v_bins = np.empty((u_count, rank), dtype=np.float64)
+            for c0 in range(0, u_count, chunk_rows):
+                c1 = min(u_count, c0 + chunk_rows)
+                rows = u_idx[c0:c1]
+                zc = _whitened_centered_from_mu(
+                    np.asarray(counts_arr[rows], dtype=np.float64),
+                    np.asarray(exp_arr[rows], dtype=np.float64),
+                    mu_u[c0:c1],
+                )
+                v_bins[c0:c1] = zc @ u_top
 
     norms = np.linalg.norm(v_bins, axis=0)
     keep = (norms > 1e-12) & (s_all[:rank] > 1e-12)
@@ -298,6 +307,8 @@ def reconstruct_whitened_pca_expected(
     expected: NDArray[np.floating],
     usable: NDArray[np.bool_],
     pca_result: WhitenedPCAResult,
+    *,
+    out: NDArray[np.float32] | None = None,
 ) -> NDArray[np.float32]:
     """Reconstruct positive per-sample expected counts lambda_hat from whitened PCA."""
     exp_arr = expected if isinstance(expected, np.ndarray) else np.asarray(expected)
@@ -317,13 +328,47 @@ def reconstruct_whitened_pca_expected(
         )
     u_idx = np.flatnonzero(mask)
     u_count = int(u_idx.size)
-    recon = np.zeros((n_bins, n_samples), dtype=np.float32)
-    if u_count == 0:
-        return recon
-    if int(pca_result.loadings.shape[1]) != u_count:
+    if u_count > 0 and int(pca_result.loadings.shape[1]) != u_count:
         raise InvalidInputError(
             f"pca_result.loadings width {pca_result.loadings.shape[1]} does not match usable bin count {u_count}"
         )
+    if out is not None:
+        if (
+            not isinstance(out, np.ndarray)
+            or out.shape != (n_bins, n_samples)
+            or out.dtype != np.float32
+            or not out.flags.writeable
+        ):
+            raise InvalidInputError(
+                f"out must be a writeable float32 ndarray of shape ({n_bins}, {n_samples})"
+            )
+        recon = out
+        if u_count == 0:
+            recon.fill(0.0)
+            return recon
+        if np.shares_memory(out, exp_arr):
+            ar, ac = abs(out.strides[0]), abs(out.strides[1])
+            b = out.itemsize
+            disjoint = (
+                (n_bins <= 1 and (n_samples <= 1 or ac >= b))
+                or (n_samples <= 1 and ar >= b)
+                or (ac >= b and ar >= n_samples * ac)
+                or (ar >= b and ac >= n_bins * ar)
+            )
+            same_view = (
+                out.__array_interface__["data"][0]
+                == exp_arr.__array_interface__["data"][0]
+                and out.strides == exp_arr.strides
+                and out.dtype == exp_arr.dtype
+                and disjoint
+            )
+            if not same_view:
+                exp_arr = exp_arr.copy()
+        recon[~mask] = 0.0
+    else:
+        recon = np.zeros((n_bins, n_samples), dtype=np.float32)
+        if u_count == 0:
+            return recon
 
     mu_u = pca_result.mean_rate[u_idx]
     v_f64 = np.asarray(pca_result.loadings, dtype=np.float64)

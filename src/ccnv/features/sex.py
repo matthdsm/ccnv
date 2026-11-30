@@ -229,11 +229,24 @@ def infer_sample_sexes(
     values = np.asarray(fractions, dtype=np.float64)
     recorded = tuple(float(v) for v in values)
     empty_q = np.zeros(values.size, dtype=np.bool_)
-    if min_group_size < 1:
+    if isinstance(min_group_size, bool) or min_group_size < 1:
         raise ReferenceError("min_sex_group_size must be a positive integer")
+    if cutoff is not None and (
+        isinstance(cutoff, bool)
+        or not math.isfinite(cutoff)
+        or not (0.0 <= cutoff <= 1.0)
+    ):
+        raise ReferenceError("sex_cutoff must be a finite number in [0, 1]")
+    if not np.all(np.isfinite(values)):
+        return SexInference(
+            None,
+            None,
+            recorded,
+            False,
+            "sex-signal fractions contain non-finite values",
+            empty_q,
+        )
     if cutoff is not None:
-        if not math.isfinite(cutoff) or not (0.0 <= cutoff <= 1.0):
-            raise ReferenceError("sex_cutoff must be a finite number in [0, 1]")
         labels: tuple[SexLabel, ...] = tuple(
             "male" if float(v) > cutoff else "female" for v in values
         )

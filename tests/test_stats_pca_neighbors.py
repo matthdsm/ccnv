@@ -313,6 +313,40 @@ class TestWhitenedPCA(unittest.TestCase):
                 eval_whitening_scale=None,
             )
 
+    def test_reconstruct_whitened_pca_expected_inplace_out_buffer(self) -> None:
+        rng = np.random.default_rng(31)
+        n_bins, n_samples = 80, 12
+        usable = np.ones(n_bins, dtype=np.bool_)
+        usable[::9] = False
+        exp = rng.uniform(15.0, 45.0, size=(n_bins, n_samples)).astype(np.float32)
+        wave = np.outer(
+            np.sin(np.linspace(0.0, 2.0 * math.pi, n_bins)),
+            rng.normal(0.0, 0.3, size=n_samples),
+        )
+        counts = rng.poisson(exp.astype(np.float64) * np.exp(wave)).astype(np.float32)
+
+        for max_comp in (3, 0):
+            pca_res = fit_whitened_pca(counts, exp, usable, max_components=max_comp)
+            ref_recon = reconstruct_whitened_pca_expected(exp.copy(), usable, pca_res)
+            in_place_buf = exp.copy()
+            in_place_buf[~usable] = 999.0
+            got = reconstruct_whitened_pca_expected(
+                in_place_buf, usable, pca_res, out=in_place_buf
+            )
+            self.assertIs(got, in_place_buf)
+            np.testing.assert_allclose(got, ref_recon, atol=1e-6)
+            np.testing.assert_array_equal(got[~usable], 0.0)
+
+        pca_res = fit_whitened_pca(counts, exp, usable, max_components=2)
+        with self.assertRaises(InvalidInputError):
+            reconstruct_whitened_pca_expected(
+                exp, usable, pca_res, out=np.zeros((n_bins, n_samples), np.float64)
+            )
+        with self.assertRaises(InvalidInputError):
+            reconstruct_whitened_pca_expected(
+                exp, usable, pca_res, out=np.zeros((n_bins + 1, n_samples), np.float32)
+            )
+
 
 class TestPrototypeNeighbors(unittest.TestCase):
     def test_fit_prototype_graph_and_loco_dispersion(self) -> None:
@@ -815,6 +849,100 @@ class TestPrototypeNeighbors(unittest.TestCase):
         )
         expected_var = float(np.var(r_chunk[0], ddof=1))
         self.assertAlmostEqual(float(var_f[0]), expected_var, places=8)
+
+    def test_calibrate_prototype_dispersion_spills_to_scratch_dir_and_cleans_up(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        import ccnv.stats.neighbors as nbr_mod
+
+        rng = np.random.default_rng(71)
+        n_bins, n_samples = 60, 8
+        contigs = np.repeat(np.arange(3, dtype=np.int32), 20)
+        usable = np.ones(n_bins, dtype=np.bool_)
+        feats = rng.normal(size=(n_bins, 2)).astype(np.float32)
+        pids, pw, _ = fit_prototype_graph(feats, max_prototypes=12, top_r=4)
+        exp = np.full((n_bins, n_samples), 80.0, dtype=np.float32)
+        counts = rng.poisson(exp).astype(np.float32)
+
+        ref_null, ref_disp = calibrate_prototype_dispersion(
+            counts, exp, contigs, usable, pids, pw, pca_rank=0, max_batch_memory_mb=64
+        )
+        seen_spills: list[set[str]] = []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ro_tmp = Path(tmpdir) / "ro_tmp"
+            ro_tmp.mkdir()
+            ro_tmp.chmod(0o555)
+            scratch = Path(tmpdir) / "nested" / "disp_scratch"
+            try:
+
+                def _observe(
+                    values: np.ndarray,
+                    contig_ids: np.ndarray,
+                    proto_ids: np.ndarray,
+                    proto_weights: np.ndarray,
+                ) -> tuple[np.ndarray, np.ndarray]:
+                    if scratch.is_dir():
+                        files = {p.name for p in scratch.glob(".ccnv_disp_*/*")}
+                        if files:
+                            seen_spills.append(files)
+                    return evaluate_loco_prototype_baseline(
+                        values, contig_ids, proto_ids, proto_weights
+                    )
+
+                with (
+                    patch.object(tempfile, "tempdir", str(ro_tmp)),
+                    patch.object(
+                        nbr_mod,
+                        "evaluate_loco_prototype_baseline",
+                        side_effect=_observe,
+                    ),
+                ):
+                    sp_null, sp_disp = calibrate_prototype_dispersion(
+                        counts,
+                        exp,
+                        contigs,
+                        usable,
+                        pids,
+                        pw,
+                        pca_rank=0,
+                        max_batch_memory_mb=0,
+                        scratch_dir=scratch,
+                    )
+
+                self.assertTrue(scratch.is_dir())
+                self.assertIn({"loco_ratios.f32", "loco_lams.f32"}, seen_spills)
+                self.assertEqual(list(scratch.glob(".ccnv_disp_*")), [])
+                np.testing.assert_allclose(sp_null, ref_null, atol=1e-6)
+                np.testing.assert_allclose(sp_disp, ref_disp, atol=1e-6)
+            finally:
+                ro_tmp.chmod(0o755)
+
+    def test_fit_prototype_graph_threads_forwards_kdtree_workers(self) -> None:
+        from unittest.mock import patch
+
+        from scipy.spatial import KDTree
+
+        rng = np.random.default_rng(13)
+        feats = rng.normal(size=(64, 3)).astype(np.float32)
+        seen_workers: list[object] = []
+        real_query = KDTree.query
+
+        def _spy_query(
+            tree: KDTree, x: object, *args: object, **kwargs: object
+        ) -> object:
+            seen_workers.append(kwargs.get("workers"))
+            return real_query(tree, x, *args, **kwargs)
+
+        with patch.object(KDTree, "query", _spy_query):
+            fit_prototype_graph(feats, max_prototypes=16, top_r=4)
+            fit_prototype_graph(feats, max_prototypes=16, top_r=4, threads=2)
+
+        self.assertEqual(seen_workers, [1, 2])
+        with self.assertRaises(InvalidInputError):
+            fit_prototype_graph(feats, max_prototypes=16, top_r=4, threads=0)
 
 
 if __name__ == "__main__":

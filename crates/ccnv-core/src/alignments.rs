@@ -17,8 +17,8 @@ use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use self::accumulator::{
-    FilterSpec, GlobalScanOutput, NUM_FRAG_BANDS, TargetContig, TileAccumulator, TileSpec,
-    build_lpt_tiles, classify_contig_role, reduce_tile_accumulators,
+    FilterSpec, GlobalScanOutput, NUM_FRAG_BANDS, PreallocatedGenomeBins, TargetContig,
+    TileAccumulator, TileSpec, WorkerSummary, build_lpt_tiles, classify_contig_role,
 };
 use self::fasta::{FastaSource, TileRepoGuard, evict_other_contigs_in_seq_repo};
 use self::record::{AlignmentRecord, process_record};
@@ -488,11 +488,7 @@ fn run_backend<B: AlignmentBackend>(
             }
             Ok(())
         })?;
-        return Ok(reduce_tile_accumulators(
-            vec![acc],
-            p.total_bins,
-            p.filters.collect_bands,
-        ));
+        return Ok(acc.into_global_output(p.filters.collect_bands));
     }
     drop(seq_reader);
     let index = backend.load_index(p.path, p.threads)?;
@@ -502,12 +498,14 @@ fn run_backend<B: AlignmentBackend>(
         .num_threads(p.threads)
         .build()
         .map_err(|e| format!("failed to build rayon thread pool: {e}"))?;
-    let tile_results: Result<Vec<TileAccumulator>, String> = pool.install(|| {
-        tiles
-            .par_iter()
+    let mut genome = PreallocatedGenomeBins::new(p.total_bins, p.filters.collect_bands);
+    let summary = pool.install(|| -> Result<WorkerSummary, String> {
+        genome
+            .split_lpt_jobs(&tiles)
+            .into_par_iter()
             .map_init(
                 || None::<B::TileState>,
-                |state_opt, t| {
+                |state_opt, (t, mut slices)| {
                     let state = match state_opt {
                         Some(s) => s,
                         None => state_opt.insert(backend.open_tile_state(p.path)?),
@@ -520,19 +518,25 @@ fn run_backend<B: AlignmentBackend>(
                         t.local_n_bins,
                         p.filters.collect_bands,
                     );
-                    backend.for_each_in_tile(state, &index, tgt.header_ref_id, t, |rec| {
+                    backend.for_each_in_tile(state, &index, tgt.header_ref_id, &t, |rec| {
                         process_record(rec, tgt, p.bin_size, p.filters, bounds, &mut acc)
                     })?;
-                    Ok(acc)
+                    Ok(acc.flush_bins_into(&mut slices))
                 },
             )
-            .collect()
-    });
-    Ok(reduce_tile_accumulators(
-        tile_results?,
-        p.total_bins,
-        p.filters.collect_bands,
-    ))
+            .try_fold(
+                WorkerSummary::default,
+                |mut worker, res: Result<_, String>| -> Result<WorkerSummary, String> {
+                    worker.absorb(res?);
+                    Ok(worker)
+                },
+            )
+            .try_reduce(WorkerSummary::default, |mut lhs, rhs| {
+                lhs.merge(rhs);
+                Ok(lhs)
+            })
+    })?;
+    Ok(genome.finalize(summary))
 }
 
 #[pyfunction]

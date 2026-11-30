@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import ruptures as rpt
+from helpers import WeightedL2Cost
 from numpy.typing import NDArray
 from ruptures.base import BaseCost
 
@@ -17,7 +18,6 @@ from ccnv._core import pelt_weighted_l2
 from ccnv.models import InvalidInputError, SegmentResult
 from ccnv.stats.segmentation import (
     ContigSegmentationInput,
-    WeightedL2Cost,
     _evaluate_integer_cn_bf,
     _find_breakpoints,
     estimate_dyadic_inflation,
