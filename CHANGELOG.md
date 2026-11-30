@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **PyPI Trusted Publishing Workflow, Package Metadata & `pip` / `uv` Installation Docs**: Upgraded the release `wheel` CI job to build `manylinux_2_28` (`x86_64` and `aarch64`) and `macos` (`arm64`) `abi3-py312` wheels plus `sdist` via `PyO3/maturin-action@v1`, added a `publish-pypi` job using OIDC Trusted Publishing (`pypa/gh-action-pypi-publish@release/v1` with PEP 740 attestations, gated to non-prerelease releases), added `[project.urls]` in `pyproject.toml`, and added PyPI version badges and `pip install ccnv` / `uv tool install ccnv` installation instructions to [README.md](README.md) and [docs/index.md](docs/index.md).
+
 ### Fixed
 
 - **Prenatal Call Gating, Centromere-Split/Hemizygous `chrX` Stoichiometry & 5 kb `chrY` Overdispersion**: Required `seg.call is not None` across all prenatal discordance and 5-state origin annotations so neutral segments with elevated Z-scores remain unannotated; summed direction-matched called bins across centromere-split sex-chromosome arms ($`\ge 0.75`$ of `chrX`/`chrY` bins) while treating concordant `46,XY` whole-`chrX` hemizygous losses as non-discordant and modeling focal `46,XY` `chrX` CNVs under self-centered hemizygous stoichiometry ($`B_0 = 2 - f`$, `fetal_baseline_cn = 1`); and fitted winsorized, `s0_sq`-pivoted Smyth Empirical Bayes MSY `bio_dispersion` on `prenatal_ffy` across $`\ge 3`$ male reference samples (`estimate_msy_bio_dispersion`, returning finite `0.0` on smaller male cohorts).
