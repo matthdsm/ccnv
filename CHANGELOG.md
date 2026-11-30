@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Interactive HTML Aberrations Table (`<prefix>_plot.html`)**: Added a collapsible bottom split-pane (`#aberrations-panel`) synchronized with active `|Z|` and `|Log2R|` thresholds (matching `_calls.bed.gz` at default thresholds and safeguarding promoted neutral segments with `—` in `CN`), displaying cytoband spans (e.g., `17p12-p11.2`), discrete integer copy number (`0`, `1`, `2`, `3`, `4+`), BH-FDR `q-value`, and prenatal `Origin` / `Implied FF` / `Discordance` columns, with `All`/`Gain`/`Loss`/`Discordant` filter pills, sortable headers, click-row locus zoom, and offline `<sample>_aberrations.tsv` export.
+- **PyPI Trusted Publishing Workflow, Package Metadata & `pip` / `uv` Installation Docs**: Upgraded the release `wheel` CI job to build `manylinux_2_28` (`x86_64` and `aarch64`) and `macos` (`arm64`) `abi3-py312` wheels plus `sdist` via `PyO3/maturin-action@v1`, added a `publish-pypi` job using OIDC Trusted Publishing (`pypa/gh-action-pypi-publish@release/v1` with PEP 740 attestations, gated to non-prerelease releases), added `[project.urls]` in `pyproject.toml`, and added PyPI version badges and `pip install ccnv` / `uv tool install ccnv` installation instructions to [README.md](README.md) and [docs/index.md](docs/index.md).
 
 ### Fixed
 

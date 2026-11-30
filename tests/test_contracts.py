@@ -74,9 +74,25 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertNotIn("polars-runtime-compat", pixi_deps)
         self.assertIn("polars-runtime-compat", linux64_deps)
 
+        proj_urls = pyproject["project"].get("urls", {})
+        for url_key in (
+            "Homepage",
+            "Documentation",
+            "Repository",
+            "Issues",
+            "Changelog",
+        ):
+            self.assertIn(url_key, proj_urls)
+            self.assertTrue(str(proj_urls[url_key]).startswith("https://"))
+
     def test_ci_preserves_action_versions_and_expands_multiarch_matrix(self) -> None:
         ci = (self.repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("actions/checkout@v7", ci)
+        self.assertIn("actions/setup-python@v6", ci)
+        self.assertIn("PyO3/maturin-action@v1", ci)
+        self.assertIn("actions/upload-artifact@v7", ci)
+        self.assertIn("actions/download-artifact@v8", ci)
+        self.assertIn("pypa/gh-action-pypi-publish@release/v1", ci)
         self.assertIn("docker/build-push-action@v7.4.0", ci)
         self.assertIn("9936258fee697aff89b3fed6ca1f80a382ef694e", ci)
         self.assertIn("docker/setup-qemu-action@v4", ci)
@@ -86,8 +102,9 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("aarch64", ci)
         self.assertIn("macos", ci)
         self.assertIn("ubuntu-24.04-arm", ci)
-        self.assertIn("maturin build --release", ci)
-        self.assertIn("maturin sdist", ci)
+        self.assertIn("command: build", ci)
+        self.assertIn("command: sdist", ci)
+        self.assertIn("2_28", ci)
         self.assertIn("pixi run docs-build", ci)
 
         ci_yaml = yaml.safe_load(ci)
@@ -97,6 +114,27 @@ class TestPackagingContracts(unittest.TestCase):
                 if isinstance(run_cmd, str):
                     self.assertNotIn("github.event.release", run_cmd)
         self.assertIn('IS_PRERELEASE}" != "true"', ci)
+
+        pypi_job = ci_yaml["jobs"]["publish-pypi"]
+        self.assertEqual(pypi_job["needs"], "wheel")
+        self.assertIn("!github.event.release.prerelease", str(pypi_job["if"]))
+        self.assertEqual(pypi_job["environment"]["name"], "pypi")
+        self.assertEqual(pypi_job["permissions"]["id-token"], "write")
+
+        wheel_steps = [
+            step.get("name", "") for step in ci_yaml["jobs"]["wheel"]["steps"]
+        ]
+        self.assertLess(
+            wheel_steps.index("Build sdist"),
+            wheel_steps.index("Build wheel"),
+        )
+
+        for doc_rel in ("README.md", "docs/index.md"):
+            doc_txt = (self.repo_root / doc_rel).read_text(encoding="utf-8")
+            self.assertIn("https://img.shields.io/pypi/v/ccnv.svg", doc_txt)
+            self.assertIn("### PyPI (pip / uv)", doc_txt)
+            self.assertIn("pip install ccnv", doc_txt)
+            self.assertIn("uv tool install ccnv", doc_txt)
 
     def test_tracked_files_readable_and_obsolete_schemas_removed(self) -> None:
         from ccnv.io.parquet import write_text_atomic

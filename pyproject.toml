@@ -44,6 +44,13 @@ dev = [
 [project.scripts]
 ccnv = "ccnv.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/matthdsm/ccnv"
+Documentation = "https://matthdsm.github.io/ccnv/"
+Repository = "https://github.com/matthdsm/ccnv"
+Issues = "https://github.com/matthdsm/ccnv/issues"
+Changelog = "https://github.com/matthdsm/ccnv/blob/master/CHANGELOG.md"
+
 [tool.maturin]
 module-name = "ccnv._core"
 python-source = "src"
