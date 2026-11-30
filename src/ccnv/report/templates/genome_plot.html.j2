@@ -106,10 +106,136 @@
     color: #dc2626;
   }
   #plot {
-    flex: 1;
+    flex: 1 1 auto;
     width: 100%;
-    min-height: 0;
+    min-height: 200px;
     position: relative;
+  }
+  .ab-panel {
+    display: flex;
+    flex-direction: column;
+    height: 30vh;
+    min-height: 150px;
+    max-height: 45vh;
+    border-top: 1px solid #cbd5e1;
+    background: #fff;
+    font-size: 12px;
+  }
+  .ab-panel.collapsed {
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+  .ab-panel.collapsed .ab-table-wrap {
+    display: none;
+  }
+  .ab-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 14px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .ab-panel.collapsed .ab-bar {
+    border-bottom: none;
+  }
+  .ab-toggle {
+    font-weight: 600;
+    font-size: 12px;
+    padding: 3px 9px;
+  }
+  .ab-filters {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .ab-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: #475569;
+  }
+  .ab-pill.active {
+    background: #1e293b;
+    border-color: #1e293b;
+    color: #fff;
+  }
+  .ab-export {
+    margin-left: auto;
+    font-size: 12px;
+    padding: 3px 9px;
+  }
+  .ab-export:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .ab-table-wrap {
+    flex: 1;
+    overflow: auto;
+  }
+  .ab-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-variant-numeric: tabular-nums;
+  }
+  .ab-table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    color: #334155;
+    font-weight: 600;
+    padding: 6px 10px;
+    border-bottom: 1px solid #cbd5e1;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .ab-table th:hover {
+    background: #e2e8f0;
+  }
+  .ab-table td {
+    padding: 5px 10px;
+    border-bottom: 1px solid #f1f5f9;
+    white-space: nowrap;
+  }
+  .ab-table tbody tr {
+    cursor: pointer;
+  }
+  .ab-table tbody tr:hover {
+    background: #f8fafc;
+  }
+  .ab-table tbody tr.ab-row-active {
+    background: #eff6ff;
+  }
+  .ab-type {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .ab-gain {
+    background: #ffe4e6;
+    color: #be123c;
+  }
+  .ab-loss {
+    background: #dcfce7;
+    color: #15803d;
+  }
+  .ab-disc {
+    background: #f3e8ff;
+    color: #7e22ce;
+    margin-left: 4px;
+  }
+  .ab-empty {
+    color: #64748b;
+    text-align: center;
+    padding: 16px;
+    cursor: default;
   }
   #bin-tooltip {
     display: none;
@@ -157,6 +283,25 @@
   </div>
 </div>
 <div id="plot"></div>
+<div id="aberrations-panel" class="ab-panel collapsed">
+  <div class="ab-bar">
+    <button id="ab-toggle-btn" type="button" class="ab-toggle" aria-expanded="false">&#9656; Aberrations (0)</button>
+    <span id="ab-custom-badge" class="badge badge-warn" style="display:none">Custom thresholds</span>
+    <div class="ab-filters">
+      <button id="ab-filter-all" type="button" class="ab-pill active">All (0)</button>
+      <button id="ab-filter-gain" type="button" class="ab-pill">Gain (0)</button>
+      <button id="ab-filter-loss" type="button" class="ab-pill">Loss (0)</button>
+      <button id="ab-filter-disc" type="button" class="ab-pill" style="display:none">Discordant (0)</button>
+    </div>
+    <button id="ab-export-btn" type="button" class="ab-export" disabled>Export TSV</button>
+  </div>
+  <div id="ab-table-wrap" class="ab-table-wrap">
+    <table id="ab-table" class="ab-table">
+      <thead id="ab-thead"></thead>
+      <tbody id="ab-tbody"></tbody>
+    </table>
+  </div>
+</div>
 <div id="bin-tooltip"></div>
 <script id="plotly-bundle-gz" type="application/octet-stream">{{ plotly_gz_b64 }}</script>
 <script id="ccnv-data" type="application/json">{{ payload_json | safe }}</script>
@@ -392,6 +537,13 @@
   const clsBuf = new Int8Array(N);
   let binTraceIdx = [new Uint32Array(0), new Uint32Array(0), new Uint32Array(0)];
 
+  const isDefaultThresholds = (zT, rT) => (
+    Array.isArray(D.segment_calls)
+    && D.segment_calls.length === D.segments.length
+    && Math.abs(zT - D.z_thresh) < 1e-9
+    && Math.abs(rT - D.r_thresh) < 1e-9
+  );
+
   const buildTraces = (zT, rT) => {
     let n0 = 0;
     let n1 = 0;
@@ -450,10 +602,7 @@
       b.t.push(h, h, "");
     };
 
-    const useInitialCalls = Array.isArray(D.segment_calls)
-      && D.segment_calls.length === D.segments.length
-      && Math.abs(zT - D.z_thresh) < 1e-9
-      && Math.abs(rT - D.r_thresh) < 1e-9;
+    const useInitialCalls = isDefaultThresholds(zT, rT);
 
     for (let idx = 0; idx < D.segments.length; idx++) {
       const seg = D.segments[idx];
@@ -580,7 +729,373 @@
 
   const plotEl = document.getElementById("plot");
   const tooltipEl = document.getElementById("bin-tooltip");
+  const errEl = document.getElementById("search-err");
   const config = { responsive: true, scrollZoom: true, displaylogo: false };
+
+  const isPrenatal = Boolean(D.prenatal);
+  const cytoByContig = new Map();
+  if (hasCyto) {
+    for (let i = 0; i < D.cytobands.length; i++) {
+      const b = D.cytobands[i];
+      let arr = cytoByContig.get(b[0]);
+      if (!arr) {
+        arr = [];
+        cytoByContig.set(b[0], arr);
+      }
+      arr.push(b);
+    }
+    for (const arr of cytoByContig.values()) arr.sort((a, b) => a[1] - b[1]);
+  }
+  const resolveCytoSpan = (ci, s, e) => {
+    const bands = cytoByContig.get(ci);
+    if (!bands || bands.length === 0) return "\u2014";
+    let first = null;
+    let last = null;
+    for (let i = 0; i < bands.length; i++) {
+      const b = bands[i];
+      if (b[2] > s && b[1] < e && b[3]) {
+        if (first === null) first = b[3];
+        last = b[3];
+      }
+    }
+    if (!first) return "\u2014";
+    const prefix = D.contigs[ci].replace(/^chr/i, "");
+    const pFirst = first.startsWith(prefix) ? first : `${prefix}${first}`;
+    const sLast = last.startsWith(prefix) && /^[pq]/i.test(last.slice(prefix.length)) ? last.slice(prefix.length) : last;
+    return first === last ? pFirst : `${pFirst}-${sLast}`;
+  };
+  const fmtSize = bp => (
+    bp >= 1e6
+      ? `${(bp / 1e6).toFixed(2)} Mb`
+      : (bp >= 1e3 ? `${(bp / 1e3).toFixed(1)} kb` : `${bp} bp`)
+  );
+  const fmtQval = q => (q > 0 && q < 1e-3 ? q.toExponential(2) : q.toFixed(4));
+  const cleanTsv = v => String(v === null || v === undefined ? "" : v).replace(/[\t\r\n]+/g, " ");
+
+  const abPanel = document.getElementById("aberrations-panel");
+  const abToggleBtn = document.getElementById("ab-toggle-btn");
+  const abCustomBadge = document.getElementById("ab-custom-badge");
+  const abFilterAll = document.getElementById("ab-filter-all");
+  const abFilterGain = document.getElementById("ab-filter-gain");
+  const abFilterLoss = document.getElementById("ab-filter-loss");
+  const abFilterDisc = document.getElementById("ab-filter-disc");
+  const abExportBtn = document.getElementById("ab-export-btn");
+  const abThead = document.getElementById("ab-thead");
+  const abTbody = document.getElementById("ab-tbody");
+  if (abFilterDisc) abFilterDisc.style.display = isPrenatal ? "inline-block" : "none";
+
+  const abColumns = [
+    ["region", "Region"],
+    ...(hasCyto ? [["cyto", "Cytoband"]] : []),
+    ["size", "Size"],
+    ["type", "Type"],
+    ["cn", "CN"],
+    ["ratio", "Log2R"],
+    ["zscore", "Z-score"],
+    ["qval", "q-value"],
+    ["bins", "Bins"],
+    ...(isPrenatal
+      ? [
+          ["origin", "Origin"],
+          ["implied_ff", "Implied FF"],
+          ["discordance", "Discordance"]
+        ]
+      : [])
+  ];
+
+  let abExpanded = false;
+  let abUserToggled = false;
+  let abFilter = "all";
+  let abSortKey = "region";
+  let abSortAsc = true;
+  let abSelectedIdx = -1;
+  let abAllCalls = [];
+  let abVisibleRows = [];
+
+  const setPanelExpanded = exp => {
+    abExpanded = exp;
+    if (abPanel) abPanel.className = exp ? "ab-panel" : "ab-panel collapsed";
+    if (abToggleBtn) {
+      if (abToggleBtn.setAttribute) abToggleBtn.setAttribute("aria-expanded", String(exp));
+      abToggleBtn.textContent = `${exp ? "\u25be" : "\u25b8"} Aberrations (${abAllCalls.length})`;
+    }
+  };
+
+  const renderAberrationsHeader = () => {
+    if (!abThead) return;
+    let html = "<tr>";
+    for (let i = 0; i < abColumns.length; i++) {
+      const [key, label] = abColumns[i];
+      const arrow = abSortKey === key ? (abSortAsc ? " \u2191" : " \u2193") : "";
+      html += `<th data-sort="${key}">${label}${arrow}</th>`;
+    }
+    html += "</tr>";
+    abThead.innerHTML = html;
+  };
+
+  const cmpAbRows = (a, b) => {
+    let d = 0;
+    if (abSortKey === "region") {
+      d = (a.ci - b.ci) || (a.s - b.s) || (a.e - b.e);
+    } else if (abSortKey === "cyto") {
+      d = a.cyto.localeCompare(b.cyto);
+    } else if (abSortKey === "size") {
+      d = a.size - b.size;
+    } else if (abSortKey === "type") {
+      d = a.type.localeCompare(b.type) || (Number(b.isDisc) - Number(a.isDisc));
+    } else if (abSortKey === "cn") {
+      d = a.cnSort - b.cnSort;
+    } else if (abSortKey === "ratio") {
+      d = a.r - b.r;
+    } else if (abSortKey === "zscore") {
+      d = a.z - b.z;
+    } else if (abSortKey === "qval") {
+      d = a.qval - b.qval;
+    } else if (abSortKey === "bins") {
+      d = a.bc - b.bc;
+    } else if (abSortKey === "origin") {
+      d = a.originDisp.localeCompare(b.originDisp);
+    } else if (abSortKey === "implied_ff") {
+      d = (a.impliedFF ?? -1) - (b.impliedFF ?? -1);
+    } else if (abSortKey === "discordance") {
+      d = a.discDisp.localeCompare(b.discDisp);
+    }
+    if (d === 0) d = a.idx - b.idx;
+    return abSortAsc ? d : -d;
+  };
+
+  const renderAberrationsRows = () => {
+    const filtered = abAllCalls.filter(rec => {
+      if (abFilter === "gain") return rec.type === "gain";
+      if (abFilter === "loss") return rec.type === "loss";
+      if (abFilter === "disc") return rec.isDisc;
+      return true;
+    });
+    filtered.sort(cmpAbRows);
+    abVisibleRows = filtered;
+
+    if (abExportBtn) abExportBtn.disabled = filtered.length === 0;
+    const pillPairs = [
+      [abFilterAll, "all"],
+      [abFilterGain, "gain"],
+      [abFilterLoss, "loss"],
+      [abFilterDisc, "disc"]
+    ];
+    for (let i = 0; i < pillPairs.length; i++) {
+      const [btn, key] = pillPairs[i];
+      if (btn) btn.className = abFilter === key ? "ab-pill active" : "ab-pill";
+    }
+    if (!abTbody) return;
+    if (filtered.length === 0) {
+      abTbody.innerHTML = `<tr><td class="ab-empty" colspan="${abColumns.length}">No aberrations match active criteria</td></tr>`;
+      return;
+    }
+    let rowsHtml = "";
+    for (let i = 0; i < filtered.length; i++) {
+      const rec = filtered[i];
+      const activeCls = rec.idx === abSelectedIdx ? ' class="ab-row-active"' : "";
+      const typeCls = rec.type === "gain" ? "ab-type ab-gain" : "ab-type ab-loss";
+      const discBadge = rec.isDisc ? '<span class="ab-type ab-disc">DISCORDANT</span>' : "";
+      rowsHtml += `<tr data-seg-idx="${rec.idx}"${activeCls}>`;
+      rowsHtml += `<td>${escHtml(D.contigs[rec.ci])}:${rec.s.toLocaleString()}-${rec.e.toLocaleString()}</td>`;
+      if (hasCyto) rowsHtml += `<td>${escHtml(rec.cyto)}</td>`;
+      rowsHtml += `<td>${fmtSize(rec.size)}</td>`;
+      rowsHtml += `<td><span class="${typeCls}">${rec.type.toUpperCase()}</span>${discBadge}</td>`;
+      rowsHtml += `<td class="ab-cn">${escHtml(rec.cnDisp)}</td>`;
+      rowsHtml += `<td>${rec.r.toFixed(3)}</td>`;
+      rowsHtml += `<td>${rec.z.toFixed(2)}</td>`;
+      rowsHtml += `<td>${fmtQval(rec.qval)}</td>`;
+      rowsHtml += `<td>${rec.bc.toLocaleString()}</td>`;
+      if (isPrenatal) {
+        const expAttr = rec.expR !== null && rec.expR !== undefined ? ` title="Expected Log2R: ${Number(rec.expR).toFixed(3)}"` : "";
+        rowsHtml += `<td>${escHtml(rec.originDisp)}</td>`;
+        rowsHtml += `<td${expAttr}>${escHtml(rec.ffDisp)}</td>`;
+        rowsHtml += `<td>${escHtml(rec.discDisp)}</td>`;
+      }
+      rowsHtml += "</tr>";
+    }
+    abTbody.innerHTML = rowsHtml;
+  };
+
+  const updateAberrationsTable = (zT, rT, isInitial) => {
+    const useInitialCalls = isDefaultThresholds(zT, rT);
+    if (abCustomBadge) abCustomBadge.style.display = useInitialCalls ? "none" : "inline-flex";
+    const calls = [];
+    let nGain = 0;
+    let nLoss = 0;
+    let nDisc = 0;
+    for (let idx = 0; idx < D.segments.length; idx++) {
+      const seg = D.segments[idx];
+      const rawOrig = Array.isArray(D.segment_calls) ? D.segment_calls[idx] : null;
+      const origCall = rawOrig === "gain" || rawOrig === "loss" ? rawOrig : null;
+      let activeCall = null;
+      if (useInitialCalls) {
+        activeCall = origCall;
+      } else {
+        const cls = classify(seg[3], seg[4], zT, rT);
+        activeCall = cls === 1 ? "gain" : (cls === -1 ? "loss" : null);
+      }
+      if (!activeCall) continue;
+      if (activeCall === "gain") nGain++;
+      else nLoss++;
+      const isDisc = isPrenatal && Boolean(seg[6]);
+      if (isDisc) nDisc++;
+      const ci = seg[0];
+      const s = seg[1];
+      const e = seg[2];
+      const rawCn = D.segment_cns ? D.segment_cns[idx] : null;
+      const cnValid = rawCn !== null && rawCn !== undefined && (useInitialCalls || origCall === activeCall);
+      const cnDisp = cnValid ? (rawCn >= 4 ? "4+" : String(rawCn)) : "\u2014";
+      const cnSort = cnValid ? Number(rawCn) : -1;
+      const qval = D.segment_qvals && D.segment_qvals[idx] !== undefined ? Number(D.segment_qvals[idx]) : 1.0;
+      const impliedFF = isPrenatal ? seg[7] : null;
+      const expR = isPrenatal ? seg[8] : null;
+      const discReason = isPrenatal ? seg[9] : null;
+      const originCall = isPrenatal ? seg[12] : null;
+      const mosaicFrac = isPrenatal && D.segment_mosaic_fracs ? D.segment_mosaic_fracs[idx] : null;
+      const originDisp = originCall
+        ? (mosaicFrac !== null && mosaicFrac !== undefined
+            ? `${originCall} (${(Number(mosaicFrac) * 100).toFixed(1)}%)`
+            : String(originCall))
+        : "\u2014";
+      const ffDisp = impliedFF !== null && impliedFF !== undefined
+        ? `${(Number(impliedFF) * 100).toFixed(1)}%`
+        : "\u2014";
+      const discDisp = isDisc ? String(discReason || "DISCORDANT") : "\u2014";
+      calls.push({
+        idx, ci, s, e, size: e - s,
+        cyto: hasCyto ? resolveCytoSpan(ci, s, e) : "",
+        type: activeCall, isDisc, cnDisp, cnSort,
+        r: seg[3], z: seg[4], qval, bc: seg[5],
+        originCall, mosaicFrac, originDisp, impliedFF, expR, ffDisp, discReason, discDisp
+      });
+    }
+    abAllCalls = calls;
+    if (abFilterAll) abFilterAll.textContent = `All (${calls.length})`;
+    if (abFilterGain) abFilterGain.textContent = `Gain (${nGain})`;
+    if (abFilterLoss) abFilterLoss.textContent = `Loss (${nLoss})`;
+    if (abFilterDisc) abFilterDisc.textContent = `Discordant (${nDisc})`;
+    if (isInitial) {
+      setPanelExpanded(calls.length > 0);
+    } else {
+      if (!abUserToggled && calls.length > 0 && !abExpanded) setPanelExpanded(true);
+      else setPanelExpanded(abExpanded);
+    }
+    renderAberrationsHeader();
+    renderAberrationsRows();
+  };
+
+  if (abToggleBtn) {
+    abToggleBtn.addEventListener("click", () => {
+      abUserToggled = true;
+      setPanelExpanded(!abExpanded);
+      if (typeof Plotly !== "undefined" && Plotly.Plots && typeof Plotly.Plots.resize === "function") {
+        Plotly.Plots.resize(plotEl);
+      }
+    });
+  }
+  const bindFilterPill = (btn, key) => {
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      abFilter = key;
+      renderAberrationsRows();
+    });
+  };
+  bindFilterPill(abFilterAll, "all");
+  bindFilterPill(abFilterGain, "gain");
+  bindFilterPill(abFilterLoss, "loss");
+  bindFilterPill(abFilterDisc, "disc");
+
+  if (abThead) {
+    abThead.addEventListener("click", ev => {
+      const th = ev && ev.target ? (ev.target.closest ? ev.target.closest("[data-sort]") : ev.target) : null;
+      const key = th && th.dataset ? th.dataset.sort : null;
+      if (!key) return;
+      if (abSortKey === key) abSortAsc = !abSortAsc;
+      else {
+        abSortKey = key;
+        abSortAsc = true;
+      }
+      renderAberrationsHeader();
+      renderAberrationsRows();
+    });
+  }
+
+  if (abTbody) {
+    abTbody.addEventListener("click", ev => {
+      const tr = ev && ev.target ? (ev.target.closest ? ev.target.closest("tr[data-seg-idx]") : ev.target) : null;
+      const rawIdx = tr && tr.dataset ? tr.dataset.segIdx : undefined;
+      if (rawIdx === undefined) return;
+      const segIdx = parseInt(rawIdx, 10);
+      const seg = D.segments[segIdx];
+      if (!seg) return;
+      abSelectedIdx = segIdx;
+      renderAberrationsRows();
+      const ci = seg[0];
+      const s = seg[1];
+      const e = seg[2];
+      const pad = Math.max(Math.round((e - s) * 0.5), 250000);
+      const x0 = offsets[ci] + Math.max(0, s - pad);
+      const x1 = offsets[ci] + Math.min(D.lengths[ci], e + pad);
+      if (typeof Plotly !== "undefined") {
+        if (errEl) errEl.textContent = "";
+        Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
+      }
+    });
+  }
+
+  if (abExportBtn) {
+    abExportBtn.addEventListener("click", () => {
+      if (abVisibleRows.length === 0) return;
+      const hdr = [
+        "contig", "start", "end", "size_bp",
+        ...(hasCyto ? ["cytoband"] : []),
+        "type", "copy_number", "log2_ratio", "zscore", "q_value", "bins",
+        ...(isPrenatal
+          ? ["origin", "mosaic_fraction", "implied_ff", "expected_log2r", "discordant", "discordance_reason"]
+          : [])
+      ];
+      const lines = [hdr.join("\t")];
+      for (let i = 0; i < abVisibleRows.length; i++) {
+        const rec = abVisibleRows[i];
+        const cols = [
+          cleanTsv(D.contigs[rec.ci]),
+          rec.s,
+          rec.e,
+          rec.size,
+          ...(hasCyto ? [cleanTsv(rec.cyto)] : []),
+          rec.type,
+          rec.cnDisp === "\u2014" ? "" : rec.cnDisp,
+          rec.r.toFixed(5),
+          rec.z.toFixed(4),
+          rec.qval,
+          rec.bc,
+          ...(isPrenatal
+            ? [
+                cleanTsv(rec.originCall || ""),
+                rec.mosaicFrac !== null && rec.mosaicFrac !== undefined ? Number(rec.mosaicFrac).toFixed(4) : "",
+                rec.impliedFF !== null && rec.impliedFF !== undefined ? Number(rec.impliedFF).toFixed(4) : "",
+                rec.expR !== null && rec.expR !== undefined ? Number(rec.expR).toFixed(5) : "",
+                rec.isDisc,
+                cleanTsv(rec.discReason || "")
+              ]
+            : [])
+        ];
+        lines.push(cols.join("\t"));
+      }
+      const blob = new Blob([lines.join("\n") + "\n"], { type: "text/tab-separated-values;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${String(D.sample || "sample").replace(/[^A-Za-z0-9._-]+/g, "_")}_aberrations.tsv`;
+      if (document.body && document.body.appendChild) document.body.appendChild(a);
+      a.click();
+      if (a.remove) a.remove();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  updateAberrationsTable(D.z_thresh, D.r_thresh, true);
 
   const attachHoverHandlers = () => {
     if (!plotEl || typeof plotEl.on !== "function") return;
@@ -622,6 +1137,7 @@
       layout.xaxis.range = plotEl.layout.xaxis.range;
       tooltipEl.style.display = "none";
       Plotly.react(plotEl, buildTraces(zT, rT), layout, config);
+      updateAberrationsTable(zT, rT, false);
     };
 
     let thresholdTimer = null;
@@ -646,7 +1162,6 @@
       return v;
     };
 
-    const errEl = document.getElementById("search-err");
     const zoomRange = (x0, x1) => {
       errEl.textContent = "";
       Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
