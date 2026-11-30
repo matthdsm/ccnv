@@ -8,85 +8,77 @@
     <expand macro="stdio"/>
     <expand macro="version_command"/>
     <command detect_errors="exit_code"><![CDATA[
-    set -e
+    set -e;
     #if $source_cond.source_type == "cohort_collection":
-        mkdir -p samples
+        mkdir -p samples;
+        printf '[\n' > samplesheet.json;
         #for $i, $s in enumerate($source_cond.samples):
-            ln -s '$s' 'samples/sample_${i}.ccnv'
+            ln -s '$s' 'samples/sample_${i}.ccnv';
+            #set $comma = "," if $i < len($source_cond.samples) - 1 else ""
+            printf '  {"filepath": "samples/sample_%s.ccnv"}%s\n' '$i' '$comma' >> samplesheet.json;
         #end for
-        cat > samplesheet.json <<'EOF'
-[
-#for $i, $s in enumerate($source_cond.samples):
-    #set $comma = "," if $i < len($source_cond.samples) - 1 else ""
-    {"filepath": "samples/sample_${i}.ccnv"}$comma
-#end for
-]
-EOF
+        printf ']\n' >> samplesheet.json;
     #elif $source_cond.source_type == "cohort_annotated":
-        mkdir -p samples
+        mkdir -p samples;
+        printf '[\n' > samplesheet.json;
         #for $i, $entry in enumerate($source_cond.entries):
-            ln -s '${entry.sample}' 'samples/sample_${i}.ccnv'
+            ln -s '${entry.sample}' 'samples/sample_${i}.ccnv';
+            #set $comma = "," if $i < len($source_cond.entries) - 1 else ""
+            #set $sex_json = '"' + str($entry.sex) + '"' if str($entry.sex) in ("M", "F") else "null"
+            #set $ff_json = str($entry.ff) if str($entry.ff) not in ("", "None") else "null"
+            printf '  {"filepath": "samples/sample_%s.ccnv", "sex": %s, "ff": %s}%s\n' '$i' '$sex_json' '$ff_json' '$comma' >> samplesheet.json;
         #end for
-        cat > samplesheet.json <<'EOF'
-[
-#for $i, $entry in enumerate($source_cond.entries):
-    #set $comma = "," if $i < len($source_cond.entries) - 1 else ""
-    #set $sex_json = '"' + str($entry.sex) + '"' if str($entry.sex) in ("M", "F") else "null"
-    #set $ff_json = str($entry.ff) if str($entry.ff) not in ("", "None") else "null"
-    {"filepath": "samples/sample_${i}.ccnv", "sex": $sex_json, "ff": $ff_json}$comma
-#end for
-]
-EOF
+        printf ']\n' >> samplesheet.json;
     #elif $source_cond.source_type == "flat_fasta":
         #if $source_cond.fasta_source.fasta_select == "cached":
-            ln -s '$source_cond.fasta_source.fasta_cached.fields.path' reference.fa
+            ln -s '$source_cond.fasta_source.fasta_cached.fields.path' reference.fa;
             if [ -e '${source_cond.fasta_source.fasta_cached.fields.path}.fai' ]; then
-                ln -s '${source_cond.fasta_source.fasta_cached.fields.path}.fai' reference.fa.fai
-            fi
+                ln -s '${source_cond.fasta_source.fasta_cached.fields.path}.fai' reference.fa.fai;
+            fi;
         #else:
-            ln -s '$source_cond.fasta_source.fasta_history' reference.fa
+            ln -s '$source_cond.fasta_source.fasta_history' reference.fa;
         #end if
     #end if
     @STAGE_COVARIATE_TRACKS@
-    cmd=(ccnv reference --prefix out_ref)
+    cmd=(ccnv reference --prefix out_ref);
     #if $source_cond.source_type != "flat_fasta":
-        cmd+=(--samplesheet samplesheet.json)
+        cmd+=(--samplesheet samplesheet.json);
     #else:
-        cmd+=(--fasta reference.fa $source_cond.all_contigs)
+        cmd+=(--fasta reference.fa $source_cond.all_contigs);
     #end if
-    cmd+=(--mode '$mode_cond.mode')
+    cmd+=(--mode '$mode_cond.mode');
     #if $mode_cond.mode == "prenatal":
-        cmd+=(--prenatal-binsize '$mode_cond.prenatal_binsize')
+        cmd+=(--prenatal-binsize '$mode_cond.prenatal_binsize');
     #end if
-    cmd+=(--bin-size '$bin_size')
+    cmd+=(--bin-size '$bin_size');
     #if str($contigs.autosomal_contig).strip():
         #for $contig in str($contigs.autosomal_contig).replace(",", " ").split():
-            cmd+=(--autosomal-contig '$contig')
+            cmd+=(--autosomal-contig '$contig');
         #end for
     #end if
     #if str($contigs.sex_contig).strip():
         #for $contig in str($contigs.sex_contig).replace(",", " ").split():
-            cmd+=(--sex-contig '$contig')
+            cmd+=(--sex-contig '$contig');
         #end for
     #end if
     #if str($contigs.sex_signal_contig).strip():
-        cmd+=(--sex-signal-contig '$contigs.sex_signal_contig')
+        cmd+=(--sex-signal-contig '$contigs.sex_signal_contig');
     #end if
     #if str($contigs.sex_cutoff) not in ("", "None"):
-        cmd+=(--sex-cutoff '$contigs.sex_cutoff')
+        cmd+=(--sex-cutoff '$contigs.sex_cutoff');
     #end if
     #if str($advanced.pca_components) not in ("", "None"):
-        cmd+=(--pca-components '$advanced.pca_components')
+        cmd+=(--pca-components '$advanced.pca_components');
     #end if
     cmd+=(
         --max-batch-memory-mb '$advanced.max_batch_memory_mb'
         --min-cohort-size '$advanced.min_cohort_size'
         --min-sex-group-size '$advanced.min_sex_group_size'
         $advanced.qc_report
-    )
+    );
     @COVARIATE_ARGS@
-    cmd+=(--threads "\${GALAXY_SLOTS:-1}" --loglevel '$loglevel')
-    "\${cmd[@]}"
+    cmd+=(--threads "\${GALAXY_SLOTS:-1}" --loglevel '$loglevel');
+    "\${cmd[@]}";
     ]]></command>
     <inputs>
         <conditional name="source_cond">

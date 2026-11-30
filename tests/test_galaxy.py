@@ -346,7 +346,7 @@ def _render_cheetah_command(xml_name: str, context: dict[str, object]) -> str:
     end_idx = _render_cheetah_lines(lines, 0, env, out_lines, active=True)
     if end_idx != len(lines):
         raise AssertionError(f"Unconsumed Cheetah lines in {xml_name}")
-    return "\n".join(out_lines) + "\n"
+    return " ".join(line.strip() for line in out_lines).strip() + "\n"
 
 
 def _run_rendered_galaxy_command(
@@ -945,6 +945,10 @@ class TestGalaxyToolSuite(unittest.TestCase):
                     self.assertIn("--prefix", argv)
                     self.assertIn("--loglevel", argv)
                     self.assertNotIn("", argv)
+                    if xml_name == "ccnv_reference.xml":
+                        self.assertGreaterEqual(
+                            len(load_samplesheet(work_dir / "samplesheet.json")), 1
+                        )
                     if expected_index_link is not None:
                         self.assertTrue((work_dir / expected_index_link).is_symlink())
                         alt_ext = (
@@ -952,6 +956,13 @@ class TestGalaxyToolSuite(unittest.TestCase):
                         )
                         alt_link = expected_index_link.rsplit(".", 1)[0] + alt_ext
                         self.assertFalse((work_dir / alt_link).exists())
+
+            bad_work = Path(tmpdir) / "work_multiline_if"
+            bad_work.mkdir()
+            bad_lines = ["if [ -f ref.fa ]", "then", "    ccnv ref-qc ref.ccnv", "fi"]
+            bad_cmd = " ".join(line.strip() for line in bad_lines).strip() + "\n"
+            bad_proc, _ = _run_rendered_galaxy_command(bad_cmd, bad_work)
+            self.assertNotEqual(bad_proc.returncode, 0)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Unit tests for domain models, configurations, and result types."""
 
+import tempfile
 import unittest
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
@@ -144,24 +145,38 @@ class TestReferenceConfig(unittest.TestCase):
 
         self.assertGreaterEqual(DEFAULT_THREADS, 1)
         self.assertEqual(cli_mod.DEFAULT_THREADS, DEFAULT_THREADS)
-        with patch.object(
-            cfg_mod,
-            "os",
-            SimpleNamespace(process_cpu_count=lambda: 2, cpu_count=lambda: 128),
-        ):
-            self.assertEqual(available_cpu_count(), 2)
-        with patch.object(
-            cfg_mod,
-            "os",
-            SimpleNamespace(
-                sched_getaffinity=lambda _pid: {0, 1, 2}, cpu_count=lambda: 64
-            ),
-        ):
-            self.assertEqual(available_cpu_count(), 3)
-        with patch.object(cfg_mod, "os", SimpleNamespace(cpu_count=lambda: 6)):
-            self.assertEqual(available_cpu_count(), 6)
-        with patch.object(cfg_mod, "os", SimpleNamespace(cpu_count=lambda: None)):
-            self.assertEqual(available_cpu_count(), 1)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            no_cg, cg = Path(tmpdir) / "missing_cpu.max", Path(tmpdir) / "cpu.max"
+            with patch.object(cfg_mod, "_CGROUP_CPU_MAX", no_cg):
+                for fake_os, expected in (
+                    (
+                        SimpleNamespace(
+                            process_cpu_count=lambda: 2, cpu_count=lambda: 128
+                        ),
+                        2,
+                    ),
+                    (
+                        SimpleNamespace(
+                            sched_getaffinity=lambda _pid: {0, 1, 2},
+                            cpu_count=lambda: 64,
+                        ),
+                        3,
+                    ),
+                    (SimpleNamespace(cpu_count=lambda: 6), 6),
+                    (SimpleNamespace(cpu_count=lambda: None), 1),
+                ):
+                    with patch.object(cfg_mod, "os", fake_os):
+                        self.assertEqual(available_cpu_count(), expected)
+            cg.write_text("200000 100000\n", encoding="utf-8")
+            with (
+                patch.object(cfg_mod, "_CGROUP_CPU_MAX", cg),
+                patch.object(
+                    cfg_mod,
+                    "os",
+                    SimpleNamespace(process_cpu_count=lambda: 64, cpu_count=lambda: 64),
+                ),
+            ):
+                self.assertEqual(available_cpu_count(), 2)
 
 
 class TestPredictConfig(unittest.TestCase):

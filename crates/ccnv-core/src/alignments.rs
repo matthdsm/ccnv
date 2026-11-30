@@ -494,11 +494,11 @@ fn run_backend<B: AlignmentBackend>(
     let index = backend.load_index(p.path, p.threads)?;
     let tiles = build_lpt_tiles(p.targets, p.bin_size);
     backend.prepare_tiles(&tiles, p.targets);
-    let mut genome = PreallocatedGenomeBins::new(p.total_bins, p.filters.collect_bands);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(p.threads)
         .build()
         .map_err(|e| format!("failed to build rayon thread pool: {e}"))?;
+    let mut genome = PreallocatedGenomeBins::new(p.total_bins, p.filters.collect_bands);
     let summary = pool.install(|| -> Result<WorkerSummary, String> {
         genome
             .split_lpt_jobs(&tiles)

@@ -529,9 +529,10 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            (root / "a.ccnv").write_bytes(b"PAR1")
             ss = root / "sheet.json"
             ss.write_text(f'[{{"filepath": "a.ccnv", "ff": {"1" + "0" * 400}}}]')
-            with self.assertRaises(ReferenceError):
+            with self.assertRaisesRegex(ReferenceError, "field 'ff'"):
                 load_samplesheet(ss)
 
             cg = root / "cpu.max"
@@ -574,14 +575,65 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
         self.assertIn(3, limits_seen)
 
         limits_seen.clear()
-        cnts = np.ones((12, 5), dtype=np.float32) * 50.0
-        with patch.object(
-            pca_mod, "threadpool_limits", side_effect=_spy_limits, create=True
+        active_limits: list[int | dict[str, int] | str | None] = []
+        matmul_limits: list[tuple[int | dict[str, int] | str | None, ...]] = []
+
+        class _ScopeSpy:
+            def __init__(
+                self, limits: int | dict[str, int] | str | None = None
+            ) -> None:
+                self._lim = limits
+                self._ctx = real_limits(limits=limits)
+
+            def __enter__(self) -> object:
+                limits_seen.append(self._lim)
+                active_limits.append(self._lim)
+                return self._ctx.__enter__()
+
+            def __exit__(self, *exc: object) -> None:
+                try:
+                    self._ctx.__exit__(*exc)
+                finally:
+                    active_limits.pop()
+
+        class _TrackedMat(np.ndarray):
+            def __matmul__(self, other: object) -> np.ndarray:
+                matmul_limits.append(tuple(active_limits))
+                return np.matmul(np.asarray(self), np.asarray(other))
+
+        orig_chunk = pca_mod._fit_chunk_mean_and_whitened
+        orig_from_mu = pca_mod._whitened_centered_from_mu
+        rng = np.random.default_rng(11)
+        signal = np.outer(np.linspace(-1.0, 1.0, 20), np.array([2, -2, 2, -2, 1, -1]))
+        exp_pca = np.full((20, 6), 80.0, dtype=np.float32)
+        cnts = np.clip(
+            80.0 + 35.0 * signal + rng.normal(0.0, 1.0, (20, 6)), 5.0, None
+        ).astype(np.float32)
+        with (
+            patch.object(pca_mod, "threadpool_limits", side_effect=_ScopeSpy),
+            patch.object(
+                pca_mod,
+                "_fit_chunk_mean_and_whitened",
+                side_effect=lambda c, e: (
+                    orig_chunk(c, e)[0],
+                    orig_chunk(c, e)[1].view(_TrackedMat),
+                ),
+            ),
+            patch.object(
+                pca_mod,
+                "_whitened_centered_from_mu",
+                side_effect=lambda c, e, m: orig_from_mu(c, e, m).view(_TrackedMat),
+            ),
         ):
-            pca_mod.fit_whitened_pca(
-                cnts, cnts.copy(), np.ones(12, dtype=np.bool_), threads=2
+            res_pca = pca_mod.fit_whitened_pca(
+                cnts, exp_pca, np.ones(20, dtype=np.bool_), threads=2
             )
-        self.assertIn(2, limits_seen)
+        self.assertGreaterEqual(res_pca.loadings.shape[0], 1)
+        self.assertGreaterEqual(len(matmul_limits), 2)
+        self.assertTrue(
+            all(2 in lims for lims in matmul_limits),
+            f"Expected Gram and loading @ products to run under limit 2, got {matmul_limits}",
+        )
 
 
 if __name__ == "__main__":

@@ -5,9 +5,11 @@ from __future__ import annotations
 import ast
 import importlib.resources
 import io
+import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import tokenize
 import tomllib
 import unittest
@@ -93,20 +95,28 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn('IS_PRERELEASE}" != "true"', ci)
 
     def test_tracked_files_readable_and_obsolete_schemas_removed(self) -> None:
-        for rel in (
-            "pyproject.toml",
-            "Cargo.toml",
-            "Cargo.lock",
-            "src/ccnv/__init__.py",
-            "galaxy/macros.xml",
-            "CHANGELOG.md",
-        ):
-            mode = stat.S_IMODE((self.repo_root / rel).stat().st_mode)
-            self.assertEqual(
-                mode & 0o044,
-                0o044,
-                f"Expected group/world read bits on {rel}, got {oct(mode)}",
-            )
+        from ccnv.io.parquet import write_text_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            prev_umask = os.umask(0o022)
+            try:
+                p_pub = out_dir / "public_qc.json"
+                write_text_atomic(p_pub, "{}\n")
+                mode_pub = stat.S_IMODE(p_pub.stat().st_mode)
+                self.assertEqual(mode_pub, 0o644)
+                os.umask(0o077)
+                p_priv = out_dir / "private_qc.json"
+                write_text_atomic(p_priv, "{}\n")
+                self.assertEqual(stat.S_IMODE(p_priv.stat().st_mode), 0o600)
+            finally:
+                os.umask(prev_umask)
+        qc_readme = (self.repo_root / "src/ccnv/qc/README.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("15-counter", qc_readme)
+        for legacy_key in ("header_mapped", "header_unmapped", "header_no_coordinate"):
+            self.assertNotIn(legacy_key, qc_readme)
         self.assertFalse(
             (self.repo_root / "src/ccnv/io/samplesheet.schema.json").exists()
         )

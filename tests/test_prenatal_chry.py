@@ -69,6 +69,34 @@ def _plot_contigs(plot_path: Path | None) -> list[str]:
     return [str(c) for c in contigs]
 
 
+def _build_chry_unit_cohort() -> tuple[
+    dict[str, int], list[pa.Table], list[SamplesheetEntry]
+]:
+    contig_lengths = dict.fromkeys(("chr1", "chr2", "chrX"), 200_000) | {
+        "chrY": 300_000
+    }
+    tables: list[pa.Table] = []
+    entries: list[SamplesheetEntry] = []
+    for i in range(8):
+        is_male = i >= 4
+        ff = 0.06 + 0.03 * (i - 4) if is_male else None
+        counts = {
+            "chr1": 200.0,
+            "chr2": 200.0,
+            "chrX": 200.0 * (1.0 - 0.5 * (ff or 0.0)),
+            "chrY": 200.0 * (0.005 + 0.5 * (ff or 0.0)) if is_male else 1.0,
+        }
+        tables.append(
+            _build_synthetic_sample(contig_lengths, counts, 5000, 0.2, 100 + i)
+        )
+        entries.append(
+            SamplesheetEntry(
+                filepath=Path(f"s{i}.ccnv"), sex="M" if is_male else "F", ff=ff
+            )
+        )
+    return contig_lengths, tables, entries
+
+
 class TestNormalizePrenatalChrYUnit(unittest.TestCase):
     contig_lengths: dict[str, int]
     sample_tables: list[pa.Table]
@@ -76,30 +104,7 @@ class TestNormalizePrenatalChrYUnit(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.contig_lengths = dict.fromkeys(("chr1", "chr2", "chrX"), 200_000) | {
-            "chrY": 300_000
-        }
-        cls.sample_tables = []
-        cls.entries = []
-        for i in range(8):
-            is_male = i >= 4
-            ff = 0.06 + 0.03 * (i - 4) if is_male else None
-            counts = {
-                "chr1": 200.0,
-                "chr2": 200.0,
-                "chrX": 200.0 * (1.0 - 0.5 * (ff or 0.0)),
-                "chrY": 200.0 * (0.005 + 0.5 * (ff or 0.0)) if is_male else 1.0,
-            }
-            cls.sample_tables.append(
-                _build_synthetic_sample(cls.contig_lengths, counts, 5000, 0.2, 100 + i)
-            )
-            cls.entries.append(
-                SamplesheetEntry(
-                    filepath=Path(f"s{i}.ccnv"),
-                    sex="M" if is_male else "F",
-                    ff=ff,
-                )
-            )
+        cls.contig_lengths, cls.sample_tables, cls.entries = _build_chry_unit_cohort()
 
     def test_normalize_prenatal_chry_female_xy_xyy_and_fisher(self) -> None:
         raw_meta, (auto_fit, ffy_fit), _ = fit_prenatal_models(
@@ -955,11 +960,8 @@ class TestPrenatalCalibrationAndGridRegressions(unittest.TestCase):
         fine_hi_k = replace(
             fine_base, kappa_frag=np.full(fine_n, 2.5, dtype=np.float32)
         )
-        pm, fits, _ = fit_prenatal_models(
-            TestNormalizePrenatalChrYUnit.sample_tables,
-            TestNormalizePrenatalChrYUnit.entries,
-            seed=42,
-        )
+        _, unit_tables, unit_entries = _build_chry_unit_cohort()
+        pm, fits, _ = fit_prenatal_models(unit_tables, unit_entries, seed=42)
         ref_tbl = assemble_reference_table(fits)
         pr = FetalFractionResult(
             "M",

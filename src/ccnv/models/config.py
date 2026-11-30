@@ -20,12 +20,6 @@ _CGROUP_CPU_MAX: Final[Path] = Path("/sys/fs/cgroup/cpu.max")
 
 def available_cpu_count() -> int:
     """Return cgroup/affinity-bounded CPU budget (>= 1) across Python 3.12+."""
-    proc_fn: Callable[[], int | None] | None = getattr(os, "process_cpu_count", None)
-    if proc_fn is not None:
-        n_proc = proc_fn()
-        if isinstance(n_proc, int) and n_proc >= 1:
-            return n_proc
-
     cgroup_cap: int | None = None
     try:
         if _CGROUP_CPU_MAX.is_file():
@@ -37,18 +31,29 @@ def available_cpu_count() -> int:
     except (OSError, ValueError):
         cgroup_cap = None
 
-    aff_fn: Callable[[int], set[int]] | None = getattr(os, "sched_getaffinity", None)
-    n_aff = 0
-    if aff_fn is not None:
-        try:
-            n_aff = len(aff_fn(0))
-        except OSError:
-            n_aff = 0
-    if n_aff >= 1:
-        return min(n_aff, cgroup_cap) if cgroup_cap is not None else n_aff
+    base: int | None = None
+    proc_fn: Callable[[], int | None] | None = getattr(os, "process_cpu_count", None)
+    if proc_fn is not None:
+        n_proc = proc_fn()
+        if isinstance(n_proc, int) and n_proc >= 1:
+            base = n_proc
 
-    n_host = os.cpu_count()
-    base = n_host if isinstance(n_host, int) and n_host >= 1 else 1
+    if base is None:
+        aff_fn: Callable[[int], set[int]] | None = getattr(
+            os, "sched_getaffinity", None
+        )
+        if aff_fn is not None:
+            try:
+                n_aff = len(aff_fn(0))
+                if n_aff >= 1:
+                    base = n_aff
+            except OSError:
+                pass
+
+    if base is None:
+        n_host = os.cpu_count()
+        base = n_host if isinstance(n_host, int) and n_host >= 1 else 1
+
     return min(base, cgroup_cap) if cgroup_cap is not None else base
 
 

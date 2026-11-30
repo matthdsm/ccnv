@@ -191,6 +191,56 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
         )
         self.assertEqual(ann_unc[0].origin_call, "FETAL_CONSTITUTIONAL")
 
+    def test_focal_deletion_inside_xy_whole_chrx_loss_reaches_origin_with_baseline_1(
+        self,
+    ) -> None:
+        ff = 0.12
+        r_hemi = math.log2(1.0 - 0.5 * ff)
+        r_dmd = math.log2(1.0 - ff)
+        xp_left = SegmentResult(
+            "chrX", 0, 25_000_000, r_hemi, -12.0, 200.0, 5_000, "loss"
+        )
+        seg_dmd = SegmentResult(
+            "chrX", 25_000_000, 27_000_000, r_dmd, -9.0, 600.0, 400, "loss"
+        )
+        xp_right = SegmentResult(
+            "chrX", 27_000_000, 58_500_000, r_hemi, -14.0, 240.0, 6_300, "loss"
+        )
+        xq = SegmentResult(
+            "chrX", 61_600_000, 156_040_895, r_hemi, -24.0, 650.0, 18_889, "loss"
+        )
+        phi_x = ff / (2.0 - ff)
+        b_hemi = np.round(300.0 * (phi_x * self.p_f + (1.0 - phi_x) * self.p_m)).astype(
+            np.uint32
+        )
+        b_dmd = np.round(3000.0 * self.p_m).astype(np.uint32)
+        bands = np.vstack([b_hemi, b_dmd, b_hemi, b_hemi])
+        ps = BandPrefixSums(
+            bands,
+            np.zeros(4, dtype=np.int16),
+            ("chrX",),
+            np.array([0, 25_000_000, 27_000_000, 61_600_000], dtype=np.int64),
+            np.array([25_000_000, 27_000_000, 58_500_000, 156_040_895], dtype=np.int64),
+        )
+        ann, _ = annotate_prenatal_origin_and_lod(
+            (xp_left, seg_dmd, xp_right, xq),
+            prefix_sums=ps,
+            p_fetal_density=self.p_f,
+            p_maternal_density=self.p_m,
+            active_ff=ff,
+            active_ff_se=0.01,
+            sca_call="XY",
+        )
+        for base_seg in (ann[0], ann[2], ann[3]):
+            self.assertFalse(base_seg.discordant)
+            self.assertIsNone(base_seg.discordance_reason)
+            self.assertIsNone(base_seg.origin_call)
+        self.assertFalse(ann[1].discordant)
+        self.assertIsNone(ann[1].discordance_reason)
+        self.assertAlmostEqual(ann[1].expected_ratio or 0.0, r_dmd, places=5)
+        self.assertAlmostEqual(ann[1].implied_ff or 0.0, ff, places=4)
+        self.assertEqual(ann[1].origin_call, "FETAL_CONSTITUTIONAL")
+
     def test_classify_segment_origin_5state_validates_fetal_baseline_cn(self) -> None:
         k = np.ones(NUM_FRAG_BANDS, dtype=np.float64) * 10.0
         bad_values: tuple[int, ...] = (0, 3, True)

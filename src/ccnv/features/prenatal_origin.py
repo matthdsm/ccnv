@@ -531,6 +531,7 @@ def annotate_prenatal_origin_and_lod(
     total_y_bins = 0
     called_x_by_dir: dict[str, int] = {"gain": 0, "loss": 0}
     called_y_by_dir: dict[str, int] = {"gain": 0, "loss": 0}
+    x_segs_by_dir: dict[str, list[tuple[float, int]]] = {"gain": [], "loss": []}
     for s in segments:
         nc = normalize_chr(s.contig)
         bc = max(0, s.bin_count)
@@ -538,10 +539,41 @@ def annotate_prenatal_origin_and_lod(
             total_x_bins += bc
             if s.call in called_x_by_dir:
                 called_x_by_dir[s.call] += bc
+                if bc > 0:
+                    x_segs_by_dir[s.call].append((float(s.ratio), bc))
         elif nc == "Y":
             total_y_bins += bc
             if s.call in called_y_by_dir:
                 called_y_by_dir[s.call] += bc
+
+    x_base_by_dir: dict[str, float] = {}
+    for d_key, pairs in x_segs_by_dir.items():
+        if total_x_bins > 0 and called_x_by_dir[d_key] >= 0.75 * total_x_bins and pairs:
+            half_w = 0.5 * called_x_by_dir[d_key]
+            acc_w = 0
+            for r_val, bc in sorted(pairs):
+                acc_w += bc
+                if acc_w >= half_w:
+                    x_base_by_dir[d_key] = r_val
+                    break
+
+    xy_base_offset = 0.0
+    if sca_call == "XY" and twin_min_ff is None and "loss" in x_base_by_dir:
+        xy_loss_base = x_base_by_dir["loss"]
+        exp_xy_hemi = (
+            math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff)) if f_min_eff > 0.0 else 0.0
+        )
+        imp_xy_eff = 2.0 * abs(2.0**xy_loss_base - 1.0)
+        imp_xy = (
+            (imp_xy_eff * mu_m)
+            / max((1.0 - imp_xy_eff) * mu_f + imp_xy_eff * mu_m, 1e-12)
+            if (imp_xy_eff < 0.9999 and abs(mu_f - mu_m) > 1e-9)
+            else imp_xy_eff
+        )
+        if abs(xy_loss_base) >= 0.5 * abs(exp_xy_hemi) and imp_xy <= max(
+            2.5 * f_act, f_act + 0.15
+        ):
+            xy_base_offset = xy_loss_base
 
     for seg in segments:
         norm_contig = normalize_chr(seg.contig)
@@ -555,6 +587,8 @@ def annotate_prenatal_origin_and_lod(
         reason: str | None = None
         concordant_xy_whole_x = False
         fetal_baseline_cn = 2
+        ratio_rel = seg.ratio
+        exp_rel = 0.0
 
         if is_y:
             whole_y_call = (
@@ -570,12 +604,17 @@ def annotate_prenatal_origin_and_lod(
                 discordant = True
                 reason = "SCA_DISCORDANT"
         else:
-            whole_x_call = (
+            whole_x_call = False
+            if (
                 norm_contig == "X"
                 and seg.call is not None
-                and total_x_bins > 0
-                and called_x_by_dir[seg.call] >= 0.75 * total_x_bins
-            )
+                and seg.call in x_base_by_dir
+            ):
+                r_dir_base = 2.0 ** x_base_by_dir[seg.call]
+                is_focal_x_dev = seg.bin_count < 0.25 * total_x_bins and abs(
+                    2.0**seg.ratio - r_dir_base
+                ) > max(0.01, 0.25 * abs(1.0 - r_dir_base))
+                whole_x_call = not is_focal_x_dev
             fetal_baseline_cn = (
                 1
                 if (
@@ -586,23 +625,26 @@ def annotate_prenatal_origin_and_lod(
                 )
                 else 2
             )
+            base_offset = xy_base_offset if fetal_baseline_cn == 1 else 0.0
+            ratio_rel = seg.ratio - base_offset
             if f_min_eff <= 0.0:
-                exp_val = 0.0
+                exp_rel = 0.0
             elif fetal_baseline_cn == 1:
                 b0_min = max(1e-6, 2.0 - f_min_eff)
-                exp_val = (
+                exp_rel = (
                     math.log2(2.0 / b0_min)
-                    if seg.ratio >= 0.0
+                    if ratio_rel >= 0.0
                     else math.log2(max(1e-6, 2.0 * (1.0 - f_min_eff) / b0_min))
                 )
-            elif seg.ratio >= 0.0:
-                exp_val = math.log2(1.0 + 0.5 * f_min_eff)
+            elif ratio_rel >= 0.0:
+                exp_rel = math.log2(1.0 + 0.5 * f_min_eff)
             else:
-                exp_val = math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff))
+                exp_rel = math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff))
+            exp_val = base_offset + exp_rel
             expected_ratio = float(exp_val)
 
-            r_obs = 2.0**seg.ratio
-            delta_r = abs(r_obs - 1.0)
+            r_obs_rel = 2.0**ratio_rel
+            delta_r = abs(r_obs_rel - 1.0)
             implied_eff = (
                 (2.0 * delta_r) / (1.0 + delta_r)
                 if fetal_baseline_cn == 1
@@ -631,7 +673,7 @@ def annotate_prenatal_origin_and_lod(
                 else:
                     discordant = True
                     reason = "SCA_DISCORDANT"
-            elif has_call and abs(seg.ratio) < 0.5 * abs(exp_val):
+            elif has_call and abs(ratio_rel) < 0.5 * abs(exp_rel):
                 discordant = True
                 reason = "SUB_FETAL_RATIO"
             elif has_call and imp_val > max(2.5 * f_act, f_act + 0.15):
@@ -658,8 +700,12 @@ def annotate_prenatal_origin_and_lod(
                     and not concordant_xy_whole_x
                     and reason != "SCA_DISCORDANT"
                 ):
-                    r_obs = 2.0**seg.ratio
-                    is_gain = seg.call == "gain"
+                    r_obs = 2.0**ratio_rel
+                    is_gain = (
+                        ratio_rel >= 0.0
+                        if ratio_rel != seg.ratio
+                        else seg.call == "gain"
+                    )
                     sigma_log2r = (
                         abs(seg.ratio / seg.zscore)
                         if abs(seg.zscore) > 1e-6
