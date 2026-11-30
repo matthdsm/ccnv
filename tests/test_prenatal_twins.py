@@ -632,6 +632,51 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         self.assertTrue(bool(np.all(msy_ctx.chry_exposure == 0.0)))
         self.assertTrue(bool(np.all(chry_masked.masked)))
 
+        # Passing prepared_msy built from ref_tbl with a different reference_table or
+        # altered clean_msy_bins must rebuild rather than reusing stale ffy_ref/exposure.
+        import pyarrow as pa
+
+        fresh_ctx = prenatal_mod._prepare_prenatal_msy(s_xy, self.ref_tbl, self.pm)
+        if fresh_ctx is None:
+            self.fail("expected fresh PreparedMSYSample")
+        _ = predict_prenatal(
+            s_xy,
+            self.ref_tbl,
+            self.pm,
+            min_mappability=0.5,
+            prepared_msy=fresh_ctx,
+        )
+        map_idx = self.ref_tbl.schema.get_field_index("mappability")
+        ref_zero_map = self.ref_tbl.set_column(
+            map_idx,
+            self.ref_tbl.schema.field(map_idx),
+            pa.array(np.zeros(self.ref_tbl.num_rows, dtype=np.float32)),
+        )
+        chry_other_ref = normalize_prenatal_chry(
+            s_xy,
+            ref_zero_map,
+            self.pm,
+            ff_res,
+            min_mappability=0.5,
+            prepared_msy=fresh_ctx,
+        )
+        if chry_other_ref is None:
+            self.fail("expected BinResult for ref_zero_map")
+        self.assertTrue(bool(np.all(chry_other_ref.masked)))
+
+        pm_subset = replace(self.pm, clean_msy_bins=[0, 1])
+        chry_subset = normalize_prenatal_chry(
+            s_xy,
+            self.ref_tbl,
+            pm_subset,
+            ff_res,
+            min_mappability=0.5,
+            prepared_msy=fresh_ctx,
+        )
+        if chry_subset is None:
+            self.fail("expected BinResult for pm_subset")
+        self.assertLessEqual(int(np.sum(~chry_subset.masked)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

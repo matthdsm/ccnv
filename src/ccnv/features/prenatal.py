@@ -189,7 +189,15 @@ def _resolve_msy(
     pm: PrenatalModelMetadata,
     prepared: PreparedMSYSample | None,
 ) -> PreparedMSYSample | None:
-    if prepared is not None and prepared.sample is sample:
+    req_clean = (
+        None if pm.clean_msy_bins is None else tuple(int(x) for x in pm.clean_msy_bins)
+    )
+    if (
+        prepared is not None
+        and prepared.sample is sample
+        and prepared.reference_table is rt
+        and prepared.clean_msy_bins == req_clean
+    ):
         return prepared
     ffy_ref = rt.filter(pc.equal(rt.column("branch"), BRANCH_PRENATAL_FFY))
     return (

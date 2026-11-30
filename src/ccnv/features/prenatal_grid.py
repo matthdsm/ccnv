@@ -606,7 +606,9 @@ class PreparedMSYSample:
     ref_ffy_masked: NDArray[np.bool_]
     clean_idx: NDArray[np.int64]
     ffy_ref: pa.Table
+    reference_table: pa.Table
     roles: tuple[tuple[str, ...] | None, tuple[str, ...] | None, str | None]
+    clean_msy_bins: tuple[int, ...] | None = None
     chry_exposure: NDArray[np.float64] | None = None
     n_auto_usable: int = 0
     exposure_inputs: (
@@ -663,7 +665,11 @@ def prepare_5k_msy_sample(
         ref_ffy_masked=ref_ffy_masked,
         clean_idx=clean_idx,
         ffy_ref=ffy_ref,
+        reference_table=reference_table,
         roles=extract_ref_contig_roles(reference_table, ffy_ref),
+        clean_msy_bins=(
+            None if clean_msy_bins is None else tuple(int(x) for x in clean_msy_bins)
+        ),
     )
 
 
