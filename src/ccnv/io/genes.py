@@ -39,7 +39,9 @@ BUNDLED_HG38_GENES_RESOURCE: Final[str] = "genes_hg38.tsv.gz"
 BUNDLED_HG38_GENES_PROVENANCE_RESOURCE: Final[str] = "genes_hg38_provenance.json"
 
 _GTF_GFF_SUFFIXES: Final[frozenset[str]] = frozenset({".gtf", ".gff", ".gff3"})
-_GENE_FEATURES: Final[frozenset[str]] = frozenset({"gene", "protein_coding_gene"})
+_GENE_FEATURES: Final[frozenset[str]] = frozenset(
+    {"gene", "protein_coding_gene", "ncrna_gene", "pseudogene"}
+)
 _SUBGENE_FEATURES: Final[frozenset[str]] = frozenset(
     {"transcript", "mrna", "exon", "cds"}
 )

@@ -154,13 +154,26 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
     ];
   };
 
-  const computeGeneLabels = (xRange, plotWidthPx) => {
+  const measureTrackDims = (plotEl, axisName) => {
+    const fl = plotEl && plotEl._fullLayout ? plotEl._fullLayout : null;
+    const xLen = fl && fl.xaxis && Number.isFinite(fl.xaxis._length) && fl.xaxis._length > 0
+      ? fl.xaxis._length
+      : Math.max(1, (Number(plotEl && plotEl.clientWidth) > 0 ? Number(plotEl.clientWidth) : 1000) - 75);
+    const yKey = axisName === "y3" ? "yaxis3" : "yaxis2";
+    const yLen = fl && fl[yKey] && Number.isFinite(fl[yKey]._length) && fl[yKey]._length > 0
+      ? fl[yKey]._length
+      : Math.max(1, ((Number(plotEl && plotEl.clientHeight) > 0 ? Number(plotEl.clientHeight) : 500) - 67) * 0.22);
+    return { xLen, yLen };
+  };
+
+  const computeGeneLabels = (xRange, drawWidthPx, drawHeightPx) => {
     const xLo = Number(xRange[0]), xHi = Number(xRange[1]);
     const span = xHi - xLo;
     if (!(span > 0 && span <= GENE_LABEL_MAX_SPAN)) {
       return { x: [], y: [], text: [], colors: [], active: false };
     }
-    const pxPerBp = Math.max(Number(plotWidthPx) || 1000, 600) / span;
+    const pxPerBp = Math.max(1, Number(drawWidthPx) || 925) / span;
+    const hPx = Math.max(1, Number(drawHeightPx) || 95);
     const visible = [];
     for (let i = 0; i < allGenes.length; i++) {
       const g = allGenes[i];
@@ -172,6 +185,10 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
     const reserved = [[], [], [], []];
     const accepted = [];
     const tryPlace = g => {
+      const lblY = g.y + 0.015;
+      const basePx = (1 - lblY) * hPx - 2.5;
+      const capTopPx = (1 - lblY) * hPx - 10.5;
+      if (capTopPx < 0.5 || basePx > (1 - g.y) * hPx - 1.75) return;
       const halfW = (((g.rawLabelLen * 6.5) + 10) * 0.5) / pxPerBp;
       const cMin = Math.max(xLo, offsets[g.ci]);
       const cMax = Math.min(xHi, offsets[g.ci] + D.lengths[g.ci]);
@@ -179,6 +196,15 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
         ? 0.5 * (cMin + cMax)
         : Math.max(cMin + halfW, Math.min(cMax - halfW, g.xMid));
       const a0 = cx - halfW, a1 = cx + halfW;
+      for (let u = 0; u < g.lane; u++) {
+        const uCenter = (1 - LANE_Y[u]) * hPx;
+        if (capTopPx < uCenter + 1.75 && basePx > uCenter - 1.75) {
+          for (let m = 0; m < visible.length; m++) {
+            const ug = visible[m];
+            if (ug.lane === u && ug.x1 >= a0 && ug.x0 <= a1) return;
+          }
+        }
+      }
       const slots = reserved[g.lane];
       for (let k = 0; k < slots.length; k++) {
         if (a0 < slots[k][1] && a1 > slots[k][0]) return;
@@ -207,8 +233,12 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
   let lastLabelsActive = false;
   let lastRangeX0 = NaN;
   let lastRangeX1 = NaN;
+  let lastDrawWidth = NaN;
+  let lastDrawHeight = NaN;
+  let activeAxisName = "y3";
 
-  const buildGeneTraces = (activeSegByContig, xRange, axisName, plotWidthPx) => {
+  const buildGeneTraces = (activeSegByContig, xRange, axisName, plotEl) => {
+    activeAxisName = axisName;
     for (const segs of activeSegByContig.values()) {
       if (segs.length > 1) segs.sort((a, b) => a.s - b.s);
     }
@@ -260,10 +290,13 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
       showlegend: false
     });
 
-    const lbl = computeGeneLabels(xRange, plotWidthPx);
+    const dims = measureTrackDims(plotEl, axisName);
+    const lbl = computeGeneLabels(xRange, dims.xLen, dims.yLen);
     lastLabelsActive = lbl.active;
     lastRangeX0 = Number(xRange[0]);
     lastRangeX1 = Number(xRange[1]);
+    lastDrawWidth = dims.xLen;
+    lastDrawHeight = dims.yLen;
 
     return [
       mkGeneLayer("Genes (Neutral)", "neutral"),
@@ -291,12 +324,20 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
     if (typeof Plotly === "undefined" || typeof Plotly.restyle !== "function") return;
     const nx0 = Number(xRange[0]), nx1 = Number(xRange[1]);
     if (!Number.isFinite(nx0) || !Number.isFinite(nx1)) return;
-    if (nx0 === lastRangeX0 && nx1 === lastRangeX1) return;
+    const dims = measureTrackDims(plotEl, activeAxisName);
+    if (
+      nx0 === lastRangeX0 &&
+      nx1 === lastRangeX1 &&
+      Math.abs(dims.xLen - lastDrawWidth) < 0.5 &&
+      Math.abs(dims.yLen - lastDrawHeight) < 0.5
+    ) return;
     const nowActive = (nx1 - nx0) > 0 && (nx1 - nx0) <= GENE_LABEL_MAX_SPAN;
     lastRangeX0 = nx0;
     lastRangeX1 = nx1;
+    lastDrawWidth = dims.xLen;
+    lastDrawHeight = dims.yLen;
     if (!lastLabelsActive && !nowActive) return;
-    const lbl = computeGeneLabels([nx0, nx1], plotEl ? plotEl.clientWidth : 1000);
+    const lbl = computeGeneLabels([nx0, nx1], dims.xLen, dims.yLen);
     lastLabelsActive = lbl.active;
     Promise.resolve(
       Plotly.restyle(

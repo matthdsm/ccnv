@@ -299,14 +299,14 @@ const buildTraces = (zT, rT, xRange = [0, totalLen]) => {
     });
   }
   if (hasGenes) {
-    const gTraces = buildGeneTraces(activeSegByContig, xRange, geneAxisName, plotEl ? plotEl.clientWidth : 1000);
+    const gTraces = buildGeneTraces(activeSegByContig, xRange, geneAxisName, plotEl);
     for (let k = 0; k < gTraces.length; k++) traces.push(gTraces[k]);
     geneLabelTraceIdx = traces.length - 1;
   }
   return traces;
 };
 
-const yDomain = hasCyto && hasGenes ? [0.21, 0.91] : (hasCyto ? [0, 0.90] : (hasGenes ? [0.21, 1] : [0, 1]));
+const yDomain = hasCyto && hasGenes ? [0.25, 0.91] : (hasCyto ? [0, 0.90] : (hasGenes ? [0.25, 1] : [0, 1]));
 const layout = {
   margin: { l: 55, r: 20, t: 12, b: 55 },
   dragmode: "pan",
@@ -330,7 +330,7 @@ if (hasCyto) {
 }
 if (hasGenes) {
   layout[hasCyto ? "yaxis3" : "yaxis2"] = {
-    domain: [0, 0.18], range: [0, 1], fixedrange: true, showticklabels: false,
+    domain: [0, 0.22], range: [0, 1], fixedrange: true, showticklabels: false,
     showgrid: false, zeroline: false, title: { text: "Genes", font: { size: 10 } }
   };
 }
@@ -341,17 +341,19 @@ const errEl = document.getElementById("search-err");
 const config = { responsive: true, scrollZoom: true, displaylogo: false };
 
 let plotMounted = false;
+const currentXRange = () => plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || layout.xaxis.range || [0, totalLen];
 const syncGenes = r => {
   if (hasGenes && plotMounted && geneLabelTraceIdx >= 0) syncGeneLabelsForRange(plotEl, r, geneLabelTraceIdx);
 };
 const resizePlot = () => {
   if (typeof Plotly !== "undefined" && Plotly.Plots && typeof Plotly.Plots.resize === "function") {
-    Plotly.Plots.resize(plotEl);
+    Promise.resolve(Plotly.Plots.resize(plotEl)).then(() => syncGenes(currentXRange())).catch(reportInitError);
   }
 };
 const zoomToSegment = (x0, x1) => {
   if (typeof Plotly !== "undefined") {
     if (errEl) errEl.textContent = "";
+    layout.xaxis.range = [x0, x1];
     Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
     syncGenes([x0, x1]);
   }
@@ -395,7 +397,8 @@ const attachHoverHandlers = () => {
     else if (ev["xaxis.range[0]"] !== undefined && ev["xaxis.range[1]"] !== undefined) {
       nx0 = Number(ev["xaxis.range[0]"]); nx1 = Number(ev["xaxis.range[1]"]);
     } else if (ev["xaxis.autorange"]) { nx0 = 0; nx1 = totalLen; }
-    if (nx0 !== null && nx1 !== null) syncGenes([nx0, nx1]);
+    else if (ev.autosize || ev.width !== undefined || ev.height !== undefined) [nx0, nx1] = currentXRange();
+    if (nx0 !== null && nx1 !== null) { layout.xaxis.range = [nx0, nx1]; syncGenes([nx0, nx1]); }
   });
 };
 
@@ -493,6 +496,7 @@ const mountPlot = () => {
 
   const zoomRange = (x0, x1) => {
     errEl.textContent = "";
+    layout.xaxis.range = [x0, x1];
     Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
     syncGenes([x0, x1]);
   };
@@ -534,6 +538,7 @@ const mountPlot = () => {
 
   document.getElementById("reset-btn").addEventListener("click", () => {
     document.getElementById("coord-input").value = "";
+    layout.xaxis.range = [0, totalLen];
     Plotly.relayout(plotEl, { "xaxis.range": [0, totalLen] });
     syncGenes([0, totalLen]);
     errEl.textContent = "";

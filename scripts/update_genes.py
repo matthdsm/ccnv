@@ -537,10 +537,13 @@ def update_bundled_genes(
         if sym in select_coords:
             chr_map.update(select_coords[sym])
         if sym in curated_coords:
-            for chrom, span in curated_coords[sym].items():
-                # Supplement PAR chrY or symbols missing from RefSeq Select
-                if not chr_map or (chrom == "chrY" and "chrX" in chr_map):
-                    chr_map.setdefault(chrom, span)
+            curated_map = curated_coords[sym]
+            if not chr_map:
+                chr_map.update(curated_map)
+            elif "chrX" in chr_map or "chrY" in chr_map:
+                for par_chr in ("chrX", "chrY"):
+                    if par_chr in curated_map:
+                        chr_map.setdefault(par_chr, curated_map[par_chr])
         if not chr_map and sym in cg_coords:
             c_chr, c_s, c_e = cg_coords[sym]
             max_l = hg38_lengths.get(c_chr, 0)

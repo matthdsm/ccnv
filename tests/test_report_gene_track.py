@@ -111,9 +111,9 @@ const b64 = fs.readFileSync(0, "utf8");
     ],
     {
       xaxis: { anchor: "y3", range: [0, 100] },
-      yaxis: { domain: [0.21, 0.91] },
+      yaxis: { domain: [0.25, 0.91] },
       yaxis2: { domain: [0.93, 1] },
-      yaxis3: { domain: [0, 0.18], range: [0, 1], fixedrange: true, showticklabels: false }
+      yaxis3: { domain: [0, 0.22], range: [0, 1], fixedrange: true, showticklabels: false }
     }
   );
   process.stdout.write(JSON.stringify(issues || []));
@@ -250,9 +250,9 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             init_call["layout"],
             {
                 "xaxisAnchor": "y3",
-                "yaxisDomain": [0.21, 0.91],
+                "yaxisDomain": [0.25, 0.91],
                 "yaxis2Domain": [0.93, 1],
-                "yaxis3Domain": [0, 0.18],
+                "yaxis3Domain": [0, 0.22],
             },
         )
         init_traces = {t["name"]: t for t in init_call["traces"]}
@@ -264,10 +264,32 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             init_traces["Genes (Gain)"]["yVals"],
             [0.72, 0.72, 0.72, None, 0.50, 0.50, 0.50, None],
         )
-        # Hover text uses Plotly-supported <b>...</b> and <br>, never raw <strong>!
-        gain_texts = init_traces["Genes (Gain)"]["textVals"] or []
-        self.assertIn("<b>PMP22</b>", gain_texts[0])
-        self.assertNotIn("<strong>", gain_texts[0])
+        # Hover text uses ONLY Plotly-supported SVG text tags (<b>, <br>), never raw <strong>!
+        tag_re = re.compile(r"</?([a-zA-Z0-9]+)\b[^>]*>")
+        allowed_plotly_tags = {
+            "b",
+            "i",
+            "em",
+            "sup",
+            "sub",
+            "s",
+            "u",
+            "br",
+            "span",
+            "a",
+        }
+        for trace_key in (
+            "Genes (Neutral)",
+            "Genes (Gain)",
+            "Genes (Loss)",
+            "Genes (Discordant)",
+        ):
+            for hover_txt in init_traces[trace_key]["textVals"] or []:
+                if not hover_txt:
+                    continue
+                found_tags = {m.group(1).lower() for m in tag_re.finditer(hover_txt)}
+                self.assertTrue(found_tags.issubset(allowed_plotly_tags))
+                self.assertIn("<b>", hover_txt)
         # 1 loss gene (BRCA1) -> 4 pts
         self.assertEqual(init_traces["Genes (Loss)"]["nPts"], 4)
         # 1 discordant gene (SHOX on chrX) -> 4 pts
@@ -359,8 +381,8 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             out["calls"][0]["layout"],
             {
                 "xaxisAnchor": "y2",
-                "yaxisDomain": [0.21, 1],
-                "yaxis2Domain": [0, 0.18],
+                "yaxisDomain": [0.25, 1],
+                "yaxis2Domain": [0, 0.22],
                 "yaxis3Domain": None,
             },
         )
@@ -398,8 +420,11 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             ),
         )
         segs = (SegmentResult("chr6", 10_000_000, 11_000_000, 0.0, 0.0, 1.0, 10, None),)
-        # 4 overlapping genes forcing all 4 lanes [0.72, 0.50, 0.28, 0.06]
+        # 2 same-lane genes 2 Mb apart (fit at 925 px drawable width, collide at 225 px drawable width!)
+        # plus 4 overlapping genes at 10.4 Mb forcing all 4 lanes [0.72, 0.50, 0.28, 0.06]
         genes = (
+            GeneInterval("chr6", 1_000_000, 1_040_000, "FOXC1", "+"),
+            GeneInterval("chr6", 3_000_000, 3_040_000, "GMDS", "-"),
             GeneInterval("chr6", 10_400_000, 10_450_000, "TFAP2A", "-"),
             GeneInterval("chr6", 10_405_000, 10_455_000, "GCNT2", "+"),
             GeneInterval("chr6", 10_410_000, 10_460_000, "MAK", "-"),
@@ -417,50 +442,46 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             )
             html = html_path.read_text(encoding="utf-8")
 
-        out = run_viewer_in_node(self, html)
+        out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                # Narrow container to 300 px (drawable x = 225 px) + autosize relayout repacks same-lane labels!
+                {"kind": "set_plot_width", "width": 300, "height": 340},
+                {"kind": "relayout_ev", "ev": {"autosize": True}},
+                # Ultra-compact 200 px height (drawable y3 = 133 * 0.22 = 29.26 px) omits clipped/bar-colliding labels!
+                {"kind": "set_plot_width", "width": 1000, "height": 200},
+                {"kind": "relayout_ev", "ev": {"autosize": True}},
+            ],
+        )
         self.assertEqual(out["unhandled"], [])
         init_call = out["calls"][0]
         y3_dom = init_call["layout"]["yaxis3Domain"]
-        self.assertEqual(y3_dom, [0, 0.18])
+        self.assertEqual(y3_dom, [0, 0.22])
         traces = {t["name"]: t for t in init_call["traces"]}
 
-        # Check all hover strings only use Plotly-supported <b> and <br> tags
-        tag_re = re.compile(r"</?([a-zA-Z0-9]+)\b[^>]*>")
-        allowed_plotly_tags = {
-            "b",
-            "i",
-            "em",
-            "sup",
-            "sub",
-            "s",
-            "u",
-            "br",
-            "span",
-            "a",
-        }
-        neutral_texts = [t for t in (traces["Genes (Neutral)"]["textVals"] or []) if t]
-        self.assertEqual(len(neutral_texts), 12)
-        for hover_txt in neutral_texts:
-            found_tags = {m.group(1).lower() for m in tag_re.finditer(hover_txt)}
-            self.assertTrue(
-                found_tags.issubset(allowed_plotly_tags),
-                f"Unsupported Plotly HTML tag in hover text: {hover_txt!r}",
-            )
-            self.assertIn("<b>", hover_txt)
-
-        # Verify all 4 labels rendered and check pixel headroom on compact 340 px plot canvas
+        # Neutral trace has 6 genes * 4 entries (3 coords + null separator) -> 18 non-empty hover strings (>16, check via 4-gene slice or check non-nulls)
+        # Since 6 * 4 = 24 > 16, snap() omits textVals > 16; verify hover tags on Gain/Loss traces in previous test and check all 6 labels here!
         lbl_trace = traces["Gene Labels"]
         self.assertEqual(
             lbl_trace["textVals"],
-            ["\u25c2 TFAP2A", "GCNT2 \u25b8", "\u25c2 MAK", "SYCP2L \u25b8"],
+            [
+                "FOXC1 \u25b8",
+                "\u25c2 GMDS",
+                "\u25c2 TFAP2A",
+                "GCNT2 \u25b8",
+                "\u25c2 MAK",
+                "SYCP2L \u25b8",
+            ],
         )
         lbl_ys = lbl_trace["yVals"] or []
         bar_ys = [0.72, 0.50, 0.28, 0.06]
-        self.assertEqual(lbl_ys, [y + 0.015 for y in bar_ys])
+        self.assertEqual(lbl_ys[2:], [y + 0.015 for y in bar_ys])
 
-        h_genes = 340.0 * (y3_dom[1] - y3_dom[0])
+        # Subtract top + bottom plot margins (12 + 55 = 67 px) from 340 px container -> 273 px drawable height
+        h_genes = (340.0 - 67.0) * (y3_dom[1] - y3_dom[0])
         prev_bar_bot = -1.0
-        for bar_y, lbl_y in zip(bar_ys, lbl_ys, strict=True):
+        for bar_y, lbl_y in zip(bar_ys, lbl_ys[2:], strict=True):
             bar_center = (1.0 - bar_y) * h_genes
             bar_top = bar_center - 1.75
             bar_bot = bar_center + 1.75
@@ -472,6 +493,21 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             self.assertGreater(cap_top_px, prev_bar_bot)
             self.assertLess(bar_bot, h_genes)
             prev_bar_bot = bar_bot
+
+        # Verify autosize relayouts invalidated the cache even with unchanged [0, 12_000_000] range!
+        restyles = out["restyles"]
+        if not isinstance(restyles, list):
+            self.fail("Expected restyles list")
+        self.assertEqual(len(restyles), 2)
+        # At width=300 px (drawable x=225 px) and height=340 px (drawable y3=60.06 px):
+        # FOXC1 and GMDS (both Lane 0, 37.5 px apart < ~55 px label width) collide so GMDS is pruned, while all 4 lanes at 10.4 Mb fit!
+        narrow_labels = set(restyles[0]["upd"]["text"][0])
+        self.assertIn("FOXC1 \u25b8", narrow_labels)
+        self.assertNotIn("\u25c2 GMDS", narrow_labels)
+        for sym in ("\u25c2 TFAP2A", "GCNT2 \u25b8", "\u25c2 MAK", "SYCP2L \u25b8"):
+            self.assertIn(sym, narrow_labels)
+        # At 200 px height (29.26 px drawable y3), overlapping/clipped labels are cleanly omitted
+        self.assertEqual(restyles[1]["upd"]["text"], [[]])
 
     def test_cli_predict_custom_genes_flag_and_no_plot_warning(self) -> None:
         runner = CliRunner()

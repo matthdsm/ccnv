@@ -145,7 +145,7 @@ const findDesc = (rows, sel) => {
 const mkEl = (id, meta = {}) => {
   let rawHtml = "";
   const el = { id, nodeType: 1, tagName: meta.tag || "DIV", value: "", textContent: "", className: meta.className || "", style: parseStyle(meta.style), disabled: Boolean(meta.disabled),
-    clientWidth: 1000, removed: false, renderCount: 0, attrs: Object.assign({}, meta.attrs || {}), dataset: {}, listeners: {}, plotListeners: {}, rows: [], focus() { activeElement = this; },
+    clientWidth: 1000, clientHeight: 500, removed: false, renderCount: 0, attrs: Object.assign({}, meta.attrs || {}), dataset: {}, listeners: {}, plotListeners: {}, rows: [], focus() { activeElement = this; },
     addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     querySelector(s) { return findDesc(this.rows, s); }, querySelectorAll(s) { return s === "tr[data-seg-idx]" ? this.rows.filter(r => matchesSel(r, s)) : []; },
     click() { if (this.download) downloads.push({ download: this.download, href: this.href }); for (const fn of this.listeners.click || []) fn({ target: this }); },
@@ -225,7 +225,7 @@ for (const act of input.preMountActions || []) { if (act.kind === "click_id") el
       if (pEl && pEl.layout && pEl.layout.xaxis && act.ev && Array.isArray(act.ev["xaxis.range"])) pEl.layout.xaxis.range = act.ev["xaxis.range"];
       for (const fn of pEl?.plotListeners?.plotly_relayout || []) fn(act.ev);
     }
-    else if (act.kind === "set_plot_width") { const pEl = elements.get("plot"); if (pEl) pEl.clientWidth = Number(act.width); }
+    else if (act.kind === "set_plot_width") { const pEl = elements.get("plot"); if (pEl) { if (act.width !== undefined) pEl.clientWidth = Number(act.width); if (act.height !== undefined) pEl.clientHeight = Number(act.height); } }
     else if (act.kind === "unhandled_reject") { Promise.reject(new Error("synthetic unhandled rejection")); }
     else if (act.kind === "handled_reject") { Promise.reject(new Error("synthetic handled rejection")).catch(() => {}); }
     await Promise.resolve();

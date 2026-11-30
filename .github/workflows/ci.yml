@@ -74,6 +74,12 @@ jobs:
           tags="${image}:${GITHUB_SHA}"
           if [ "${EVENT_NAME}" = "release" ]; then
             version="${RELEASE_TAG#v}"
+            case "${version}" in
+              *[0-9]dev*|*-dev|*-dev.*)
+                echo "::error::Development version '${version}' cannot be published as a GitHub Release; run 'pixi run update-genes' and 'pixi run bump-version <X.Y.Z>' first" >&2
+                exit 1
+                ;;
+            esac
             tags="${tags},${image}:${version}"
             if [ "${IS_PRERELEASE}" != "true" ]; then
               tags="${tags},${image}:stable"
@@ -126,11 +132,18 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python - <<'PY'
-          import hashlib, json, os, pathlib, sys, tomllib
+          import hashlib, json, os, pathlib, re, sys, tomllib
 
           tag = os.environ["RELEASE_TAG"]
           with pathlib.Path("pyproject.toml").open("rb") as fh:
               version = tomllib.load(fh)["project"]["version"]
+          if re.search(r"(?:\ddev\d*$|-dev(?:$|\.))", version):
+              print(
+                  f"::error::Development version {version!r} cannot be published as a GitHub Release; "
+                  "run 'pixi run update-genes' and 'pixi run bump-version <X.Y.Z>' first",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
           if not tag or tag.removeprefix("v") != version:
               print(
                   f"::error::Release tag {tag!r} does not match pyproject.toml project.version {version!r}",

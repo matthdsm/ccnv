@@ -111,6 +111,35 @@ class TestCustomGeneTrackLoader(unittest.TestCase):
         self.assertEqual(from_gtf, expected)
         self.assertEqual(from_gff3, expected)
 
+    def test_gff3_mixed_gene_ncrna_gene_and_pseudogene_features_all_retained(
+        self,
+    ) -> None:
+        contig_lengths = {"chrX": 156_040_895, "chr16": 90_338_345}
+        mixed_gff3 = (
+            "##gff-version 3\n"
+            "chrX\tEnsembl\tncRNA_gene\t73820651\t73852753\t.\t-\t.\tID=gene:ENSG00000229807;Name=XIST\n"
+            "chrX\tEnsembl\tlnc_RNA\t73820651\t73852753\t.\t-\t.\tID=transcript:ENST00000429829;Parent=gene:ENSG00000229807;Name=XIST-201\n"
+            "chrX\tEnsembl\tgene\t31119222\t33339609\t.\t-\t.\tID=gene:ENSG00000198947;Name=DMD\n"
+            "chr16\tEnsembl\tpseudogene\t215000\t225000\t.\t+\t.\tID=gene:ENSG00000200000;Name=HBZP1\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gff3_path = Path(tmpdir) / "ensembl_mixed.gff3"
+            gff3_path.write_text(mixed_gff3, encoding="utf-8")
+            sniff_path = Path(tmpdir) / "headerless_ncrna.txt"
+            sniff_path.write_text(
+                "\n".join(mixed_gff3.splitlines()[1:]) + "\n", encoding="utf-8"
+            )
+            parsed_gff3 = load_genes_track(gff3_path, contig_lengths)
+            parsed_sniff = load_genes_track(sniff_path, contig_lengths)
+
+        expected = (
+            GeneInterval("chr16", 214_999, 225_000, "HBZP1", "+"),
+            GeneInterval("chrX", 31_119_221, 33_339_609, "DMD", "-"),
+            GeneInterval("chrX", 73_820_650, 73_852_753, "XIST", "-"),
+        )
+        self.assertEqual(parsed_gff3, expected)
+        self.assertEqual(parsed_sniff, expected)
+
     def test_gtf_without_explicit_gene_rows_aggregates_transcript_or_exon_spans(
         self,
     ) -> None:
