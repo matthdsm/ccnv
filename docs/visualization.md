@@ -6,7 +6,7 @@
 flowchart LR
     PLOTLY["Bundled plotly-gl2d (2.35.2, gzip)"] -->|"Base64 + DecompressionStream"| HTML["<prefix>_plot.html"]
     BINS["BinResult arrays (unmasked, M4-decimated)"] -->|Scattergl + base64| HTML
-    SEGS["SegmentResult calls & Z-scores"] -->|"Scattergl step lines & discordant overlays"| HTML
+    SEGS["SegmentResult calls & Z-scores"] -->|"Scattergl step lines, discordant overlays & aberrations table"| HTML
     CYTO["Cytoband track (bundled hg38 or --cytobands)"] -->|"Top Giemsa ideogram (yaxis2)"| HTML
     PRE["FetalFractionResult (--mode prenatal, optional)"] -->|"Banner badge & FF reference lines"| HTML
 ```
@@ -52,14 +52,19 @@ $$
 
 When canonical chromosome names (`chr1`–`chr22`, `chrX`, `chrY` or `1`–`22`, `X`, `Y`) match exact GRCh38 (`hg38`) base-pair lengths without conflicting canonical contigs (or when a custom track is supplied via `--cytobands`) and at least one cytoband overlaps the modeled plot contigs, the viewer allocates the top 8% of the canvas (`yaxis2`, domain `[0.92, 1.00]`) above the copy-number panel (`yaxis`, domain `[0.00, 0.90]`) to a synchronized cytogenetic band strip labeled `Band` scoped to modeled plot contigs. Each cytoband draws as a colored rectangle (`y0 = 0.15` to `y1 = 0.85`) shaded by Giemsa stain intensity, with invisible midpoint hover targets revealing band coordinates and stain codes.
 
+### 1.7 Collapsible Aberrations Table
+
+Below the WebGL plot canvas, `<prefix>_plot.html` renders a synchronized collapsible bottom split-pane (`#aberrations-panel`, expanding to `30vh` by default whenever one or more aberrations are called and auto-collapsing to a single header bar when zero aberrations are present). At the configured `z_threshold` and `ratio_threshold`, rows mirror `<prefix>_calls.bed.gz` via `segment_calls`; editing `|Z| >=` or `|Log2R| >=` updates the table live with a `Custom thresholds` warning badge while rendering `CN` as `—` whenever a previously neutral segment is promoted solely by custom slider values so stale diploid `CN = 2` labels never appear on gain/loss rows. Germline runs display `Region`, `Cytoband` (rendered automatically when cytobands are active, e.g., `17p11.2` or `17p12-p11.2`), `Size`, `Type` (`GAIN` / `LOSS` plus `DISCORDANT` tag), `CN` (`0`, `1`, `2`, `3`, `4+`, or `—`), `Log2R`, `Z-score`, `q-value`, and `Bins`; prenatal runs append `Origin` (including mosaic percentage when finite), `Implied FF` (with expected $\log_2 R$ hover tooltip), and `Discordance`.
+
 ---
 
 ## 2. Interactive Controls, Navigation & Hover Tooltips
 
-The top control bar and Plotly WebGL canvas support interactive inspection without re-running `ccnv predict`:
+The top control bar, Plotly WebGL canvas, and bottom aberrations panel support interactive inspection without re-running `ccnv predict`:
 
 - **Genomic Coordinate & Cytoband Search (`Go`)**: Accepts contig names (`chr21` or `21`), intervals (`chr21:13.1m-46.7m`, supporting commas and `k`/`kb`/`m`/`mb` suffixes), single positions (`chr21:15m`, zooming to a $100\text{ kb}$ window), or cytoband names (`21q22.11`, `chr21q22`) whenever cytobands are active (bundled `hg38` or `--cytobands`). Pressing `Enter` or clicking `Go` zooms the x-axis directly; `Whole Genome` resets to `[0, totalLen]`.
-- **Threshold Filters (`|Z| >=` and `|Log2R| >=`)**: Live numeric controls re-bin and re-color neutral, gain, and loss clouds and segments after `100 ms` without resetting your current horizontal zoom window.
+- **Threshold Filters (`|Z| >=` and `|Log2R| >=`)**: Live numeric controls re-bin and re-color neutral, gain, and loss clouds, segments, and aberrations table rows after `100 ms` without resetting your current horizontal zoom window.
+- **Aberrations Table Filtering, Sorting, Click-to-Zoom & TSV Export**: Filter pills (`All`, `Gain`, `Loss`, plus `Discordant` in prenatal mode) narrow visible calls, clicking any column header toggles ascending/descending sort order, clicking any row highlights the segment and zooms `#plot` to $[\text{start} - \text{pad}, \text{end} + \text{pad}]$ where $\text{pad} = \max(\lfloor 0.5 \times \text{size} \rfloor, 250\text{ kb})$ clamped within the chromosome, `Aberrations (N)` collapses or expands the pane while resizing the Plotly canvas, and `Export TSV` downloads currently visible sorted rows offline as `<sample>_aberrations.tsv`.
 - **Bin Hover Card**: Hovering over any `scattergl` bin dot opens a dark floating tooltip displaying `<contig>:<start>-<end>` alongside unclamped `Log2R` (3 decimals) and `Z` (2 decimals).
 - **Segment & Cytoband Hover Text**: Hovering over a segment line reports `<contig>:<start>-<end> (<N> bins)`, `Segment Log2R | Z`, and in prenatal mode appends `Short Frag` percentage, `LLR_size`, `origin_call` (or `Origin: <call>`), and discordant diagnostics (`Discordant: <reason>`, `Expected`, and `Implied FF`). Hovering over the top `Band` strip reports `<contig><band> (<start>-<end>, <stain>)`.
 
@@ -118,6 +123,9 @@ The top control bar and Plotly WebGL canvas support interactive inspection witho
 | Camera | Plotly Modebar | Download plot as PNG | Exports the current zoomed viewport as a static PNG image |
 | Magnifying glass | Plotly Modebar | Zoom | Box-drag horizontal zoom along the genome axis (`yaxis` stays locked to `[-2.5, 2.5]`) |
 | Four-way arrows | Plotly Modebar | Pan *(default active)* | Click-and-drag horizontal panning across chromosomes; mouse wheel zooms horizontally (`scrollZoom: true`) |
+| `▾ Aberrations (N)` | Bottom Aberrations Bar | Toggle Table Pane | Collapses or expands `#aberrations-panel` and resizes the Plotly viewport |
+| `All` / `Gain` / `Loss` / `Discordant` | Bottom Aberrations Bar | Call Filter Pills | Filters visible aberration rows by direction or prenatal discordance |
+| `Export TSV` | Bottom Aberrations Bar | Download Filtered Calls | Exports visible sorted aberration rows offline as `<sample>_aberrations.tsv` |
 | `+` / `-` | Plotly Modebar | Zoom in / Zoom out | Step-wise horizontal zoom centered on the current viewport |
 | Expand corners | Plotly Modebar | Autoscale | Fits the horizontal axis tightly to active trace bounds |
 | House | Plotly Modebar | Reset axes | Restores initial Plotly viewport ranges (Note: the Plotly logo badge is hidden via `displaylogo: false`) |

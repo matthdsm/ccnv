@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Interactive HTML Aberrations Table (`<prefix>_plot.html`)**: Added a collapsible bottom split-pane (`#aberrations-panel`) synchronized with active `|Z|` and `|Log2R|` thresholds (matching `_calls.bed.gz` at default thresholds and safeguarding promoted neutral segments with `—` in `CN`), displaying cytoband spans (e.g., `17p12-p11.2`), discrete integer copy number (`0`, `1`, `2`, `3`, `4+`), BH-FDR `q-value`, and prenatal `Origin` / `Implied FF` / `Discordance` columns, with `All`/`Gain`/`Loss`/`Discordant` filter pills, sortable headers, click-row locus zoom, and offline `<sample>_aberrations.tsv` export.
+
 ### Fixed
 
 - **Prenatal Call Gating, Centromere-Split/Hemizygous `chrX` Stoichiometry & 5 kb `chrY` Overdispersion**: Required `seg.call is not None` across all prenatal discordance and 5-state origin annotations so neutral segments with elevated Z-scores remain unannotated; summed direction-matched called bins across centromere-split sex-chromosome arms ($`\ge 0.75`$ of `chrX`/`chrY` bins) while treating concordant `46,XY` whole-`chrX` hemizygous losses as non-discordant and modeling focal `46,XY` `chrX` CNVs under self-centered hemizygous stoichiometry ($`B_0 = 2 - f`$, `fetal_baseline_cn = 1`); and fitted winsorized, `s0_sq`-pivoted Smyth Empirical Bayes MSY `bio_dispersion` on `prenatal_ffy` across $`\ge 3`$ male reference samples (`estimate_msy_bio_dispersion`, returning finite `0.0` on smaller male cohorts).

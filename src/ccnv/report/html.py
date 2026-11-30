@@ -343,6 +343,9 @@ def render_genome_plot(
 
     seg_rows: list[list[object]] = []
     segment_calls: list[str | None] = []
+    segment_cns: list[int | None] = []
+    segment_qvals: list[float] = []
+    segment_mosaic_fracs: list[float | None] = []
     for s in segments:
         if s.contig not in contig_to_idx or not np.isfinite(s.ratio):
             continue
@@ -399,8 +402,14 @@ def render_genome_plot(
                     s.origin_call,
                 ]
             )
+            segment_mosaic_fracs.append(_finite_or_none(s.mosaic_fraction, 4))
         seg_rows.append(row)
         segment_calls.append(s.call)
+        segment_cns.append(int(s.copy_number) if s.copy_number is not None else None)
+        qv = float(s.q_value)
+        segment_qvals.append(
+            float(f"{min(1.0, max(0.0, qv)):.6g}") if np.isfinite(qv) else 1.0
+        )
 
     band_rows = [
         [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]
@@ -426,9 +435,12 @@ def render_genome_plot(
         },
         "segments": seg_rows,
         "segment_calls": segment_calls,
+        "segment_cns": segment_cns,
+        "segment_qvals": segment_qvals,
         "cytobands": band_rows,
     }
     if prenatal_result is not None:
+        payload["segment_mosaic_fracs"] = segment_mosaic_fracs
         raw_eff_ff = (
             prenatal_result.effective_ff
             if prenatal_result.effective_ff is not None
