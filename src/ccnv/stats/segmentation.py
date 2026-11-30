@@ -31,6 +31,7 @@ from ccnv.stats.neighbors import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_BLACKLIST_GAP: Final[int] = 2_000_000
+_MAX_BIN_WEIGHT: Final[float] = 1e12
 _DEFAULT_DYADIC_SCALES: Final[tuple[int, ...]] = (1, 4, 16, 64, 256, 1024)
 _DEFAULT_LOG2_SCALES: Final[NDArray[np.float64]] = np.log2(
     np.asarray(_DEFAULT_DYADIC_SCALES, dtype=np.float64)
@@ -45,6 +46,7 @@ _HAPLOID_FALLBACK_LOG2: Final[dict[int, float]] = {
     0: -4.5,
     2: 1.0,
     3: math.log2(3.0),
+    4: 2.0,
 }
 
 __all__ = [
@@ -98,6 +100,7 @@ class _PreScoredSegment:
     baseline_ploidy: int
     cand_cn: int | None
     log_bf: float | None
+    poisson_pooled: bool = False
 
 
 def estimate_dyadic_inflation(
@@ -116,12 +119,10 @@ def estimate_dyadic_inflation(
         or max_blacklist_gap < 0
     ):
         raise InvalidInputError("invalid dyadic coordinate or blacklist gap inputs")
-    z_raw = np.asarray(zscores, dtype=np.float64)
-    u_raw = np.asarray(usable, dtype=np.bool_)
-    if z_raw.ndim != 1 or u_raw.ndim != 1 or z_raw.shape != u_raw.shape:
+    z = np.asarray(zscores, dtype=np.float64)
+    u = np.asarray(usable, dtype=np.bool_)
+    if z.ndim != 1 or u.ndim != 1 or z.shape != u.shape:
         raise InvalidInputError("zscores and usable must be matching 1D arrays")
-    z = z_raw
-    u = u_raw
     n_scales = len(scales)
     s_arr: NDArray[np.int64] | None = None
     e_arr: NDArray[np.int64] | None = None
@@ -183,30 +184,25 @@ def estimate_dyadic_inflation(
         scale = int(raw_scale)
         if scale <= 0:
             raise InvalidInputError("dyadic scales must be positive integers")
+        kappa_l = prev_kappa
         keep_runs = np.flatnonzero(run_lengths >= scale)
         if keep_runs.size > 0:
-            slices = [
-                np.arange(
-                    int(run_starts[r_i]),
-                    int(run_starts[r_i]) + int(run_lengths[r_i] // scale) * scale,
-                    scale,
-                    dtype=np.int64,
-                )
-                for r_i in keep_runs
-            ]
-            b_starts = np.concatenate(slices)
+            b_starts = np.concatenate(
+                [
+                    np.arange(
+                        int(run_starts[r_i]),
+                        int(run_starts[r_i]) + int(run_lengths[r_i] // scale) * scale,
+                        scale,
+                        dtype=np.int64,
+                    )
+                    for r_i in keep_runs
+                ]
+            )
             if b_starts.size >= 5:
                 block_vals = (
                     cumsum_z[b_starts + scale] - cumsum_z[b_starts]
                 ) / math.sqrt(float(scale))
-                kappa_l = max(1.0, float(np.var(block_vals, ddof=1)))
-            else:
-                kappa_l = prev_kappa
-        else:
-            kappa_l = prev_kappa
-
-        if s_idx > 0 and kappa_l < inflations[s_idx - 1]:
-            kappa_l = float(inflations[s_idx - 1])
+                kappa_l = max(prev_kappa, float(np.var(block_vals, ddof=1)))
         inflations[s_idx] = kappa_l
         prev_kappa = kappa_l
 
@@ -321,7 +317,7 @@ def _reduce_segment_means(
     NDArray[np.float64],
 ]:
     """Compute clean weights and per-segment weight, usable-bin count, and weighted mean."""
-    clean_w = np.where(usable, weights, 0.0)
+    clean_w = np.where(usable, np.minimum(weights, _MAX_BIN_WEIGHT), 0.0)
     clean_r = np.where(usable, ratios, 0.0)
     cumsum_w = _cumulative(clean_w)
     cumsum_wr = _cumulative(clean_w * clean_r)
@@ -414,7 +410,7 @@ def _evaluate_integer_cn_bf(
     kappa_s: float = 1.0,
 ) -> tuple[int, float]:
     """Compute best integer CN candidate and log-Bayes-factor strictly from one likelihood."""
-    alt_states = (0, 1, 3, 4) if baseline_ploidy == 2 else (0, 2, 3)
+    alt_states = (0, 1, 3, 4) if baseline_ploidy == 2 else (0, 2, 3, 4)
     best_alt_k = baseline_ploidy
     best_raw_diff = -math.inf
 
@@ -427,20 +423,12 @@ def _evaluate_integer_cn_bf(
         bg_clean = min(max(0.0, bg_eff), 0.99 * lam_eff)
         fetal_lam = max(lam_eff - bg_clean, 0.0)
         for k in alt_states:
-            if baseline_ploidy == 1 and bg_clean > 0.0:
-                mu_k = max(
-                    0.001,
-                    max(bg_clean, 0.01 * lam_eff)
-                    if k == 0
-                    else bg_clean + float(k) * fetal_lam,
-                )
-            else:
-                scale_k = (
-                    0.01
-                    if k == 0
-                    else (0.5 * float(k) if baseline_ploidy == 2 else float(k))
-                )
-                mu_k = max(0.001, scale_k * lam_eff)
+            mu_k = max(
+                0.001,
+                max(bg_clean, 0.01 * lam_eff)
+                if k == 0
+                else bg_clean + (float(k) / float(baseline_ploidy)) * fetal_lam,
+            )
             if nb_alpha <= 1e-12:
                 term_c = c_eff * math.log(mu_k / lam_eff) if c_eff > 0.0 else 0.0
                 ll_diff = term_c - (mu_k - lam_eff)
@@ -608,7 +596,7 @@ def _segment_and_prescore_contig(
 
     ploidy = int(item.baseline_ploidy)
     base_var = float(item.baseline_log2_var)
-    use_cn_bf = mode == "germline" or ploidy == 1
+    use_cn_bf = mode == "germline" or ploidy == 1 or item.poisson_pooled
     out: list[_PreScoredSegment] = []
     for idx in range(s_bins.size):
         n_u = int(seg_u[idx])
@@ -676,6 +664,7 @@ def _segment_and_prescore_contig(
                 baseline_ploidy=ploidy,
                 cand_cn=cand_cn,
                 log_bf=log_bf,
+                poisson_pooled=bool(item.poisson_pooled),
             )
         )
     return out
@@ -744,7 +733,16 @@ def segment_and_score_genome(
     z_arr = np.fromiter(
         (seg.zscore for seg in pre_segments), dtype=np.float64, count=n_segs
     )
-    p_vals = erfc(np.abs(z_arr) / math.sqrt(2.0))
+    p_vals = np.clip(
+        np.nan_to_num(
+            erfc(np.abs(z_arr) / math.sqrt(2.0)),
+            nan=1.0,
+            posinf=1.0,
+            neginf=0.0,
+        ),
+        0.0,
+        1.0,
+    )
     order = np.argsort(p_vals)
     ranks = np.arange(1, n_segs + 1, dtype=np.float64)
     bh = p_vals[order] * float(n_segs) / ranks
@@ -763,7 +761,7 @@ def segment_and_score_genome(
         call: CallType | None
         final_cn: int | None
         final_bf: float | None
-        if mode == "germline" or seg.baseline_ploidy == 1:
+        if mode == "germline" or seg.baseline_ploidy == 1 or seg.poisson_pooled:
             neutral_cn = seg.baseline_ploidy
             bf = seg.log_bf
             k_cand = seg.cand_cn
@@ -789,6 +787,15 @@ def segment_and_score_genome(
             ):
                 call = "loss" if concordant_loss else "gain"
                 final_cn = k_cand
+            elif (
+                mode == "prenatal"
+                and passes_thresh
+                and q_val <= 0.05
+                and seg.zscore < 0.0
+                and seg.ratio < 0.0
+            ):
+                call = "loss"
+                final_cn = None
             else:
                 call = None
                 final_cn = neutral_cn
@@ -876,18 +883,25 @@ def _validate_inputs(
     NDArray[np.float64],
 ]:
     """Validate input interval coordinates, numerical arrays, and segmentation parameters."""
-    if not contig:
-        raise InvalidInputError("contig must not be empty")
-    if contig_length <= 0:
-        raise InvalidInputError("contig_length must be positive")
+    if not contig or contig_length <= 0:
+        raise InvalidInputError(
+            "contig must not be empty"
+            if not contig
+            else "contig_length must be positive"
+        )
     if penalty is not None:
         if not np.isfinite(penalty) or penalty <= 0.0:
             raise InvalidInputError("penalty must be finite and positive")
-    else:
-        if not math.isfinite(sensitivity) or sensitivity <= 0.0:
-            raise InvalidInputError("sensitivity must be finite and positive")
-        if not math.isfinite(kappa_local):
-            raise InvalidInputError("kappa_local must be finite")
+    elif (
+        not math.isfinite(sensitivity)
+        or sensitivity <= 0.0
+        or not math.isfinite(kappa_local)
+    ):
+        raise InvalidInputError(
+            "sensitivity must be finite and positive"
+            if (not math.isfinite(sensitivity) or sensitivity <= 0.0)
+            else "kappa_local must be finite"
+        )
     if min_size < 1 or jump < 1 or max_blacklist_gap < 0:
         raise InvalidInputError("min_size, jump, and max_blacklist_gap must be valid")
 
@@ -905,12 +919,16 @@ def _validate_inputs(
         return start_array, end_array, ratio_array, weight_array
     if np.any(start_array < 0) or np.any(end_array <= start_array):
         raise InvalidInputError("bins must be non-empty 0-based half-open intervals")
-    if np.any(end_array > contig_length):
-        raise InvalidInputError("bin end exceeds contig_length")
-    if np.any(start_array[1:] < end_array[:-1]):
-        raise InvalidInputError("bins must be sorted and non-overlapping")
+    if np.any(end_array > contig_length) or np.any(start_array[1:] < end_array[:-1]):
+        raise InvalidInputError(
+            "bin end exceeds contig_length"
+            if np.any(end_array > contig_length)
+            else "bins must be sorted and non-overlapping"
+        )
     if np.any(np.isfinite(weight_array) & (weight_array < 0.0)):
         raise InvalidInputError("weights must be non-negative")
+    clamped_w = np.minimum(weight_array, _MAX_BIN_WEIGHT)
+    weight_array = np.where(np.isfinite(weight_array), clamped_w, weight_array)
     return start_array, end_array, ratio_array, weight_array
 
 

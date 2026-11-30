@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Final
 
 import numpy as np
@@ -13,10 +14,6 @@ import scipy.special
 from numpy.typing import NDArray
 from sklearn.model_selection import KFold
 
-from ccnv.features.binning import (
-    align_grid_indices,
-    compute_bin_exposure,
-)
 from ccnv.features.cohort import Cohort, rebin_cohort, validate_cohort
 from ccnv.features.fragmentomics import (
     extract_sample_fragmentomics,
@@ -29,16 +26,15 @@ from ccnv.features.normalization import (
     shrink_kish_kappa,
 )
 from ccnv.features.prenatal_grid import (
+    PreparedMSYSample,
+    _build_cohort_5k_msy_exposure,
+    _project_100k_auto_features,
     col_f64,
-    col_i64,
     compute_5k_msy_exposure,
     compute_100k_profiles,
     compute_covariate_chrx_ratio,
     estimate_msy_bio_dispersion,
-    extract_ref_contig_roles,
-    fit_sample_gc_exponent,
     prepare_5k_msy_sample,
-    prepare_covariate_multipliers,
     resolve_chry_anchor_ff,
     resolve_contig_masks,
     sample_grid,
@@ -61,11 +57,7 @@ from ccnv.models import (
     SampleBuffers,
     SamplesheetEntry,
     SCAResult,
-    SchemaError,
-    decode_dictionary_contigs,
     decode_metadata,
-    fixed_size_list_to_numpy,
-    normalize_chr,
 )
 from ccnv.stats.fragmentomics import (
     compute_band_fisher_weights,
@@ -77,12 +69,11 @@ from ccnv.stats.neighbors import (
     exact_poisson_log2_jensen_bias,
     exact_poisson_log_variance,
 )
-from ccnv.stats.pca import pca_irlba_numpy, project_huber_pca_wave
+from ccnv.stats.pca import pca_irlba_numpy
 from ccnv.stats.prenatal_math import (
     PoissonFFYModel,
     classify_sca_ray_4d,
     classify_twin_pregnancy,
-    compute_autosomal_density,
     effective_ffa_sigma,
     evaluate_poisson_msy_ffy,
     fit_forward_ffx_model,
@@ -111,7 +102,44 @@ _MALE_SCA_PRIORS: Final[dict[str, float]] = _BASE_SCA_PRIORS | {
     "XYY": 0.05,
 }
 
+_TrackOverrides = tuple[
+    NDArray[np.floating] | None,
+    NDArray[np.floating] | None,
+    NDArray[np.bool_] | None,
+]
+
 __all__ = ["fit_prenatal_models", "normalize_prenatal_chry", "predict_prenatal"]
+
+
+def _check_ref_cols(table: pa.Table, required: frozenset[str]) -> None:
+    missing = sorted(required - set(table.column_names))
+    if missing:
+        raise PredictError(
+            f"reference table is missing required columns: {', '.join(missing)}"
+        )
+
+
+def _sca_channels(
+    fetal_sex: FetalSex,
+    ffy: float | None,
+    ffy_se: float | None,
+    chrx_ratio: float,
+    meta: PrenatalModelMetadata,
+    ff_size: float | None,
+) -> tuple[float, float, float, float, float]:
+    """Compute (delta_x, sigma_x, sigma_y, sigma_ffa, sigma_size) for 4D SCA and twin rays."""
+    mu_xf = float(meta.female_chrx_ratio_mean)
+    std_xf = max(float(meta.female_chrx_ratio_std), 1e-4)
+    abs_a1 = max(abs(float(meta.alpha_1)), 1e-6)
+    se_y = float(ffy_se) if (fetal_sex == "M" and ffy_se is not None) else 0.0
+    has_alt = ff_size is not None or (fetal_sex == "M" and ffy is not None)
+    return (
+        float(0.5 * (float(chrx_ratio) - mu_xf) / abs_a1),
+        max(0.5 * std_xf / abs_a1, 0.005),
+        max(math.hypot(se_y, float(meta.ffy_std)), 0.005),
+        effective_ffa_sigma(float(meta.ffa_std), meta.olm_weights, has_alt_ff=has_alt),
+        max(float(meta.ff_size_std), 0.005),
+    )
 
 
 def _evaluate_sca_and_active_ff(
@@ -119,7 +147,7 @@ def _evaluate_sca_and_active_ff(
     ffy: float | None,
     ffy_se: float | None,
     ffx: float,
-    ffa: float,
+    ffa: float | None,
     chrx_ratio: float,
     meta: PrenatalModelMetadata,
     *,
@@ -127,28 +155,24 @@ def _evaluate_sca_and_active_ff(
     chrx_llr_fetal: float | None = None,
 ) -> tuple[SCAResult, float, float, ActiveFFSource]:
     """Evaluate 4D ray SCA classification and Student-t4 fused active FF."""
+    delta_x, sigma_x, sigma_y, sigma_ffa, sigma_size = _sca_channels(
+        fetal_sex, ffy, ffy_se, chrx_ratio, meta, ff_size
+    )
+    f_y = float(ffy) if (fetal_sex == "M" and ffy is not None) else 0.0
+    cls_res = classify_sca_ray_4d(
+        delta_x=delta_x,
+        sigma_x=sigma_x,
+        ffy=float(ffy) if (fetal_sex == "M" and ffy is not None) else None,
+        sigma_ffy=sigma_y,
+        ffa=ffa,
+        sigma_ffa=sigma_ffa,
+        ff_size=ff_size,
+        sigma_size=sigma_size,
+        chrx_llr_fetal=chrx_llr_fetal,
+        clinical_priors=_FEMALE_SCA_PRIORS if fetal_sex == "F" else _MALE_SCA_PRIORS,
+    )
     mu_xf = float(meta.female_chrx_ratio_mean)
     std_xf = max(float(meta.female_chrx_ratio_std), 1e-4)
-    abs_a1 = max(abs(float(meta.alpha_1)), 1e-6)
-    f_y = float(ffy) if (fetal_sex == "M" and ffy is not None) else 0.0
-    se_y = float(ffy_se) if (fetal_sex == "M" and ffy_se is not None) else 0.0
-    has_alt = ff_size is not None or (fetal_sex == "M" and ffy is not None)
-    sigma_ffa_eff = effective_ffa_sigma(
-        float(meta.ffa_std), meta.olm_weights, has_alt_ff=has_alt
-    )
-    priors = _FEMALE_SCA_PRIORS if fetal_sex == "F" else _MALE_SCA_PRIORS
-    cls_res = classify_sca_ray_4d(
-        delta_x=float(0.5 * (float(chrx_ratio) - mu_xf) / abs_a1),
-        sigma_x=max(0.5 * std_xf / abs_a1, 0.005),
-        ffy=float(ffy) if (fetal_sex == "M" and ffy is not None) else None,
-        sigma_ffy=max(math.hypot(se_y, float(meta.ffy_std)), 0.005),
-        ffa=ffa,
-        sigma_ffa=sigma_ffa_eff,
-        ff_size=ff_size,
-        sigma_size=max(float(meta.ff_size_std), 0.005),
-        chrx_llr_fetal=chrx_llr_fetal,
-        clinical_priors=priors,
-    )
     sca = SCAResult(
         call=cls_res.call,
         is_aneuploid=cls_res.call not in ("XX", "XY"),
@@ -157,6 +181,87 @@ def _evaluate_sca_and_active_ff(
         ff_delta=float(ffx - f_y) if fetal_sex == "M" else None,
     )
     return sca, cls_res.active_ff, cls_res.active_ff_se, cls_res.active_ff_source
+
+
+def _resolve_msy(
+    sample: SampleBuffers,
+    rt: pa.Table,
+    pm: PrenatalModelMetadata,
+    prepared: PreparedMSYSample | None,
+) -> PreparedMSYSample | None:
+    req_clean = (
+        None if pm.clean_msy_bins is None else tuple(int(x) for x in pm.clean_msy_bins)
+    )
+    if (
+        prepared is not None
+        and prepared.sample is sample
+        and prepared.reference_table is rt
+        and prepared.clean_msy_bins == req_clean
+    ):
+        return prepared
+    ffy_ref = rt.filter(pc.equal(rt.column("branch"), BRANCH_PRENATAL_FFY))
+    return (
+        prepare_5k_msy_sample(sample, rt, ffy_ref, pm.clean_msy_bins)
+        if ffy_ref.num_rows > 0
+        else None
+    )
+
+
+def _prepare_prenatal_msy(
+    sample: SampleBuffers,
+    reference_table: pa.Table,
+    prenatal_meta: PrenatalModelMetadata,
+) -> PreparedMSYSample | None:
+    """Prepare 5 kb MSY sample alignment once for shared prenatal inference and chrY normalization."""
+    if not (_REQUIRED_CHRY_REF_COLUMNS <= set(reference_table.column_names)):
+        return None
+    return _resolve_msy(sample, reference_table, prenatal_meta, None)
+
+
+def _opt_arr_eq(a: NDArray[np.generic] | None, b: NDArray[np.generic] | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    if np.issubdtype(a.dtype, np.floating) and np.issubdtype(b.dtype, np.floating):
+        return bool(np.array_equal(a, b, equal_nan=True))
+    return bool(np.array_equal(a, b))
+
+
+def _ensure_msy_exposure(
+    msy: PreparedMSYSample,
+    reference_table: pa.Table,
+    overrides: _TrackOverrides,
+    min_mappability: float,
+) -> tuple[NDArray[np.float64], int]:
+    """Compute or reuse cached 5 kb diploid-equivalent MSY exposure on ``msy``."""
+    min_map_f = float(min_mappability)
+    cached_in = msy.exposure_inputs
+    cache_valid = (
+        msy.chry_exposure is not None
+        and cached_in is not None
+        and cached_in[0] == min_map_f
+        and _opt_arr_eq(cached_in[1], overrides[0])
+        and _opt_arr_eq(cached_in[2], overrides[1])
+        and _opt_arr_eq(cached_in[3], overrides[2])
+    )
+    if not cache_valid or msy.chry_exposure is None:
+        msy.chry_exposure, msy.n_auto_usable = compute_5k_msy_exposure(
+            msy.sample,
+            msy.sample_5k,
+            reference_table,
+            msy.ffy_ref,
+            msy.ffy_bin_size,
+            msy.ffy_align,
+            msy.roles,
+            overrides,
+            min_mappability,
+        )
+        msy.exposure_inputs = (
+            min_map_f,
+            None if overrides[0] is None else overrides[0].copy(),
+            None if overrides[1] is None else overrides[1].copy(),
+            None if overrides[2] is None else overrides[2].copy(),
+        )
+    return msy.chry_exposure, msy.n_auto_usable
 
 
 def _compute_effective_ff(
@@ -186,16 +291,14 @@ def fit_prenatal_models(
     seed: int = 42,
 ) -> tuple[PrenatalModelMetadata, tuple[BranchFitArrays, ...], tuple[SexLabel, ...]]:
     """Fit FFY, FFA, FFX, and fragmentomic models across a prenatal cohort."""
-    if isinstance(sample_tables, Cohort):
-        cohort_5k = sample_tables
-    elif len(sample_tables) == 0:
+    cohort_5k = (
+        sample_tables
+        if isinstance(sample_tables, Cohort)
+        else (validate_cohort(sample_tables) if sample_tables else None)
+    )
+    if cohort_5k is None or int(cohort_5k.counts.shape[1]) == 0:
         raise InvalidInputError("sample_tables must contain at least one sample table")
-    else:
-        cohort_5k = validate_cohort(sample_tables)
-
     n_samples = int(cohort_5k.counts.shape[1])
-    if n_samples == 0:
-        raise InvalidInputError("sample_tables must contain at least one sample table")
     if len(entries) != n_samples:
         raise InvalidInputError(
             f"sample_tables ({n_samples}) != entries ({len(entries)})"
@@ -212,31 +315,6 @@ def fit_prenatal_models(
         sex_signal_contig=sex_signal_contig,
     )
     n_chry_bins = int(np.count_nonzero(chry_mask_5k))
-    _, c_ids_5k = np.unique([normalize_chr(c) for c in c_5k], return_inverse=True)
-    c_ids_i32 = c_ids_5k.astype(np.int32)
-    exp_5k = compute_bin_exposure(s_5k, e_5k, cohort_5k.bin_size)
-    eff_n_mask = cohort_n_mask
-    if eff_n_mask is None and cohort_gc is not None:
-        raw_gc_arr = np.asarray(cohort_gc, dtype=np.float64)
-        if np.any(np.isfinite(raw_gc_arr) & (raw_gc_arr >= 0.0) & (raw_gc_arr <= 1.0)):
-            eff_n_mask = ~np.isfinite(raw_gc_arr)
-    gc_5k, map_5k = prepare_covariate_multipliers(
-        cohort_gc, cohort_mappability, eff_n_mask, min_mappability, len(c_5k)
-    )
-    r_auto_5k = np.zeros(n_samples, dtype=np.float64)
-    sample_gc_betas = np.ones(n_samples, dtype=np.float64)
-    for i in range(n_samples):
-        col_i = counts_5k[:, i].astype(np.float64)
-        beta_i = fit_sample_gc_exponent(col_i, exp_5k, map_5k, gc_5k, auto_mask_5k)
-        sample_gc_betas[i] = beta_i
-        gc_i = (
-            np.power(np.maximum(gc_5k, 1e-3), beta_i).astype(np.float32)
-            if beta_i != 1.0
-            else gc_5k
-        )
-        r_auto_5k[i] = compute_autosomal_density(
-            col_i, c_ids_i32, exp_5k, map_5k, gc_i, auto_mask_5k
-        )
     labeled_ff = np.array(
         [
             float(e.ff) if (e.ff is not None and math.isfinite(e.ff)) else np.nan
@@ -248,13 +326,13 @@ def fit_prenatal_models(
     ffy_null_mean = np.zeros(n_chry_bins, dtype=np.float64)
     ffy_bio_disp = np.zeros(n_chry_bins, dtype=np.float32)
     if n_chry_bins > 0:
-        msy_counts = counts_5k[chry_mask_5k, :].astype(np.float64)
-        map_y = map_5k[chry_mask_5k]
-        gc_y_base = np.maximum(gc_5k[chry_mask_5k].astype(np.float64), 1e-3)
-        msy_exposure = (
-            (exp_5k[chry_mask_5k] * map_y).astype(np.float64)[:, np.newaxis]
-            * np.power(gc_y_base[:, np.newaxis], sample_gc_betas[np.newaxis, :])
-            * r_auto_5k[np.newaxis, :]
+        msy_counts, msy_exposure, map_y = _build_cohort_5k_msy_exposure(
+            counts_5k,
+            (c_5k, s_5k, e_5k, cohort_5k.bin_size),
+            (cohort_gc, cohort_mappability, cohort_n_mask),
+            min_mappability,
+            auto_mask_5k,
+            chry_mask_5k,
         )
         q25_rate = np.quantile(
             msy_counts / np.maximum(msy_exposure, 1e-6), 0.25, axis=1
@@ -288,25 +366,31 @@ def fit_prenatal_models(
         clean_m = clean_m if np.any(clean_m) else is_male_arr
 
         poisson_model = fit_poisson_msy_ffy(
-            msy_counts, msy_exposure, map_5k[chry_mask_5k], clean_f, clean_m, labeled_ff
+            msy_counts, msy_exposure, map_y, clean_f, clean_m, labeled_ff
         )
         final_ffy = np.zeros(n_samples, dtype=np.float64)
         male_ffy_se = np.zeros(n_samples, dtype=np.float64)
-        for idx in np.flatnonzero(is_male_arr):
-            final_ffy[idx], male_ffy_se[idx] = evaluate_poisson_msy_ffy(
-                msy_counts[:, int(idx)], msy_exposure[:, int(idx)], poisson_model
+        male_indices = [int(idx) for idx in np.flatnonzero(is_male_arr)]
+        for i_m in male_indices:
+            final_ffy[i_m], male_ffy_se[i_m] = evaluate_poisson_msy_ffy(
+                msy_counts[:, i_m], msy_exposure[:, i_m], poisson_model
             )
 
         cal_m = clean_m & np.isfinite(labeled_ff)
-        if int(np.count_nonzero(cal_m)) >= 2:
-            resid = final_ffy[cal_m] - labeled_ff[cal_m]
-            ffy_std = max(float(np.sqrt(np.mean(resid * resid))), 0.005)
-        else:
-            ffy_std = (
+        ffy_std = (
+            max(
+                float(
+                    np.sqrt(np.mean(np.square(final_ffy[cal_m] - labeled_ff[cal_m])))
+                ),
+                0.005,
+            )
+            if int(np.count_nonzero(cal_m)) >= 2
+            else (
                 max(float(np.median(male_ffy_se[clean_m])), 0.005)
                 if np.any(clean_m)
                 else 0.01
             )
+        )
 
         clean_idx = poisson_model.clean_bin_indices
         ffy_slope = float(poisson_model.kappa_cal)
@@ -328,11 +412,13 @@ def fit_prenatal_models(
                     poisson_model.pooled_bg_rate,
                 )
                 c_m_sum = c_m_sum[keep_m]
-                e_bg_sum, e_f1_sum = e_bg_sum[keep_m], e_f1_sum[keep_m]
-                eta_raw = eta_raw[keep_m]
-                for idx in np.flatnonzero(is_male_arr):
-                    i_m = int(idx)
-                    final_ffy[idx], male_ffy_se[idx] = evaluate_poisson_msy_ffy(
+                e_bg_sum, e_f1_sum, eta_raw = (
+                    e_bg_sum[keep_m],
+                    e_f1_sum[keep_m],
+                    eta_raw[keep_m],
+                )
+                for i_m in male_indices:
+                    final_ffy[i_m], male_ffy_se[i_m] = evaluate_poisson_msy_ffy(
                         msy_counts[:, i_m], msy_exposure[:, i_m], poisson_model
                     )
             eta_norm = shrink_msy_bin_yield(c_m_sum, e_bg_sum, e_f1_sum, eta_raw)
@@ -358,20 +444,19 @@ def fit_prenatal_models(
         )
         yfracs = msy_sums / np.maximum(np.sum(counts_5k, axis=0, dtype=np.float64), 1.0)
         y_f, y_m = yfracs[clean_f], yfracs[clean_m]
-        if y_f.size > 0 and y_m.size > 0:
+        if y_f.size and y_m.size:
             max_f, min_m = float(np.max(y_f)), float(np.min(y_m))
-            if max_f < min_m:
-                std_f = float(np.std(y_f)) if y_f.size >= 2 else 0.0
-                fem_upper = max(
-                    max_f * 2.5 + 2e-4, float(np.median(y_f)) + 6.0 * std_f + 2e-4
-                )
-                yfrac_threshold = min(0.5 * (max_f + min_m), fem_upper)
-            else:
-                yfrac_threshold = 0.5 * float(np.median(y_f) + np.median(y_m))
-        elif y_f.size > 0:
+            std_f = float(np.std(y_f)) if y_f.size >= 2 else 0.0
+            fem_hi = max(max_f * 2.5 + 2e-4, float(np.median(y_f)) + 6.0 * std_f + 2e-4)
+            yfrac_threshold = (
+                min(0.5 * (max_f + min_m), fem_hi)
+                if max_f < min_m
+                else 0.5 * float(np.median(y_f) + np.median(y_m))
+            )
+        elif y_f.size:
             yfrac_threshold = max(float(np.max(y_f)) * 2.0 + 1e-4, 0.002)
         else:
-            yfrac_threshold = 0.5 * float(np.min(y_m)) if y_m.size > 0 else 0.005
+            yfrac_threshold = 0.5 * float(np.min(y_m)) if y_m.size else 0.005
     else:
         informative_mask = np.zeros(0, dtype=np.bool_)
         ffy_weights = np.zeros(0, dtype=np.float64)
@@ -434,18 +519,17 @@ def fit_prenatal_models(
     x_sub = x_autosomal[:, unmasked_cols]
     has_pca_var = n_unmasked > 0 and float(np.var(x_sub)) >= 1e-12
     pca_center = np.zeros(n_auto_100k, dtype=np.float64)
-    if not has_pca_var:
-        if n_unmasked > 0:
-            pca_center[unmasked_cols] = np.mean(x_sub, axis=0)
-        scores = np.zeros((n_samples, n_feat), dtype=np.float64)
-        pca_rotation = np.zeros((n_auto_100k, n_feat), dtype=np.float64)
-    else:
+    scores = np.zeros((n_samples, n_feat), dtype=np.float64)
+    pca_rotation = np.zeros((n_auto_100k, n_feat), dtype=np.float64)
+    if has_pca_var:
         scores, sub_center, sub_rot = pca_irlba_numpy(
             x_sub, n_components=n_feat, seed=seed
         )
         pca_center[unmasked_cols] = sub_center
         pca_rotation = np.zeros((n_auto_100k, sub_rot.shape[1]), dtype=np.float64)
         pca_rotation[unmasked_cols, :] = sub_rot
+    elif n_unmasked > 0:
+        pca_center[unmasked_cols] = np.mean(x_sub, axis=0)
 
     ffa_valid = (~quarantined) & np.isfinite(ff_targets)
     if int(np.count_nonzero(ffa_valid)) >= 3:
@@ -495,16 +579,11 @@ def fit_prenatal_models(
     frag_fit = fit_cohort_fragmentomics_model(
         raw_metas, is_male_arr, ff_targets, quarantined=quarantined, seed=seed
     )
-    p_fet = p_mat = w_frag = b_frag = m_frag = s_frag = band_w_list = mu_f_val = (
-        mu_m_val
-    ) = None
-    std_size = 0.018
+    band_w_list = mu_f_val = mu_m_val = None
     if frag_fit is not None:
-        p_fet, p_mat = frag_fit.p_fetal_density, frag_fit.p_maternal_density
-        w_frag, b_frag = frag_fit.ff_frag_weights, frag_fit.ff_frag_bias
-        m_frag, s_frag = frag_fit.ff_frag_feature_mean, frag_fit.ff_frag_feature_scale
-        std_size = float(frag_fit.ff_size_std)
-        bw, mf, mm = compute_band_fisher_weights(p_fet, p_mat, f0=0.08)
+        bw, mf, mm = compute_band_fisher_weights(
+            frag_fit.p_fetal_density, frag_fit.p_maternal_density, f0=0.08
+        )
         band_w_list = [float(x) for x in bw]
         mu_f_val, mu_m_val = float(mf), float(mm)
 
@@ -523,13 +602,13 @@ def fit_prenatal_models(
         ffy_std=float(ffy_std),
         ffa_std=float(sigma_ffa),
         ffa_logit_mode=True,
-        p_fetal_density=p_fet,
-        p_maternal_density=p_mat,
-        ff_frag_weights=w_frag,
-        ff_frag_bias=b_frag,
-        ff_frag_feature_mean=m_frag,
-        ff_frag_feature_scale=s_frag,
-        ff_size_std=std_size,
+        p_fetal_density=frag_fit.p_fetal_density if frag_fit else None,
+        p_maternal_density=frag_fit.p_maternal_density if frag_fit else None,
+        ff_frag_weights=frag_fit.ff_frag_weights if frag_fit else None,
+        ff_frag_bias=frag_fit.ff_frag_bias if frag_fit else None,
+        ff_frag_feature_mean=frag_fit.ff_frag_feature_mean if frag_fit else None,
+        ff_frag_feature_scale=frag_fit.ff_frag_feature_scale if frag_fit else None,
+        ff_size_std=float(frag_fit.ff_size_std) if frag_fit else 0.018,
         msy_bg_rate=float(poisson_model.pooled_bg_rate),
         clean_msy_bins=[int(x) for x in poisson_model.clean_bin_indices],
         quarantined_samples=q_list,
@@ -580,30 +659,25 @@ def predict_prenatal(
     sample_n_mask_override: NDArray[np.bool_] | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
     twins: bool = False,
+    prepared_msy: PreparedMSYSample | None = None,
 ) -> FetalFractionResult:
     """Predict fetal sex, FFY, FFA, FFX, SCA status, and active fetal fraction."""
     pm, rt = prenatal_meta, reference_table
-    missing_cols = sorted(_REQUIRED_REF_COLUMNS - set(rt.column_names))
-    if missing_cols:
-        raise PredictError(
-            f"reference table is missing required columns: {', '.join(missing_cols)}"
-        )
+    _check_ref_cols(rt, _REQUIRED_REF_COLUMNS)
 
     branch_col = rt.column("branch")
-    ref_branches = {str(v) for v in pc.unique(branch_col).to_pylist() if v is not None}
-    for req in (BRANCH_PRENATAL_AUTOSOMAL, BRANCH_PRENATAL_FFY):
-        if req not in ref_branches:
-            raise PredictError(f"reference table is missing '{req}' branch")
-
-    ffy_ref = rt.filter(pc.equal(branch_col, BRANCH_PRENATAL_FFY))
     auto_ref = rt.filter(pc.equal(branch_col, BRANCH_PRENATAL_AUTOSOMAL))
-    roles = extract_ref_contig_roles(rt, ffy_ref)
-
-    msy_prep = prepare_5k_msy_sample(sample, rt, ffy_ref, pm.clean_msy_bins)
-    bufs, bufs_5k, ffy_bin = msy_prep[0], msy_prep[1], msy_prep[2]
-    ffy_align, sample_chry_c, clean_idx = msy_prep[6], msy_prep[7], msy_prep[9]
+    if auto_ref.num_rows == 0:
+        raise PredictError(
+            f"reference table is missing '{BRANCH_PRENATAL_AUTOSOMAL}' branch"
+        )
+    msy = _resolve_msy(sample, rt, pm, prepared_msy)
+    if msy is None:
+        raise PredictError(f"reference table is missing '{BRANCH_PRENATAL_FFY}' branch")
+    bufs, bufs_5k, roles = msy.sample, msy.sample_5k, msy.roles
+    sample_chry_c, clean_idx = msy.sample_chry_counts, msy.clean_idx
     counts_5k = np.asarray(bufs_5k.count, dtype=np.float64)
-    hit_y = ffy_align >= 0
+    hit_y = msy.ffy_align >= 0
     chry_reads = float(
         np.sum(sample_chry_c[clean_idx] if clean_idx.size else sample_chry_c)
     )
@@ -614,85 +688,34 @@ def predict_prenatal(
     ffy_se: float | None = None
     ovr = (sample_gc_override, sample_mappability_override, sample_n_mask_override)
     if fetal_sex == "M" and np.any(hit_y):
-        sample_chry_exp, _ = compute_5k_msy_exposure(
-            bufs, bufs_5k, rt, ffy_ref, ffy_bin, ffy_align, roles, ovr, min_mappability
-        )
-        ref_w = col_f64(ffy_ref, "pca_mean")
+        chry_exp, _ = _ensure_msy_exposure(msy, rt, ovr, min_mappability)
+        ref_w = col_f64(msy.ffy_ref, "pca_mean")
         lam_bg = ref_w[clean_idx] if clean_idx.size else np.empty(0, dtype=np.float64)
         p_model = PoissonFFYModel(
             clean_idx, lam_bg, pm.ffy_slope, float(pm.msy_bg_rate or 0.0)
         )
-        ffy_raw, ffy_se_val = evaluate_poisson_msy_ffy(
-            sample_chry_c, sample_chry_exp, p_model
-        )
+        ffy_raw, ffy_se_val = evaluate_poisson_msy_ffy(sample_chry_c, chry_exp, p_model)
         ffy, ffy_se = max(0.0, float(ffy_raw)), float(ffy_se_val)
 
     p_bin = pm.prenatal_bin_size
     bufs_100k = (
         bufs if bufs.meta.bin_size == p_bin else rebin_sample_buffers(bufs, p_bin)
     )
-    counts_100k = np.asarray(bufs_100k.count, dtype=np.float64)
+    counts_100k = np.asarray(bufs_100k.count, dtype=np.float64)[:, None]
     c_100k, s_100k, e_100k = sample_grid(bufs_100k.meta)
     auto_m, chrx_m, _ = resolve_contig_masks(
         c_100k, autosomes=roles[0], sex_contigs=roles[1], sex_signal_contig=roles[2]
     )
     full_log2, chrx_arr = compute_100k_profiles(
-        counts_100k[:, None], c_100k, s_100k, e_100k, p_bin, auto_m, chrx_m
+        counts_100k, c_100k, s_100k, e_100k, p_bin, auto_m, chrx_m
     )
     cov_chrx = compute_covariate_chrx_ratio(
         bufs, rt, pm, overrides=ovr, min_mappability=min_mappability
     )
     chrx_ratio = float(cov_chrx) if cov_chrx is not None else float(chrx_arr[0])
-
-    ref_null_mean = col_f64(auto_ref, "null_mean")
-    ref_pca_center = col_f64(auto_ref, "pca_mean")
-    ld_col = auto_ref.column("pca_loadings").combine_chunks()
-    if not isinstance(ld_col.type, pa.FixedSizeListType):
-        raise SchemaError(
-            f"expected FixedSizeListType for 'pca_loadings', found {ld_col.type}"
-        )
-    n_olm = len(pm.olm_weights)
-    ref_rot = np.zeros((auto_ref.num_rows, n_olm), dtype=np.float64)
-    if ld_col.type.list_size > 0 and auto_ref.num_rows > 0 and n_olm > 0:
-        full_ld = fixed_size_list_to_numpy(ld_col, ld_col.type.list_size, np.float32)
-        k_copy = min(n_olm, ld_col.type.list_size)
-        ref_rot[:, :k_copy] = np.nan_to_num(
-            full_ld[:, :k_copy].astype(np.float64), nan=0.0
-        )
-
-    ref_auto_c = decode_dictionary_contigs(auto_ref.column("contig"))
-    ref_auto_s, ref_auto_e = col_i64(auto_ref, "start"), col_i64(auto_ref, "end")
-    auto_c_100k = tuple(c_100k[int(i)] for i in np.flatnonzero(auto_m))
-    if (
-        auto_c_100k == ref_auto_c
-        and np.array_equal(s_100k[auto_m], ref_auto_s)
-        and np.array_equal(e_100k[auto_m], ref_auto_e)
-    ):
-        log2_ratios = full_log2[0, auto_m]
-    else:
-        aligned = align_grid_indices(
-            c_100k, s_100k, e_100k, ref_auto_c, ref_auto_s, ref_auto_e, allow_alias=True
-        )
-        log2_ratios = np.full(ref_null_mean.size, np.nan, dtype=np.float64)
-        hit_a = aligned >= 0
-        log2_ratios[hit_a] = full_log2[0, aligned[hit_a]]
-
-    centered = (
-        np.where(np.isnan(log2_ratios), ref_null_mean, log2_ratios) - ref_pca_center
+    feat = _project_100k_auto_features(
+        auto_ref, full_log2, c_100k, s_100k, e_100k, len(pm.olm_weights)
     )
-    ref_masked = np.asarray(
-        auto_ref.column("masked").to_numpy(zero_copy_only=False), np.bool_
-    )
-    usable_pca = (~ref_masked) & np.isfinite(centered)
-    if n_olm > 0 and int(np.count_nonzero(usable_pca)) > n_olm:
-        feat, _ = project_huber_pca_wave(
-            centered[usable_pca], ref_rot[usable_pca].T, alpha=1e-4, clip=None
-        )
-    elif n_olm > 0 and np.any(usable_pca):
-        feat = centered[usable_pca] @ ref_rot[usable_pca]
-    else:
-        feat = np.zeros(n_olm, dtype=np.float64)
-
     raw_ffa = float(np.dot(feat, np.asarray(pm.olm_weights))) + pm.olm_bias
     ffa = (
         float(scipy.special.expit(raw_ffa))
@@ -700,10 +723,8 @@ def predict_prenatal(
         else float(np.clip(raw_ffa, 0.0, 1.0))
     )
     ffx = float((chrx_ratio - pm.female_chrx_ratio_mean) / pm.alpha_1)
-
     frag_meta = bufs.meta.fragmentomics
-    ff_size: float | None = None
-    chrx_llr_fetal: float | None = None
+    ff_size = chrx_llr_fetal = None
     if frag_meta is not None:
         ff_size = predict_ff_fragmentomics(
             frag_meta.hist_autosomal,
@@ -745,16 +766,11 @@ def predict_prenatal(
         ff_size=ff_size,
         chrx_llr_fetal=chrx_llr_fetal,
     )
-    abs_a1 = max(abs(float(pm.alpha_1)), 1e-6)
-    delta_x_val = float(0.5 * (chrx_ratio - float(pm.female_chrx_ratio_mean)) / abs_a1)
-    sigma_x_val = max(0.5 * max(float(pm.female_chrx_ratio_std), 1e-4) / abs_a1, 0.005)
-    sigma_y_val = max(math.hypot(float(ffy_se or 0.0), float(pm.ffy_std)), 0.005)
-    has_alt = ff_size is not None or (fetal_sex == "M" and ffy is not None)
-    olm_norm = (
-        float(np.linalg.norm(np.asarray(pm.olm_weights, dtype=np.float64)))
-        if pm.olm_weights
-        else 0.0
+    delta_x_val, sigma_x_val, sigma_y_val, sigma_ffa_val, sigma_size_val = (
+        _sca_channels(fetal_sex, ffy, ffy_se, chrx_ratio, pm, ff_size)
     )
+    olm_w = np.asarray(pm.olm_weights, dtype=np.float64)
+    olm_norm = float(np.linalg.norm(olm_w)) if pm.olm_weights else 0.0
     twin_cls = classify_twin_pregnancy(
         fetal_sex=fetal_sex,
         chry_score=chry_score,
@@ -764,11 +780,9 @@ def predict_prenatal(
         delta_x=delta_x_val,
         sigma_x=sigma_x_val,
         ffa=ffa,
-        sigma_ffa=effective_ffa_sigma(
-            float(pm.ffa_std), pm.olm_weights, has_alt_ff=has_alt
-        ),
+        sigma_ffa=sigma_ffa_val,
         ff_size=ff_size,
-        sigma_size=max(float(pm.ff_size_std), 0.005),
+        sigma_size=sigma_size_val,
         active_ff=active_ff,
         active_ff_se=active_ff_se,
         active_ff_source=active_ff_source,
@@ -780,24 +794,21 @@ def predict_prenatal(
         and twin_cls.fetal_sexes == ("F", "M")
         and sca_res.call == "DISCORDANT_MIXED"
     ):
-        sca_2d = classify_sca_ray_4d(
-            delta_x_val,
-            sigma_x_val,
+        sca_2d, _, _, _ = _evaluate_sca_and_active_ff(
+            "M",
             float(ffy or 0.0),
-            sigma_y_val,
+            ffy_se,
+            ffx,
             None,
-            sigma_y_val,
-            None,
-            sigma_y_val,
+            chrx_ratio,
+            pm,
             chrx_llr_fetal=chrx_llr_fetal,
-            clinical_priors=_MALE_SCA_PRIORS,
         )
-        sca_res = SCAResult(
-            sca_2d.call,
-            sca_2d.call not in ("XX", "XY"),
-            float(np.clip(sca_2d.posterior, 0.5, 1.0)),
-            sca_res.chrx_zscore,
-            sca_res.ff_delta,
+        sca_res = replace(
+            sca_res,
+            call=sca_2d.call,
+            is_aneuploid=sca_2d.is_aneuploid,
+            confidence=sca_2d.confidence,
         )
     active_ff, active_ff_se, active_ff_source = (
         twin_cls.active_ff,
@@ -848,72 +859,48 @@ def normalize_prenatal_chry(
     sample_mappability_override: NDArray[np.floating] | None = None,
     sample_n_mask_override: NDArray[np.bool_] | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
+    prepared_msy: PreparedMSYSample | None = None,
 ) -> BinResult | None:
     """Normalize 5 kb clean MSY chrY bins against the FF-calibrated 1-copy Poisson baseline."""
     if prenatal_result.fetal_sex != "M":
         return None
     pm, rt = prenatal_meta, reference_table
-    missing_cols = sorted(_REQUIRED_CHRY_REF_COLUMNS - set(rt.column_names))
-    if missing_cols:
-        raise PredictError(
-            f"reference table is missing required columns: {', '.join(missing_cols)}"
-        )
+    _check_ref_cols(rt, _REQUIRED_CHRY_REF_COLUMNS)
 
-    ffy_ref = rt.filter(pc.equal(rt.column("branch"), BRANCH_PRENATAL_FFY))
-    n_y = ffy_ref.num_rows
-    if n_y == 0:
+    msy = _resolve_msy(sample, rt, pm, prepared_msy)
+    if msy is None or msy.ffy_ref.num_rows == 0 or not np.any(msy.ffy_align >= 0):
         return None
+    ffy_ref, n_y, hit_y = msy.ffy_ref, msy.ffy_ref.num_rows, msy.ffy_align >= 0
 
-    (
-        bufs,
-        bufs_5k,
-        ffy_bin,
-        ffy_ref_c,
-        ffy_ref_s,
-        ffy_ref_e,
-        ffy_align,
-        sample_chry_c,
-        ref_ffy_masked,
-        clean_idx,
-    ) = prepare_5k_msy_sample(sample, rt, ffy_ref, pm.clean_msy_bins)
-    hit_y = ffy_align >= 0
-    if not np.any(hit_y):
-        return None
-
-    roles = extract_ref_contig_roles(rt, ffy_ref)
+    bufs, bufs_5k = msy.sample, msy.sample_5k
+    sample_chry_c = msy.sample_chry_counts
     ovr = (sample_gc_override, sample_mappability_override, sample_n_mask_override)
-    e_b, n_auto_usable = compute_5k_msy_exposure(
-        bufs, bufs_5k, rt, ffy_ref, ffy_bin, ffy_align, roles, ovr, min_mappability
-    )
+    e_b, n_auto_usable = _ensure_msy_exposure(msy, rt, ovr, min_mappability)
     clean_mask = np.zeros(n_y, dtype=np.bool_)
-    clean_mask[clean_idx] = True
+    clean_mask[msy.clean_idx] = True
 
     usable = (
         clean_mask
-        & (~ref_ffy_masked)
+        & (~msy.ref_ffy_masked)
         & hit_y
         & np.isfinite(e_b)
         & (e_b > 0.0)
         & np.isfinite(sample_chry_c)
         & (sample_chry_c >= 0.0)
     )
-    ratios = np.full(n_y, np.nan, dtype=np.float64)
-    zscores = np.full(n_y, np.nan, dtype=np.float64)
-    weights = np.zeros(n_y, dtype=np.float64)
-    expected_out = np.zeros(n_y, dtype=np.float64)
-    bg_out = np.zeros(n_y, dtype=np.float64)
+    ratios, zscores = (np.full(n_y, np.nan, dtype=np.float64) for _ in range(2))
+    weights, expected_out, bg_out = (np.zeros(n_y, dtype=np.float64) for _ in range(3))
     ref_sizes = np.zeros(n_y, dtype=np.int64)
     baseline_log2_var = 0.0
 
     u_idx = np.flatnonzero(usable)
     if u_idx.size > 0:
-        c_u, u_sample_idx, e_u = sample_chry_c[u_idx], ffy_align[u_idx], e_b[u_idx]
+        c_u, u_sample_idx, e_u = sample_chry_c[u_idx], msy.ffy_align[u_idx], e_b[u_idx]
         eta_u = (
-            np.power(
-                2.0,
+            np.exp2(
                 np.where(
                     np.isfinite(nm := col_f64(ffy_ref, "null_mean")[u_idx]), nm, 0.0
-                ),
+                )
             )
             if "null_mean" in ffy_ref.column_names
             else np.ones(u_idx.size, dtype=np.float64)
@@ -947,26 +934,23 @@ def normalize_prenatal_chry(
             lam_u
         )
 
-        raw_kappa_5k = bufs_5k.kappa_frag
         kap_sub = (
-            np.asarray(raw_kappa_5k, dtype=np.float64)[u_sample_idx]
-            if raw_kappa_5k is not None
+            np.asarray(bufs_5k.kappa_frag, dtype=np.float64)[u_sample_idx]
+            if bufs_5k.kappa_frag is not None
             else None
         )
         kap_u = shrink_kish_kappa(c_u, kap_sub)
         shot_var_u = kap_u * exact_poisson_log_variance(lam_u) / LN2_SQ
-        bio_var_u = np.zeros(u_idx.size, dtype=np.float64)
-        if "bio_dispersion" in ffy_ref.column_names:
-            bd = col_f64(ffy_ref, "bio_dispersion")[u_idx]
-            bio_var_u = np.where(np.isfinite(bd) & (bd > 0.0), bd, 0.0) / LN2_SQ
+        bd = (
+            col_f64(ffy_ref, "bio_dispersion")[u_idx]
+            if "bio_dispersion" in ffy_ref.column_names
+            else np.zeros(u_idx.size, dtype=np.float64)
+        )
+        bio_var_u = np.where(np.isfinite(bd) & (bd > 0.0), bd, 0.0) / LN2_SQ
         sig0_sq_u = np.maximum(shot_var_u + bio_var_u, 1e-12)
+        c_str = np.asarray(msy.ffy_contigs, dtype=str)[u_idx]
         tau_y = estimate_adjacent_dispersion_tau(
-            u_idx,
-            np.asarray(ffy_ref_c, dtype=str)[u_idx],
-            r_u,
-            sig0_sq_u,
-            tau_min=1.0,
-            tau_max=2.5,
+            u_idx, c_str, r_u, sig0_sq_u, tau_min=1.0, tau_max=2.5
         )
         sig_u = apply_lower_tail_deviance_floor(
             c_u, lam_u, r_u, kap_u, shot_var_u, bio_var_u, tau_y
@@ -978,9 +962,9 @@ def normalize_prenatal_chry(
 
     return BinResult(
         branch=BRANCH_PRENATAL_FFY,
-        contigs=ffy_ref_c,
-        starts=ffy_ref_s,
-        ends=ffy_ref_e,
+        contigs=msy.ffy_contigs,
+        starts=msy.ffy_starts,
+        ends=msy.ffy_ends,
         ratios=ratios,
         zscores=zscores,
         weights=weights,

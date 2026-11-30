@@ -37,12 +37,14 @@ from ccnv.report.bed import (
 )
 from ccnv.report.html import (
     DEFAULT_MAX_PLOT_BINS,
-    PLOTLY_CDN_URL,
+    PLOTLY_BUNDLE_RESOURCE,
+    PLOTLY_VERSION,
     decimate_bins_m4,
     encode_b64,
     render_genome_plot,
 )
 from ccnv.report.vcf import (
+    _validate_vcf_sample_name,
     build_vcf_header,
     write_bins_vcf,
     write_segments_vcf,
@@ -55,7 +57,8 @@ __all__ = [
     "BINS_BED_HEADER",
     "CALLS_BED_HEADER",
     "DEFAULT_MAX_PLOT_BINS",
-    "PLOTLY_CDN_URL",
+    "PLOTLY_BUNDLE_RESOURCE",
+    "PLOTLY_VERSION",
     "PRENATAL_CALLS_BED_HEADER",
     "PRENATAL_SEGMENTS_BED_HEADER",
     "SEGMENTS_BED_HEADER",
@@ -99,6 +102,9 @@ def write_outputs(
     qc_json_path: Path | None = None,
 ) -> PredictionOutputs:
     """Write compressed BED evidence, optional VCFs, and an interactive HTML plot."""
+    sample_name = prefix.name if prefix.name else "SAMPLE"
+    if vcf:
+        _validate_vcf_sample_name(sample_name)
     prefix.parent.mkdir(parents=True, exist_ok=True)
     bins = sort_bin_results(bins)
     segments = sort_segments(segments)
@@ -106,7 +112,6 @@ def write_outputs(
     segments_bed = Path(f"{prefix}_segments.bed.gz")
     calls_bed = Path(f"{prefix}_calls.bed.gz")
     plot_path = Path(f"{prefix}_plot.html") if plot else None
-    sample_name = prefix.name if prefix.name else "SAMPLE"
     total_bins = sum(b.starts.size for b in bins)
     is_prenatal = mode == "prenatal"
 
@@ -206,7 +211,7 @@ def write_outputs(
             segments,
             contig_lengths,
             cytobands=cytobands,
-            z_threshold=z_threshold,
+            z_threshold=0.0 if ratio_threshold is not None else z_threshold,
             ratio_threshold=ratio_threshold,
             sample_name=sample_name,
             prenatal_result=prenatal_result if is_prenatal else None,

@@ -25,7 +25,10 @@ from ccnv.features.binning import (
     rebin_counts_matrix,
 )
 from ccnv.features.fragmentomics import has_paired_fragmentomics
-from ccnv.features.rebinning import rebin_sample_buffers
+from ccnv.features.rebinning import (
+    _coarsen_moment_channels,
+    rebin_sample_buffers,
+)
 from ccnv.models import (
     NUM_FRAG_BANDS,
     BinCompatibilityError,
@@ -488,9 +491,9 @@ type _FisherMoments = tuple[
 
 
 def _weighted_channel_moments(
-    raw_cnt: NDArray[np.uint32] | NDArray[np.float64],
-    paired_arr: NDArray[np.uint32] | NDArray[np.float64],
-    ep_arr: NDArray[np.uint32] | NDArray[np.float64],
+    raw_cnt: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
+    paired_arr: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
+    ep_arr: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
     bands_arr: NDArray[np.uint32] | NDArray[np.uint64] | None,
     w_24: NDArray[np.float64],
     w_sq_24: NDArray[np.float64],
@@ -544,18 +547,33 @@ def _weighted_sample_summary(
     w_24: NDArray[np.float64],
     w_sq_24: NDArray[np.float64],
     w_mid_24: NDArray[np.float64],
+    *,
+    expected_bins: int | None = None,
+    source_path: Path | None = None,
 ) -> _FisherMoments:
-    if bufs.meta.bin_size != target_bin_size:
-        bufs = rebin_sample_buffers(bufs, target_bin_size)
+    cnt, paired, flen, ep, bands = (
+        (
+            bufs.count,
+            bufs.paired_count,
+            bufs.frag_len_sum,
+            bufs.endpoint_count,
+            bufs.frag_bands,
+        )
+        if bufs.meta.bin_size == target_bin_size
+        else _coarsen_moment_channels(
+            bufs.meta,
+            bufs.count,
+            bufs.paired_count,
+            bufs.frag_len_sum,
+            bufs.endpoint_count,
+            bufs.frag_bands,
+            target_bin_size,
+        )
+    )
+    if expected_bins is not None and int(cnt.shape[0]) != expected_bins:
+        raise ReferenceError(f"{source_path}: bin coordinates do not match the cohort")
     return _weighted_channel_moments(
-        bufs.count,
-        bufs.paired_count,
-        bufs.endpoint_count,
-        bufs.frag_bands,
-        w_24,
-        w_sq_24,
-        w_mid_24,
-        frag_len_sum=bufs.frag_len_sum,
+        cnt, paired, ep, bands, w_24, w_sq_24, w_mid_24, frag_len_sum=flen
     )
 
 
@@ -598,81 +616,41 @@ def _read_pruned_fisher_summary(
         if tbl.schema.field("count").type == pa.uint32()
         else np.asarray(count_raw, dtype=np.float64)
     )
-    paired_arr: NDArray[np.uint32] | NDArray[np.float64] = np.asarray(
+    paired_u32 = np.asarray(
         tbl.column("paired_count").combine_chunks().to_numpy(zero_copy_only=False),
         dtype=np.uint32,
     )
-    flen_arr: NDArray[np.uint64] | NDArray[np.float64] = np.asarray(
+    flen_u64 = np.asarray(
         tbl.column("frag_len_sum").combine_chunks().to_numpy(zero_copy_only=False),
         dtype=np.uint64,
     )
-    ep_arr: NDArray[np.uint32] | NDArray[np.float64] = np.asarray(
+    ep_u32 = np.asarray(
         tbl.column("endpoint_count").combine_chunks().to_numpy(zero_copy_only=False),
         dtype=np.uint32,
     )
     raw_bands = tbl.column("frag_bands")
-    bands_arr: NDArray[np.uint32] | NDArray[np.uint64] | None = (
+    bands_u32 = (
         None
         if raw_bands.null_count == tbl.num_rows
         else fixed_size_list_to_numpy(raw_bands, NUM_FRAG_BANDS, np.uint32)
     )
-
-    if meta.bin_size != target_bin_size:
-        if target_bin_size < meta.bin_size:
-            raise BinCompatibilityError(
-                f"cannot upsample sample sketch from {meta.bin_size} bp to finer {target_bin_size} bp"
-            )
-        if target_bin_size % meta.bin_size == 0:
-            factor = target_bin_size // meta.bin_size
-            parts: list[NDArray[np.int64]] = []
-            off = 0
-            for name in meta.contig_order:
-                src_n = (meta.contig_lengths[name] + meta.bin_size - 1) // meta.bin_size
-                parts.append(off + np.arange(0, src_n, factor, dtype=np.int64))
-                off += src_n
-            r_idx = np.concatenate(parts)
-            raw_cnt = np.add.reduceat(np.asarray(raw_cnt, dtype=np.float64), r_idx)
-            paired_arr = np.add.reduceat(
-                np.asarray(paired_arr, dtype=np.float64), r_idx
-            )
-            flen_arr = np.add.reduceat(np.asarray(flen_arr, dtype=np.float64), r_idx)
-            ep_arr = np.add.reduceat(np.asarray(ep_arr, dtype=np.float64), r_idx)
-            if bands_arr is not None:
-                bands_arr = np.add.reduceat(
-                    bands_arr.astype(np.uint64, copy=False), r_idx, axis=0
-                )
-        else:
-            n_src = int(raw_cnt.shape[0])
-            rebinned = rebin_sample_buffers(
-                SampleBuffers(
-                    meta=meta,
-                    count=raw_cnt,
-                    paired_count=np.zeros(n_src, dtype=np.uint32),
-                    frag_len_sum=np.zeros(n_src, dtype=np.uint64),
-                    short_frag_count=np.zeros(n_src, dtype=np.uint32),
-                    endpoint_count=np.zeros(n_src, dtype=np.uint32),
-                    frag_gc_sum=np.zeros(n_src, dtype=np.float32),
-                    frag_bands=None,
-                ),
-                target_bin_size,
-            )
-            raw_cnt = rebinned.count
-            paired_arr = rebinned.paired_count
-            flen_arr = rebinned.frag_len_sum
-            ep_arr = rebinned.endpoint_count
-            bands_arr = None
-
-    if int(raw_cnt.shape[0]) != expected_bins:
+    cnt, paired, flen, ep, bands = (
+        (raw_cnt, paired_u32, flen_u64, ep_u32, bands_u32)
+        if meta.bin_size == target_bin_size
+        else _coarsen_moment_channels(
+            meta,
+            raw_cnt,
+            paired_u32,
+            flen_u64,
+            ep_u32,
+            bands_u32,
+            target_bin_size,
+        )
+    )
+    if int(cnt.shape[0]) != expected_bins:
         raise ReferenceError(f"{path}: bin coordinates do not match the cohort")
     return _weighted_channel_moments(
-        raw_cnt,
-        paired_arr,
-        ep_arr,
-        bands_arr,
-        w_24,
-        w_sq_24,
-        w_mid_24,
-        frag_len_sum=flen_arr,
+        cnt, paired, ep, bands, w_24, w_sq_24, w_mid_24, frag_len_sum=flen
     )
 
 

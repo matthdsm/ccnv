@@ -438,6 +438,23 @@ def sort_segments_dataframe(
     if df.height <= 1:
         return df
     contig_rank = {c: idx for idx, c in enumerate(contig_names)}
+    contigs = df.get_column("contig").to_list()
+    if all(c in contig_rank for c in contigs):
+        ranks = np.fromiter(
+            (contig_rank[c] for c in contigs), dtype=np.int32, count=len(contigs)
+        )
+        r_diff = ranks[1:] - ranks[:-1]
+        starts = df.get_column("start").to_numpy()
+        ends = df.get_column("end").to_numpy()
+        s_diff = starts[1:] - starts[:-1]
+        same_c = r_diff == 0
+        already_sorted = (
+            not bool(np.any(r_diff < 0))
+            and not bool(np.any(same_c & (s_diff < 0)))
+            and not bool(np.any(same_c & (s_diff == 0) & (ends[1:] < ends[:-1])))
+        )
+        if already_sorted:
+            return df
     return (
         df.with_columns(
             pl.col("contig")
@@ -468,7 +485,7 @@ def resolve_segments_dataframe(
         )
         if sort_natural and filtered.height > 1:
             c_names = ordered_contig_names(
-                filtered.get_column("contig").unique().to_list()
+                filtered.get_column("contig").unique(maintain_order=True).to_list()
             )
             return sort_segments_dataframe(filtered, c_names)
         return filtered

@@ -27,16 +27,20 @@ impl BoundedIndexedFasta {
     pub(super) fn open(fasta_path: &Path, fai_path: &Path) -> Result<Arc<Self>, String> {
         let fai_index = fasta::fai::fs::read(fai_path)
             .map_err(|e| format!("failed to read FASTA index {}: {e}", fai_path.display()))?;
+        Ok(Self::from_index(fasta_path, fai_index))
+    }
+
+    pub(super) fn from_index(fasta_path: &Path, fai_index: fasta::fai::Index) -> Arc<Self> {
         let mut slots = HashMap::with_capacity(fai_index.as_ref().len());
         for rec in fai_index.as_ref() {
             slots.entry(rec.name().to_vec()).or_default();
         }
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             fasta_path: fasta_path.to_path_buf(),
             fai_index,
             slots,
             disk_loads: AtomicUsize::new(0),
-        }))
+        })
     }
 
     pub(super) fn prepare_contig_tile_counts(&self, counts_by_name: &HashMap<&[u8], usize>) {
@@ -176,6 +180,11 @@ impl FastaSource {
         if fai_path.is_file() {
             return BoundedIndexedFasta::open(fasta_path, &fai_path).map(Self::Indexed);
         }
+        if let Ok(fai_index) = fasta::fs::index(fasta_path) {
+            return Ok(Self::Indexed(BoundedIndexedFasta::from_index(
+                fasta_path, fai_index,
+            )));
+        }
         let file = File::open(fasta_path)
             .map_err(|e| format!("failed to open FASTA {}: {e}", fasta_path.display()))?;
         let records: Vec<fasta::Record> = fasta::io::Reader::new(BufReader::new(file))
@@ -282,5 +291,49 @@ mod tests {
 
         let _ = std::fs::remove_file(&fa);
         let _ = std::fs::remove_file(&fai);
+    }
+
+    #[test]
+    fn unindexed_regular_fasta_opens_bounded_indexed_and_irregular_falls_back() {
+        use super::FastaSource;
+
+        let dir = std::env::temp_dir();
+        let reg_fa = dir.join(format!("ccnv_unidx_reg_{}.fa", std::process::id()));
+        let reg_fai = dir.join(format!("ccnv_unidx_reg_{}.fa.fai", std::process::id()));
+        let _ = std::fs::remove_file(&reg_fai);
+        std::fs::write(&reg_fa, b">chr1\nACGT\nACGT\n>chr2\nGGGG\nCCCC\nAA\n").unwrap();
+
+        let reg_src = FastaSource::open(&reg_fa).unwrap();
+        assert!(
+            matches!(reg_src, FastaSource::Indexed(_)),
+            "expected regular unindexed FASTA to use BoundedIndexedFasta"
+        );
+        assert!(
+            !reg_fai.exists(),
+            "in-memory FASTA indexing must not write .fai sidecar to disk"
+        );
+        if let FastaSource::Indexed(ref shared) = reg_src {
+            shared.prepare_contig_tile_counts(&HashMap::from([(b"chr2".as_slice(), 1)]));
+            let g = reg_src.acquire_contig_tile(b"chr2").unwrap();
+            let seq = g.repo.get(b"chr2").unwrap().unwrap();
+            assert_eq!(seq.as_ref().as_ref(), b"GGGGCCCCAA");
+            assert_eq!(shared.cached_contig_count(), 1);
+            drop(g);
+            assert_eq!(shared.cached_contig_count(), 0);
+        }
+
+        let irr_fa = dir.join(format!("ccnv_unidx_irr_{}.fa", std::process::id()));
+        std::fs::write(&irr_fa, b">chr1\nACGT\nACGTACGT\nAAAA\n").unwrap();
+        let irr_src = FastaSource::open(&irr_fa).unwrap();
+        assert!(
+            matches!(irr_src, FastaSource::InMemory(_)),
+            "expected irregularly wrapped FASTA to fall back to InMemory"
+        );
+        let g_irr = irr_src.acquire_contig_tile(b"chr1").unwrap();
+        let seq_irr = g_irr.repo.get(b"chr1").unwrap().unwrap();
+        assert_eq!(seq_irr.as_ref().as_ref(), b"ACGTACGTACGTAAAA");
+
+        let _ = std::fs::remove_file(&reg_fa);
+        let _ = std::fs::remove_file(&irr_fa);
     }
 }

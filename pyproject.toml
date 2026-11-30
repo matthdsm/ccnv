@@ -54,7 +54,29 @@ Changelog = "https://github.com/matthdsm/ccnv/blob/master/CHANGELOG.md"
 [tool.maturin]
 module-name = "ccnv._core"
 python-source = "src"
-features = ["pyo3/abi3-py312"]
+features = ["extension-module", "pyo3/abi3-py312"]
+exclude = [
+    ".dockerignore",
+    ".github/**",
+    ".gitignore",
+    ".pre-commit-config.yaml",
+    ".prek-config.yaml",
+    ".vscode/**",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "Dockerfile",
+    "ccnv/**/README.md",
+    "ccnv/README.md",
+    "docs/**",
+    "galaxy/**",
+    "pixi.lock",
+    "scripts/**",
+    "src/README.md",
+    "src/ccnv/**/README.md",
+    "src/ccnv/README.md",
+    "tests/**",
+    "zensical.toml",
+]
 
 [tool.pixi.workspace]
 channels = ["conda-forge", "bioconda"]

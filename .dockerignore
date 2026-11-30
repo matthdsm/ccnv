@@ -17,3 +17,5 @@ docs
 benchmarks
 .pre-commit-config.yaml
 AGENTS.md
+site
+.cache

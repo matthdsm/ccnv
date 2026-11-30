@@ -81,6 +81,14 @@ def _merge_vcf_contig_bounds(
     return list(seen_contigs.keys()), max_len
 
 
+def _validate_vcf_sample_name(sample_name: str) -> None:
+    """Validate that a VCF sample name is non-empty and free of tab/newline characters."""
+    if not sample_name or any(ch in sample_name for ch in ("\t", "\r", "\n")):
+        raise ValueError(
+            "sample_name must be non-empty and must not contain tabs or newlines"
+        )
+
+
 def build_vcf_header(
     contig_lengths: Mapping[str, int],
     sample_name: str,
@@ -89,8 +97,7 @@ def build_vcf_header(
     prenatal_result: FetalFractionResult | None = None,
 ) -> tuple[str, ...]:
     """Construct VCFv4.2 header lines declared with contigs, INFO, and FORMAT fields."""
-    if not sample_name:
-        raise ValueError("sample_name must be non-empty")
+    _validate_vcf_sample_name(sample_name)
 
     lines: list[str] = [
         "##fileformat=VCFv4.2",

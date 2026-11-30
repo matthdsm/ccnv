@@ -84,6 +84,7 @@ flowchart TB
     R_EXT["extract.run"] --> EX_TBL["extract.extract_sample_table"]
     R_EXT --> PQ_WS["parquet.write_sample_parquet"]
     EX_TBL --> AL_VAL["alignments.validate_alignment_inputs"]
+    AL_VAL --> TR_UNC["tracks._ensure_uncompressed_file"]
     EX_TBL --> AL_HDR["alignments.read_alignment_header"]
     EX_TBL --> AL_SCN["alignments.scan_alignment_bins"]
     EX_TBL --> EX_SB["_scan_to_buffers"]
@@ -115,6 +116,8 @@ flowchart TB
     B_REF --> R_SEX["_resolve_sexes"]
     R_SEX --> SEX_INF["sex.infer_sample_sexes / sex.infer_germline_sex_2d"]
     B_REF --> PR_FIT["prenatal.fit_prenatal_models"]
+    B_REF --> CH_FW["cohort.build_fisher_weighted_cohort"]
+    CH_FW --> REB_MOM["rebinning._coarsen_moment_channels"]
     PR_FIT --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
     PR_FIT --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
     PR_FIT --> PG_100["prenatal_grid.compute_100k_profiles"]
@@ -160,6 +163,7 @@ flowchart TB
     PR_CHRY --> PG_ANCH["prenatal_grid.resolve_chry_anchor_ff"]
     PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
     R_PRD --> S_C["predict.segment_and_call"]
+    S_C --> R_PCR["_common.partition_contig_runs"]
     S_C --> SEG_GEN["segmentation.segment_and_score_genome"]
     SEG_GEN --> SEG_PRE["_segment_and_prescore_contig"]
     SEG_PRE --> SEG_BP["_find_breakpoints"]
@@ -173,6 +177,8 @@ flowchart TB
     R_OUT --> R_BED["bed.write_bins_bed_streaming / bed.write_segments_bed_streaming"]
     R_OUT --> R_VCF["vcf.write_bins_vcf / vcf.write_segments_vcf"]
     R_OUT --> R_HTML["html.render_genome_plot"]
+    R_HTML --> HTML_VA["html._load_viewer_assets"]
+    R_HTML --> HTML_GZ["html._load_plotly_gz_b64"]
     R_HTML --> PQ_WT["parquet.write_text_atomic"]
     R_BED --> C_BGZF["_core.write_bgzf_indexed"]
     R_VCF --> C_BGZF
@@ -255,7 +261,7 @@ Stage 4 orchestrator for single-sample normalization, segmentation, CNV calling,
 - **`run(config: PredictConfig) -> PredictionOutputs`** — Executes input loading, track preloading, optional prenatal fetal fraction/SCA evaluation, branch normalization (plus male-fetus `prenatal_ffy` 5 kb `chrY` normalization via `normalize_prenatal_chry`), segmentation/calling, report emission, and prediction QC export (re-exported as `run_predict`).
 - **`load_inputs(sample_path, reference_path, *, sex, mode, fasta, threads) -> PredictionInput`** — Reads and validates reference Parquet branches and loads or extracts the sample table (rebinning in memory when sample bin size differs from the reference).
 - **`build_branch_model(inputs, branch, ref_meta)`** — Compiles a reusable `BranchModel` from loaded prediction inputs and reference metadata.
-- **`segment_and_call(bins, contig_lengths, *, penalty, z_threshold, ratio_threshold, max_blacklist_gap, threads, mode)`** — Segments normalized branches with calibrated Pelt and evaluates discrete copy-number Bayes factors (using haploid baseline ploidy `1` on `male_sex` and `prenatal_ffy`, and diploid ploidy `2` elsewhere) and dyadic BLUE Z-scores.
+- **`segment_and_call(bins, contig_lengths, *, penalty, z_threshold, ratio_threshold, max_blacklist_gap, threads, mode, prenatal_result)`** — Segments normalized branches across contiguous contig runs (`partition_contig_runs`) with calibrated PELT and evaluates discrete copy-number Bayes factors (using diploid baseline ploidy `2` on `prenatal_ffy` for concordant `("M", "M")` twins, haploid `1` on `male_sex` and singleton/`("F", "M")` `prenatal_ffy`, and diploid `2` elsewhere) and dyadic BLUE Z-scores.
 - **Internal predict helpers** — `_preload_sample_track_overrides`, `_normalize_branches_once`, `_sample_usable_from_bin_results`, `_validate_branch_contigs`, and `_validate_config` validate parameters, preload optional `--gc`/`--mappability` overrides, normalize branches once per invocation, and summarize usable autosomal bins.
 
 ## 3. Domain Models & Schema Contracts (`ccnv.models`)
@@ -417,7 +423,7 @@ The `ccnv.io` package (`src/ccnv/io/__init__.py` re-exports public readers/write
 Python wrappers around `ccnv._core` alignment readers with format detection and precondition checks.
 
 - **`alignment_format(path: Path) -> Literal["bam", "cram"]`** — Infers alignment format from file suffix and rejects unsupported extensions.
-- **`validate_alignment_inputs(path, fasta)`** — Verifies alignment file existence, CRAM `--fasta` availability, and index presence when needed.
+- **`validate_alignment_inputs(path, fasta)`** — Verifies alignment file existence, uncompressed CRAM `--fasta` availability (via `_ensure_uncompressed_file`), and index presence when needed.
 - **`read_alignment_header(path: Path, fasta: Path | None = None)`** — Validates inputs and delegates header parsing to `ccnv._core.read_alignment_header`.
 - **`scan_alignment_bins(path, contigs, bin_size, filters, *, threads, fasta, collect_bands, se_fragment_length)`** — Calls `ccnv._core.scan_alignment_bins` and translates raw tuples/arrays into a typed `ScanAlignmentResult`.
 
@@ -445,11 +451,11 @@ YAML/JSON root-list samplesheet ingestion and typed structural validation.
 Ingestion of reference FASTA GC quantiles, BigWig mappability tracks, BED GC tracks, and UCSC cytobands (including bundled GRCh38 `cytoBand_hg38.gz`).
 
 - **`load_mappability_track(path, contigs, starts, ends)`** — Loads per-bin mean mappability from a BigWig file (via `_core.scan_bigwig_means`) or interval track onto target reference bin coordinates.
-- **`load_gc_track(path, contigs, starts, ends)`** — Loads per-bin GC and valid-base fractions from a FASTA reference (computing 8-quantile GC bins via `_core.scan_fasta_gc_quantiles`), BigWig, or BED track.
+- **`load_gc_track(path, contigs, starts, ends)`** — Loads per-bin GC and valid-base fractions from a FASTA reference (computing 8-quantile GC bins via `_core.scan_fasta_gc_quantiles`), BigWig, or BED (`.bed`/`.bed.gz`/`.bed.bgz`) track.
 - **`load_cytobands_track(path, contig_lengths)`** — Parses standard UCSC cytoband BED/TSV files into ordered `Cytoband` records mapped to reference contigs.
 - **`load_default_cytobands_track(contig_lengths, *, target_contigs)`** — Returns bundled GRCh38 `Cytoband` records (optionally scoped to `target_contigs`) when at least one canonical chromosome matches exact GRCh38 base-pair length and zero canonical chromosomes conflict.
 - **`read_fasta_contigs(fasta_path, *, all_contigs)`** — Returns ordered `(contig, length)` mappings from `ccnv._core.read_fasta_contigs_core` filtered by canonical layout rules unless `all_contigs` is set, rejecting compressed inputs and enforcing `MAX_SCHEMA_CONTIGS` and `MAX_SCHEMA_COORD`.
-- **Internal track helpers** — `_has_gzip_magic`, `_bin_weighted_mean`, `_extract_contig_grid`, `_load_bigwig_intervals`, `_compute_fasta_gc`, `_load_bed_gc`, `_classify_gc_source`, `_parse_cytoband_lines`, and `_load_bundled_hg38_cytobands` handle gzip header detection, interval weighting, track format dispatch, and cached bundled cytoband loading.
+- **Internal track helpers** — `_has_gzip_magic`, `_ensure_uncompressed_file`, `_bin_weighted_mean`, `_extract_contig_grid`, `_load_bigwig_intervals`, `_compute_fasta_gc`, `_load_bed_gc`, `_classify_gc_source`, `_parse_cytoband_lines`, and `_load_bundled_hg38_cytobands` handle gzip header and uncompressed-file enforcement, interval weighting, streaming `.bgz`/`.bgzf` BED GC parsing, track format dispatch, and cached bundled cytoband loading.
 
 ## 5. Statistical Kernels (`ccnv.stats`)
 
@@ -511,8 +517,8 @@ Gap-aware compiled Rust PELT segmentation, multi-scale dyadic BLUE Z-scoring, an
 - **`estimate_dyadic_inflation(zscores, usable, *, scales, starts, ends, max_blacklist_gap)`** — Estimates scale-dependent autocorrelation inflation $\kappa(L)$ across dyadic window lengths on euchromatic arm blocks compacted across masked gaps $\le \text{max\_blacklist\_gap}$.
 - **`interpolate_dyadic_inflation(n_bins, inflation_values, *, scales)`** — Interpolates $\kappa(N)$ monotonically in $\log_2$ scale space across arbitrary segment bin spans.
 - **`segment_contig(*, contig, starts, ends, ratios, weights, contig_length, penalty, sensitivity, kappa_local, min_size, jump, max_blacklist_gap)`** — Splits euchromatic arms at masked gaps $\gt 2\text{ Mb}$, dispatches calibrated PELT segmentation to `ccnv._core.pelt_weighted_l2`, and returns segmented intervals.
-- **`segment_and_score_genome(contigs, *, penalty, sensitivity, mode, z_threshold, ratio_threshold, min_size, jump, max_blacklist_gap, threads)`** — Estimates per-contig dyadic autocorrelation inflation (after step-detrending significant segments) and segments all contigs with Gauss-Markov BLUE Z-scores and cluster-deflated discrete integer copy-number Bayes factors ($CN_0 = 2$ in germline; $CN_0 = 1$ on haploid contigs including `male_sex` and prenatal male `prenatal_ffy`).
-- **Internal segmentation helpers** — `_segment_bin_spans`, `_reduce_segment_means`, `_evaluate_integer_cn_bf`, `_as_optional_1d_f64`, `_segment_and_prescore_contig`, `_cumulative`, `_find_breakpoints`, `_validate_inputs`, and `_split_blacklist_gaps` manage prefix sums, gap splitting, compiled Rust PELT dispatch via `ccnv._core.pelt_weighted_l2`, and $K_{\text{eff}}$-adjusted Negative-Binomial Bayes-factor calculation.
+- **`segment_and_score_genome(contigs, *, penalty, sensitivity, mode, z_threshold, ratio_threshold, min_size, jump, max_blacklist_gap, threads)`** — Clamps extreme per-bin precision weights (`1e12`), estimates per-contig dyadic autocorrelation inflation (after step-detrending significant segments), sanitizes non-finite Z-scores before genome-wide BH-FDR accumulation, and segments all contigs with Gauss-Markov BLUE Z-scores and cluster-deflated discrete integer copy-number Bayes factors ($CN_0 = 2$ on diploid branches and concordant `MM` twin `prenatal_ffy`; $CN_0 = 1$ with `0`/`1`/`2`/`3`/`4+` states on haploid `male_sex` and singleton/`FM` `prenatal_ffy`, retaining significant $q \le 0.05$ prenatal `chrY` intermediate mosaic losses with `call = "loss"` and `copy_number = None`).
+- **Internal segmentation helpers** — `_PreScoredSegment`, `_segment_bin_spans`, `_reduce_segment_means`, `_evaluate_integer_cn_bf`, `_as_optional_1d_f64`, `_segment_and_prescore_contig`, `_cumulative`, `_find_breakpoints`, `_validate_inputs`, and `_split_blacklist_gaps` manage prefix sums, gap splitting, compiled Rust PELT dispatch via `ccnv._core.pelt_weighted_l2`, and $K_{\text{eff}}$-adjusted Negative-Binomial Bayes-factor calculation.
 
 ### `ccnv.stats.prenatal_math` (`src/ccnv/stats/prenatal_math.py`)
 
@@ -573,8 +579,8 @@ Vectorized coordinate alignment, bin exposure calculation, interval overlap aggr
 
 In-memory sample buffer rebinning across matching contig layouts.
 
-- **`rebin_sample_buffers(bufs, target_bin_size)`** — Rebins `SampleBuffers` and updates `SampleMetadata`; preserves all 7 fragmentomic channels on integer-multiple coarsening and zeros fragmentomic channels plus drops `ccnv.fragmentomics` metadata on non-nested grids.
-- **`_validate_target_bin_size`** — Internal guard requiring strictly positive target bin sizes.
+- **`rebin_sample_buffers(bufs, target_bin_size)`** — Rebins `SampleBuffers` and updates `SampleMetadata` (saturating `uint32` channels at `uint32` max without wraparound); preserves all 7 fragmentomic channels on integer-multiple coarsening and zeros fragmentomic channels plus drops `ccnv.fragmentomics` metadata on non-nested grids.
+- **Internal rebinning helpers** — `_validate_rebin_target`, `_saturate_u32`, `_nested_reduceat_indices`, `_non_nested_count_coarsen`, and `_coarsen_moment_channels` validate target bin sizes, saturate `uint32` narrowing on in-memory `SampleBuffers`, and coarsen the 5 Fisher moment channels into a dedicated `uint64`/`float64` tuple without `uint32` wraparound.
 
 ### `ccnv.features.cohort` (`src/ccnv/features/cohort.py`)
 
@@ -589,7 +595,7 @@ Cohort loading, rebinning harmonization, DESeq2 depth normalization, low-coverag
 - **`validate_cohort(tables, paths, target_bin_size)`** — Enforces homogeneous paired-end vs single-end layouts and target bin compatibility across in-memory cohort tables.
 - **`rebin_cohort(cohort, target_bin_size)`** — Coarsens an entire cohort in memory to a larger `target_bin_size` (e.g., 5 kb to 100 kb).
 - **`cohort_from_fasta(contigs_dict, bin_size)`** — Builds a uniform flat-depth synthetic 0-sample `Cohort` directly from FASTA contig dimensions.
-- **Internal cohort helpers** — `_encode_contig_ids`, `_finalize_frag_covariates`, `_extract_streamed_sample`, `_read_cohort_sample`, `_read_and_extract_sample`, and `_weighted_sample_summary` handle streaming extraction, sample alignment, and per-sample summary moments.
+- **Internal cohort helpers** — `_StreamedSample`, `_CohortAccumulator`, `_encode_contig_ids`, `_finalize_frag_covariates`, `_extract_streamed_sample`, `_read_cohort_sample`, `_read_and_extract_sample`, `_weighted_channel_moments`, `_weighted_sample_summary`, and `_read_pruned_fisher_summary` handle streaming extraction, sample alignment, and per-sample summary moments.
 
 ### `ccnv.features.covariates` (`src/ccnv/features/covariates.py`)
 
@@ -654,19 +660,21 @@ Coarse 100 kb autosomal/sex grid construction and covariate coarsening for prena
 - **`fit_sample_gc_exponent(counts, exposure, mappability, gc_mult, auto_mask)`** — Fits a sample-specific log-linear GC exponent $\hat{\beta}_{\text{GC}} \in [-3.0, 3.0]$ across usable autosomal 5 kb bins via zero-inclusive 12-step damped 1D Newton-Raphson exact Poisson profile MLE.
 - **`compute_5k_msy_exposure(bufs, bufs_5k, reference_table, ffy_ref, ffy_bin, ffy_align, roles, overrides, min_mappability)`** — Computes per-bin 5 kb diploid-equivalent MSY exposure across `prenatal_ffy` rows (incorporating $\hat{\beta}_{\text{GC}}$) and usable autosomal bin count.
 - **`resolve_ffy_bin_size(reference_table, ffy_ref_s, ffy_ref_e, fallback)`** — Resolves the 5 kb reference bin size from `ReferenceMetadata` or `prenatal_ffy` interval spans.
-- **`prepare_5k_msy_sample(sample, reference_table, ffy_ref, clean_msy_bins)`** — Coerces and rebins a sample to the 5 kb `prenatal_ffy` grid and resolves aligned MSY counts and clean MSY bin indices.
+- **`PreparedMSYSample`** — Dataclass storing 5 kb sample buffers, source `reference_table` and `clean_msy_bins` cache keys, aligned `prenatal_ffy` coordinates, clean MSY bin indices, contig roles, and cached 5 kb MSY exposures.
+- **`prepare_5k_msy_sample(sample, reference_table, ffy_ref, clean_msy_bins)`** — Coerces and rebins a sample to the 5 kb `prenatal_ffy` grid and returns a `PreparedMSYSample` with aligned MSY counts and clean MSY bin indices.
 - **`shrink_msy_bin_yield(c_m_sum, e_bg_sum, e_f1_sum, eta_raw)`** — Retains per-bin empirical male MSY yields across significant 3-bin rolling-window shifts, replaces remaining bins with their median yield, and normalizes by the arithmetic mean.
 - **`estimate_msy_bio_dispersion(msy_counts, msy_exposure, clean_idx, lambda_bg, ffy_null_mean, male_mask, male_ff, kappa_cal)`** — Estimates Empirical Bayes `s0_sq`-pivoted, winsorized `squeeze_var`-moderated natural-$\log^2$ MSY biological overdispersion across $\ge 3$ valid male training samples on `clean_idx` (returning finite zeros on $\lt 3$-male cohorts).
 - **`resolve_chry_anchor_ff(c_u, e_u, lam_bg_u, eta_u, kappa_cal, pm, prenatal_result)`** — Resolves a LOCO-guarded 1-copy fetal fraction and uncertainty for `chrY` normalization, scaling the base anchor to `male_ff` (bounded by `active_ff`) for `("F", "M")` twin pregnancies, returning the base anchor directly when `sca.call != "XY"` (such as `47,XYY`) or `FFY` is unavailable, and switching to intact-arm 80 kb MSY blocks or off-`chrY` fused fetal fraction when `sca.call == "XY"` and `FFY` diverges under large `chrY` CNVs.
+- **Internal prenatal grid helpers** — `_build_cohort_5k_msy_exposure` and `_project_100k_auto_features` compute cohort-wide 5 kb MSY exposures and project 100 kb autosomal PCA features.
 
 ### `ccnv.features.prenatal` (`src/ccnv/features/prenatal.py`)
 
 High-level prenatal reference training and single-sample inference orchestration.
 
 - **`fit_prenatal_models(sample_tables, entries, *, prenatal_bin_size, cohort_gc, cohort_mappability, cohort_n_mask, min_mappability, autosomes, sex_contigs, sex_signal_contig, seed)`** — Trains `FFY` (5 kb `chrY` MSY MLE with empirical per-bin male efficiency in `null_mean` and female-anchored `yfrac_threshold`), `FFA` (100 kb full-cohort PCA + logit ensemble with nested 5-fold CV `sigma_ffa`), forward `FFX`, fragmentomic deconvolution + Fisher weighting + `FF_size`, 4D SCA classifier, and `PrenatalModelMetadata`.
-- **`predict_prenatal(sample, reference_table, prenatal_meta, *, min_ff_warning, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability, twins)`** — Evaluates `FFY`, `FFX`, `FFA`, and `FF_size`, classifies karyotype via `classify_sca_ray_4d` (omitting `ffy=None` when `fetal_sex != "M"`) and twin stoichiometry via `classify_twin_pregnancy`, fuses `active_ff` via Student-$t_4$ IRLS, and synthesizes normalized prenatal diagnostic metrics.
-- **`normalize_prenatal_chry(sample, reference_table, prenatal_meta, prenatal_result, *, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability)`** — Normalizes 5 kb clean MSY `chrY` bins from `prenatal_ffy` for male-fetus (`fetal_sex == "M"`) prenatal samples against the FF-calibrated 1-copy Poisson baseline $\hat{\lambda}_b = e_b(s_{\text{bg}}\lambda_{\text{bg}, b} + \eta_b\frac{f}{2\kappa_{\text{cal}}})$ with Jensen-debiased $\log_2$ ratios, independent `bio_dispersion` plus deviance-floored shot variance (`apply_lower_tail_deviance_floor`), and propagated FF baseline variance (returning `None` for female fetuses).
-- **Internal prenatal helpers** — `_evaluate_sca_and_active_ff` and `_compute_effective_ff` coordinate 4D SCA ray evaluation and active fetal fraction fallback logic.
+- **`predict_prenatal(sample, reference_table, prenatal_meta, *, min_ff_warning, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability, twins, prepared_msy)`** — Evaluates `FFY`, `FFX`, `FFA`, and `FF_size` (reusing pre-aligned `prepared_msy` when supplied), classifies karyotype via `classify_sca_ray_4d` (omitting `ffy=None` when `fetal_sex != "M"`) and twin stoichiometry via `classify_twin_pregnancy`, fuses `active_ff` via Student-$t_4$ IRLS, and synthesizes normalized prenatal diagnostic metrics.
+- **`normalize_prenatal_chry(sample, reference_table, prenatal_meta, prenatal_result, *, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability, prepared_msy)`** — Normalizes 5 kb clean MSY `chrY` bins from `prenatal_ffy` for male-fetus (`fetal_sex == "M"`) prenatal samples (reusing `prepared_msy` when supplied) against the FF-calibrated 1-copy Poisson baseline $\hat{\lambda}_b = e_b(s_{\text{bg}}\lambda_{\text{bg}, b} + \eta_b\frac{f}{2\kappa_{\text{cal}}})$ with Jensen-debiased $\log_2$ ratios, independent `bio_dispersion` plus deviance-floored shot variance (`apply_lower_tail_deviance_floor`), and propagated FF baseline variance (returning `None` for female fetuses).
+- **Internal prenatal helpers** — `_check_ref_cols`, `_sca_channels`, `_evaluate_sca_and_active_ff`, `_resolve_msy`, `_prepare_prenatal_msy`, `_opt_arr_eq`, `_ensure_msy_exposure`, and `_compute_effective_ff` validate reference columns, reuse input-keyed 5 kb MSY sample alignments and exposures, and coordinate 4D SCA ray evaluation and active fetal fraction fallback logic.
 
 ### `ccnv.features.prenatal_origin` (`src/ccnv/features/prenatal_origin.py`)
 
@@ -753,17 +761,17 @@ Streaming single-pass BGZF + tabix/CSI BED writers for bins, segments, and calls
 
 VCFv4.2 header generation and streaming variant record serialization (`<DEL>`, `<DUP>`, and bin records).
 
-- **`build_vcf_header(contig_lengths, sample_name, record_type, extra_contigs, prenatal_result)`** — Constructs a VCFv4.2 header with `##contig` lengths, `INFO`/`FORMAT` tags, symbolic `ALT` alleles, and prenatal origin fields when applicable.
+- **`build_vcf_header(contig_lengths, sample_name, record_type, extra_contigs, prenatal_result)`** — Constructs a VCFv4.2 header with `##contig` lengths, `INFO`/`FORMAT` tags, symbolic `ALT` alleles, and prenatal origin fields when applicable; raises `ValueError` if `sample_name` is empty or contains a tab, carriage return, or newline.
 - **`write_vcf_streaming(gz_path, header_lines, body_chunks, contig_names, max_contig_len, *, threads)`** — Streams naturally ordered variant records through `write_bgzf_atomic` with `vcf` preset indexing.
 - **`write_bins_vcf(gz_path, header, results, sample_name, *, contig_lengths, threads)`** — Emits opt-in bin-level VCFv4.2 output (`_bins.vcf.gz`) when `--bins-vcf` is set.
 - **`write_segments_vcf(gz_path, header, results, sample_name, *, calls_only, is_prenatal, contig_lengths, threads, segments_df)`** — Emits called CNV events (`_calls.vcf.gz`) or all segmented regions (`_segments.vcf.gz`) into VCFv4.2.
-- **Internal VCF helpers** — `_fmt_vcf_float_expr`, `_extract_header_contigs`, and `_merge_vcf_contig_bounds` format float expressions and merge VCF contig header lengths.
+- **Internal VCF helpers** — `_validate_vcf_sample_name`, `_fmt_vcf_float_expr`, `_extract_header_contigs`, and `_merge_vcf_contig_bounds` validate `#CHROM` sample identifiers, format float expressions, and merge VCF contig header lengths.
 
-### `ccnv.report.html` (`src/ccnv/report/html.py`, `src/ccnv/report/templates/genome_plot.html.j2`)
+### `ccnv.report.html` (`src/ccnv/report/html.py`, `src/ccnv/report/templates/genome_plot.html.j2`, `src/ccnv/report/templates/genome_plot.css`, `src/ccnv/report/templates/aberrations_table.js`, `src/ccnv/report/templates/genome_plot_viewer.js`)
 
-Interactive Plotly genome browser generation with M4 viewport-faithful bin decimation and optional UCSC cytoband ideogram tracks.
+Self-contained offline Plotly genome browser generation (embedding bundled `plotly-gl2d-2.35.2.min.js.gz` inflated client-side via `DecompressionStream` and decomposed CSS/JS viewer assets) with M4 viewport-faithful bin decimation and optional UCSC cytoband ideogram tracks.
 
 - **`encode_b64(array)`** — Compacts typed numeric arrays as base64-encoded binary buffers for compact HTML embedding.
-- **`decimate_bins_m4(x, y, z, *, max_points, z_preserve)`** — Applies M4 (min, max, first, last per pixel bucket) decimation per contig so full-genome interactive traces stay fast while preserving extreme peaks and troughs.
-- **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, high-contrast prenatal discordant highlights, optional cytoband tracks, and prenatal/QC header cards, then renders `genome_plot.html.j2` atomically to `<prefix>_plot.html`.
-- **Internal HTML helpers** — `_get_template`, `_first_per_bucket`, `_map_contigs_to_indices`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 caching, M4 bucket indexing, and JSON-safe float sanitization.
+- **`decimate_bins_m4(x, y, z, *, max_points, z_preserve)`** — Applies bounded M4 (`first`, `argmin`, `argmax`, `last` per bucket) and $\vert z \vert$-outlier decimation (`<= max_points`, default `DEFAULT_MAX_PLOT_BINS = 48_000`) across cumulative genome coordinates so full-genome interactive traces stay fast while preserving extreme peaks and troughs.
+- **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, interactive aberrations table metadata (`segment_cns`, `segment_qvals`, and prenatal `segment_mosaic_fracs`), high-contrast prenatal discordant highlights, optional cytoband tracks, and prenatal/QC header cards, then renders `genome_plot.html.j2` (with cached viewer CSS/JS assets via `_load_viewer_assets` and base64 `PLOTLY_BUNDLE_RESOURCE` at `PLOTLY_VERSION`) atomically to `<prefix>_plot.html`.
+- **Internal HTML helpers** — `_get_template`, `_load_viewer_assets`, `_load_plotly_gz_b64`, `_first_per_bucket`, `_map_contigs_to_indices`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 shell, decomposed CSS/JS asset, and gzipped Plotly bundle caching, M4 bucket indexing, and JSON-safe float sanitization.

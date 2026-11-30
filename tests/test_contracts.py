@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import ast
+import gzip
+import hashlib
 import importlib.resources
 import io
 import os
 import shutil
 import stat
 import subprocess
+import sys
+import tarfile
 import tempfile
 import tokenize
 import tomllib
@@ -22,6 +26,8 @@ import ccnv._core as core_mod
 import ccnv.features.fragmentomics as ff_mod
 import ccnv.models as models_mod
 import ccnv.predict as pred_mod
+import ccnv.report as report_mod
+import ccnv.report.html as html_mod
 from ccnv import stats
 from ccnv._core import FRAG_BAND_EDGES, GC_QUANTILE_EDGES
 from ccnv.io.tracks import _load_bundled_hg38_cytobands
@@ -84,7 +90,7 @@ class TestPackagingContracts(unittest.TestCase):
     def test_ci_preserves_action_versions_and_expands_multiarch_matrix(self) -> None:
         ci = (self.repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("actions/checkout@v7", ci)
-        self.assertIn("actions/setup-python@v6", ci)
+        self.assertIn("actions/setup-python@v7", ci)
         self.assertIn("PyO3/maturin-action@v1", ci)
         self.assertIn("actions/upload-artifact@v7", ci)
         self.assertIn("actions/download-artifact@v8", ci)
@@ -111,6 +117,11 @@ class TestPackagingContracts(unittest.TestCase):
                     self.assertNotIn("github.event.release", run_cmd)
         self.assertIn('IS_PRERELEASE}" != "true"', ci)
 
+        self.assertEqual(ci_yaml["jobs"]["wheel"]["permissions"], {"contents": "read"})
+        release_job = ci_yaml["jobs"]["publish-release"]
+        self.assertEqual(release_job["needs"], "wheel")
+        self.assertEqual(release_job["permissions"], {"contents": "write"})
+
         pypi_job = ci_yaml["jobs"]["publish-pypi"]
         self.assertEqual(pypi_job["needs"], "wheel")
         self.assertIn("!github.event.release.prerelease", str(pypi_job["if"]))
@@ -128,6 +139,8 @@ class TestPackagingContracts(unittest.TestCase):
         for doc_rel in ("README.md", "docs/index.md"):
             doc_txt = (self.repo_root / doc_rel).read_text(encoding="utf-8")
             self.assertIn("https://img.shields.io/pypi/v/ccnv.svg", doc_txt)
+            self.assertIn("https://zenodo.org/badge/github/1340649924.svg", doc_txt)
+            self.assertIn("https://doi.org/10.5281/zenodo.24390872", doc_txt)
             self.assertIn("### PyPI (pip / uv)", doc_txt)
             self.assertIn("pip install ccnv", doc_txt)
             self.assertIn("uv tool install ccnv", doc_txt)
@@ -188,27 +201,129 @@ class TestPackagingContracts(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1)
 
+    def test_bundled_plotly_gz_resource_packaged_inside_ccnv_report(self) -> None:
+        for mod in (report_mod, html_mod):
+            self.assertNotIn("PLOTLY_CDN_URL", mod.__all__)
+            self.assertFalse(hasattr(mod, "PLOTLY_CDN_URL"))
+            self.assertIn("PLOTLY_VERSION", mod.__all__)
+            self.assertIn("PLOTLY_BUNDLE_RESOURCE", mod.__all__)
+        self.assertEqual(report_mod.PLOTLY_VERSION, "2.35.2")
+        self.assertEqual(
+            report_mod.PLOTLY_BUNDLE_RESOURCE, "plotly-gl2d-2.35.2.min.js.gz"
+        )
+        resource = importlib.resources.files("ccnv.report").joinpath(
+            report_mod.PLOTLY_BUNDLE_RESOURCE
+        )
+        self.assertTrue(resource.is_file())
+        raw_gz = resource.read_bytes()
+        self.assertEqual(len(raw_gz), 633_533)
+        self.assertEqual(
+            hashlib.sha256(raw_gz).hexdigest(),
+            "4f607ada986c8a6655d14ac5344c917b14418650ce7713e97338ffbb0f6ac9ea",
+        )
+        js_text = gzip.decompress(raw_gz).decode("utf-8")
+        self.assertTrue(
+            js_text.startswith(
+                "/*!\n * plotly.js (gl2d - minified) v2.35.2\n"
+                " * Copyright 2012-2024, Plotly, Inc."
+            )
+        )
+        self.assertIn("Permission is hereby granted, free of charge", js_text)
+        git_bin = shutil.which("git")
+        if git_bin is not None and (self.repo_root / ".git").exists():
+            proc = subprocess.run(
+                [
+                    git_bin,
+                    "check-ignore",
+                    "-q",
+                    "src/ccnv/report/plotly-gl2d-2.35.2.min.js.gz",
+                ],
+                cwd=self.repo_root,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+
+    def test_sdist_manifest_includes_runtime_assets_and_excludes_repo_bloat(
+        self,
+    ) -> None:
+        maturin_bin = Path(sys.executable).with_name("maturin")
+        if not maturin_bin.is_file():
+            self.skipTest(f"maturin binary not found next to {sys.executable}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proc = subprocess.run(
+                [str(maturin_bin), "sdist", "--out", tmpdir],
+                cwd=self.repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                self.fail(
+                    f"maturin sdist failed (exit {proc.returncode}):\n"
+                    f"{proc.stdout}\n{proc.stderr}"
+                )
+            tarballs = list(Path(tmpdir).glob("*.tar.gz"))
+            self.assertEqual(len(tarballs), 1)
+            with tarfile.open(tarballs[0], "r:gz") as tf:
+                rel_members = {
+                    name.split("/", 1)[1] for name in tf.getnames() if "/" in name
+                }
+
+        for required_rel in (
+            "src/ccnv/report/plotly-gl2d-2.35.2.min.js.gz",
+            "src/ccnv/report/templates/genome_plot.html.j2",
+            "src/ccnv/report/templates/genome_plot.css",
+            "src/ccnv/report/templates/aberrations_table.js",
+            "src/ccnv/report/templates/genome_plot_viewer.js",
+            "src/ccnv/io/cytoBand_hg38.gz",
+        ):
+            self.assertIn(required_rel, rel_members)
+
+        for forbidden_prefix in ("tests/", "docs/", "galaxy/"):
+            leaked = sorted(m for m in rel_members if m.startswith(forbidden_prefix))
+            self.assertEqual(
+                leaked,
+                [],
+                f"sdist leaked excluded directory {forbidden_prefix!r}: {leaked}",
+            )
+        for forbidden_file in ("pixi.lock", "src/ccnv/report/README.md"):
+            self.assertNotIn(forbidden_file, rel_members)
+
 
 class TestRepositoryCodebaseContracts(unittest.TestCase):
     def setUp(self) -> None:
         self.repo_root = Path(__file__).resolve().parent.parent
 
     def test_repository_line_count_invariants(self) -> None:
+        skipped_dirs = {
+            ".pixi",
+            "target",
+            "site",
+            ".git",
+            ".pytest_cache",
+            "dist",
+            "build",
+            ".ruff_cache",
+            ".cache",
+            "__pycache__",
+            ".venv",
+        }
+        checked_suffixes = {".py", ".rs", ".j2", ".js", ".css"}
         long_files: list[tuple[str, int]] = []
 
-        for base_dir in ("src", "tests", "scripts"):
-            for py_path in (self.repo_root / base_dir).glob("**/*.py"):
-                line_count = len(py_path.read_text(encoding="utf-8").splitlines())
+        for root, dirnames, filenames in os.walk(self.repo_root):
+            dirnames[:] = sorted(d for d in dirnames if d not in skipped_dirs)
+            root_path = Path(root)
+            for filename in sorted(filenames):
+                file_path = root_path / filename
+                if file_path.suffix not in checked_suffixes or not file_path.is_file():
+                    continue
+                line_count = len(file_path.read_text(encoding="utf-8").splitlines())
                 if line_count >= 1_000:
                     long_files.append(
-                        (str(py_path.relative_to(self.repo_root)), line_count)
+                        (file_path.relative_to(self.repo_root).as_posix(), line_count)
                     )
-        for rs_path in (self.repo_root / "crates").glob("**/*.rs"):
-            line_count = len(rs_path.read_text(encoding="utf-8").splitlines())
-            if line_count >= 1_000:
-                long_files.append(
-                    (str(rs_path.relative_to(self.repo_root)), line_count)
-                )
 
         self.assertEqual(
             long_files,

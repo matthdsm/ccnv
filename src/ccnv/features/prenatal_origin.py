@@ -515,6 +515,16 @@ def annotate_prenatal_origin_and_lod(
 
     mu_f = max(float(mu_fetal_w), 1e-4)
     mu_m = max(float(mu_maternal_w), 1e-4)
+
+    def _eff_to_bio_ff(raw_eff: float) -> float:
+        if raw_eff <= 0.0:
+            return 0.0
+        if raw_eff > 1.0:
+            return float("inf")
+        if abs(mu_f - mu_m) > 1e-9:
+            return float((raw_eff * mu_m) / ((1.0 - raw_eff) * mu_f + raw_eff * mu_m))
+        return float(raw_eff)
+
     f_eff = float(
         np.clip((f_act * mu_f) / ((1.0 - f_act) * mu_m + f_act * mu_f), 0.0, 0.60)
     )
@@ -563,13 +573,8 @@ def annotate_prenatal_origin_and_lod(
         exp_xy_hemi = (
             math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff)) if f_min_eff > 0.0 else 0.0
         )
-        imp_xy_eff = 2.0 * abs(2.0**xy_loss_base - 1.0)
-        imp_xy = (
-            (imp_xy_eff * mu_m)
-            / max((1.0 - imp_xy_eff) * mu_f + imp_xy_eff * mu_m, 1e-12)
-            if (imp_xy_eff < 0.9999 and abs(mu_f - mu_m) > 1e-9)
-            else imp_xy_eff
-        )
+        xy_clamped = min(20.0, max(-20.0, xy_loss_base))
+        imp_xy = _eff_to_bio_ff(2.0 * abs(2.0**xy_clamped - 1.0))
         if abs(xy_loss_base) >= 0.5 * abs(exp_xy_hemi) and imp_xy <= max(
             2.5 * f_act, f_act + 0.15
         ):
@@ -590,6 +595,7 @@ def annotate_prenatal_origin_and_lod(
         ratio_rel = seg.ratio
         exp_rel = 0.0
 
+        r_obs_rel = 1.0
         if is_y:
             whole_y_call = (
                 seg.call is not None
@@ -610,9 +616,10 @@ def annotate_prenatal_origin_and_lod(
                 and seg.call is not None
                 and seg.call in x_base_by_dir
             ):
-                r_dir_base = 2.0 ** x_base_by_dir[seg.call]
+                r_dir_base = 2.0 ** min(20.0, max(-20.0, x_base_by_dir[seg.call]))
+                r_seg_clamped = 2.0 ** min(20.0, max(-20.0, seg.ratio))
                 is_focal_x_dev = seg.bin_count < 0.25 * total_x_bins and abs(
-                    2.0**seg.ratio - r_dir_base
+                    r_seg_clamped - r_dir_base
                 ) > max(1e-4, 0.25 * abs(1.0 - r_dir_base))
                 whole_x_call = not is_focal_x_dev
             fetal_baseline_cn = (
@@ -643,20 +650,18 @@ def annotate_prenatal_origin_and_lod(
             exp_val = base_offset + exp_rel
             expected_ratio = float(exp_val)
 
-            r_obs_rel = 2.0**ratio_rel
+            clamped_rel = (
+                min(20.0, max(-20.0, ratio_rel)) if not math.isnan(ratio_rel) else 0.0
+            )
+            r_obs_rel = 2.0**clamped_rel
             delta_r = abs(r_obs_rel - 1.0)
-            implied_eff = (
+            raw_imp_eff = (
                 (2.0 * delta_r) / (1.0 + delta_r)
                 if fetal_baseline_cn == 1
                 else 2.0 * delta_r
             )
-            if implied_eff < 0.9999 and abs(mu_f - mu_m) > 1e-9:
-                imp_val = float(
-                    (implied_eff * mu_m)
-                    / max((1.0 - implied_eff) * mu_f + implied_eff * mu_m, 1e-12)
-                )
-            else:
-                imp_val = float(implied_eff)
+            raw_imp_bio = _eff_to_bio_ff(raw_imp_eff)
+            imp_val = min(1.0, max(0.0, raw_imp_bio))
             implied_ff = imp_val
 
             if is_gonosome and is_aneuploid:
@@ -667,7 +672,7 @@ def annotate_prenatal_origin_and_lod(
                     sca_call == "XY"
                     and seg.call == "loss"
                     and abs(seg.ratio) >= 0.5 * abs(exp_val)
-                    and imp_val <= max(2.5 * f_act, f_act + 0.15)
+                    and raw_imp_bio <= max(2.5 * f_act, f_act + 0.15)
                 ):
                     concordant_xy_whole_x = True
                 else:
@@ -676,7 +681,7 @@ def annotate_prenatal_origin_and_lod(
             elif has_call and abs(ratio_rel) < 0.5 * abs(exp_rel):
                 discordant = True
                 reason = "SUB_FETAL_RATIO"
-            elif has_call and imp_val > max(2.5 * f_act, f_act + 0.15):
+            elif has_call and raw_imp_bio > max(2.5 * f_act, f_act + 0.15):
                 discordant = True
                 reason = "SUPER_FETAL_RATIO"
 
@@ -700,7 +705,7 @@ def annotate_prenatal_origin_and_lod(
                     and not concordant_xy_whole_x
                     and reason != "SCA_DISCORDANT"
                 ):
-                    r_obs = 2.0**ratio_rel
+                    r_obs = r_obs_rel
                     is_gain = (
                         ratio_rel >= 0.0
                         if ratio_rel != seg.ratio

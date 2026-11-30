@@ -11,6 +11,7 @@ from ccnv._core import (
 from ccnv._core import (
     scan_alignment_bins as _scan_alignment_bins_core,
 )
+from ccnv.io.tracks import _ensure_uncompressed_file
 from ccnv.models import AlignmentError, ReadFilters, ScanAlignmentResult
 
 __all__ = [
@@ -46,28 +47,16 @@ def validate_alignment_inputs(
             "Pass --fasta /path/to/reference.fa."
         )
     if resolved_fasta is not None:
-        gz_exts = {".gz", ".bgz", ".bgzf"}
-        if (
-            resolved_fasta.suffix.lower() in gz_exts
-            or resolved_fasta.resolve().suffix.lower() in gz_exts
-        ):
-            raise AlignmentError(
+        label = "CRAM reference FASTA" if fmt == "cram" else "reference FASTA"
+        resolved_fasta = _ensure_uncompressed_file(
+            resolved_fasta,
+            compressed_msg=(
                 f"compressed reference FASTA {resolved_fasta} is not supported; "
                 "pass an uncompressed FASTA."
-            )
-        if not resolved_fasta.is_file():
-            label = "CRAM reference FASTA" if fmt == "cram" else "reference FASTA"
-            raise AlignmentError(f"{label} not found: {resolved_fasta}")
-        try:
-            with resolved_fasta.open("rb") as fh:
-                is_gzip = fh.read(2) == b"\x1f\x8b"
-        except OSError:
-            is_gzip = False
-        if is_gzip:
-            raise AlignmentError(
-                f"compressed reference FASTA {resolved_fasta} is not supported; "
-                "pass an uncompressed FASTA."
-            )
+            ),
+            missing_msg=f"{label} not found: {{path}}",
+            compressed_exc=AlignmentError,
+        )
 
     if not resolved.is_file():
         raise AlignmentError(f"alignment not found: {resolved}")

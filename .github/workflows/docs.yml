@@ -18,13 +18,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7.1.0
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
-          python-version: "3.14"
-      - name: Install Zensical
-        run: pip install zensical
+          environments: docs
+          cache: true
+          frozen: true
       - name: Build documentation site
-        run: zensical build --clean --strict
+        run: pixi run -e docs docs-build
       - name: Upload artifact
         if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
         uses: actions/upload-pages-artifact@v5
