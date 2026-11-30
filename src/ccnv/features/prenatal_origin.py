@@ -613,7 +613,7 @@ def annotate_prenatal_origin_and_lod(
                 r_dir_base = 2.0 ** x_base_by_dir[seg.call]
                 is_focal_x_dev = seg.bin_count < 0.25 * total_x_bins and abs(
                     2.0**seg.ratio - r_dir_base
-                ) > max(0.01, 0.25 * abs(1.0 - r_dir_base))
+                ) > max(1e-4, 0.25 * abs(1.0 - r_dir_base))
                 whole_x_call = not is_focal_x_dev
             fetal_baseline_cn = (
                 1

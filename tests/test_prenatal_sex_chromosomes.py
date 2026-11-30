@@ -241,6 +241,70 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
         self.assertAlmostEqual(ann[1].implied_ff or 0.0, ff, places=4)
         self.assertEqual(ann[1].origin_call, "FETAL_CONSTITUTIONAL")
 
+    def test_low_1pct_ff_focal_deletion_inside_xy_whole_chrx_loss_reaches_origin(
+        self,
+    ) -> None:
+        ff = 0.01
+        r_hemi = math.log2(1.0 - 0.5 * ff)
+        r_dmd = math.log2(1.0 - ff)
+        xp_left = SegmentResult(
+            "chrX", 0, 25_000_000, r_hemi, -6.0, 4000.0, 5_000, "loss"
+        )
+        seg_dmd = SegmentResult(
+            "chrX", 25_000_000, 27_000_000, r_dmd, -7.0, 8000.0, 400, "loss"
+        )
+        xp_right = SegmentResult(
+            "chrX", 27_000_000, 58_500_000, r_hemi, -7.0, 5000.0, 6_300, "loss"
+        )
+        xq = SegmentResult(
+            "chrX", 61_600_000, 156_040_895, r_hemi, -12.0, 12_000.0, 18_889, "loss"
+        )
+        phi_x = ff / (2.0 - ff)
+        b_hemi = np.round(300.0 * (phi_x * self.p_f + (1.0 - phi_x) * self.p_m)).astype(
+            np.uint32
+        )
+        b_dmd = np.round(5000.0 * self.p_m).astype(np.uint32)
+        ps = BandPrefixSums(
+            np.vstack([b_hemi, b_dmd, b_hemi, b_hemi]),
+            np.zeros(4, dtype=np.int16),
+            ("chrX",),
+            np.array([0, 25_000_000, 27_000_000, 61_600_000], dtype=np.int64),
+            np.array([25_000_000, 27_000_000, 58_500_000, 156_040_895], dtype=np.int64),
+        )
+        from unittest.mock import patch
+
+        import ccnv.features.prenatal_origin as po_mod
+
+        seen_kwargs: list[dict[str, object]] = []
+        orig_fn = po_mod.classify_segment_origin_5state
+
+        def _spy_origin(*args: object, **kwargs: object) -> object:
+            seen_kwargs.append(dict(kwargs))
+            return orig_fn(*args, **kwargs)
+
+        with patch.object(
+            po_mod, "classify_segment_origin_5state", side_effect=_spy_origin
+        ):
+            ann, _ = annotate_prenatal_origin_and_lod(
+                (xp_left, seg_dmd, xp_right, xq),
+                prefix_sums=ps,
+                p_fetal_density=self.p_f,
+                p_maternal_density=self.p_m,
+                active_ff=ff,
+                active_ff_se=0.002,
+                sca_call="XY",
+            )
+        self.assertEqual(len(seen_kwargs), 1)
+        self.assertEqual(seen_kwargs[0]["fetal_baseline_cn"], 1)
+        for base_seg in (ann[0], ann[2], ann[3]):
+            self.assertFalse(base_seg.discordant)
+            self.assertIsNone(base_seg.discordance_reason)
+            self.assertIsNone(base_seg.origin_call)
+        self.assertFalse(ann[1].discordant)
+        self.assertAlmostEqual(ann[1].expected_ratio or 0.0, r_dmd, places=6)
+        self.assertAlmostEqual(ann[1].implied_ff or 0.0, ff, places=4)
+        self.assertIsNotNone(ann[1].origin_call)
+
     def test_classify_segment_origin_5state_validates_fetal_baseline_cn(self) -> None:
         k = np.ones(NUM_FRAG_BANDS, dtype=np.float64) * 10.0
         bad_values: tuple[int, ...] = (0, 3, True)

@@ -323,10 +323,12 @@ def _render_cheetah_lines(
     return idx
 
 
-def _render_cheetah_command(xml_name: str, context: dict[str, object]) -> str:
+def _render_cheetah_command(
+    xml_name: str, context: dict[str, object], *, xml_dir: Path = _GALAXY_DIR
+) -> str:
     """Expand XML macros/tokens and evaluate Cheetah directives in <command>."""
     tokens, xml_macros = _load_macros()
-    root = ET.parse(_GALAXY_DIR / xml_name).getroot()
+    root = ET.parse(xml_dir / xml_name).getroot()
     _expand_macros_in_tree(root, xml_macros)
     cmd_el = root.find("command")
     if cmd_el is None or cmd_el.text is None:
@@ -959,8 +961,13 @@ class TestGalaxyToolSuite(unittest.TestCase):
 
             bad_work = Path(tmpdir) / "work_multiline_if"
             bad_work.mkdir()
-            bad_lines = ["if [ -f ref.fa ]", "then", "    ccnv ref-qc ref.ccnv", "fi"]
-            bad_cmd = " ".join(line.strip() for line in bad_lines).strip() + "\n"
+            (Path(tmpdir) / "bad_tool.xml").write_text(
+                "<tool><command><![CDATA[\n"
+                "if [ -f ref.fa ]\nthen\n    ccnv ref-qc ref.ccnv\nfi\n"
+                "]]></command></tool>\n",
+                encoding="utf-8",
+            )
+            bad_cmd = _render_cheetah_command("bad_tool.xml", {}, xml_dir=Path(tmpdir))
             bad_proc, _ = _run_rendered_galaxy_command(bad_cmd, bad_work)
             self.assertNotEqual(bad_proc.returncode, 0)
 
