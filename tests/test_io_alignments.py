@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pysam
-from helpers import write_test_bam, write_tiny_fasta
+from helpers import encode_kmer_4, write_test_bam, write_tiny_fasta
 
 from ccnv._core import (
     read_alignment_header as read_alignment_header_core,
@@ -32,7 +32,6 @@ from ccnv.models import (
     ScanAlignmentResult,
     select_layout,
 )
-from ccnv.stats.fragmentomics import encode_kmer_4
 
 
 def _make_indexed_fasta(path: Path, contigs: dict[str, str]) -> Path:
@@ -592,6 +591,66 @@ class TestAlignmentsIO(unittest.TestCase):
             self.assertEqual(int(counts[10_000]), 1)
             self.assertEqual(int(endpoints[9_999]), 2)
             self.assertEqual(int(endpoints[10_000]), 2)
+
+    def test_many_scaffold_500_contigs_multithreaded_parity(self) -> None:
+        contigs: list[tuple[str, int]] = [
+            ("chr1", 15_000),
+            ("chrX", 10_000),
+            ("chrY", 10_000),
+            *[(f"scaffold_{i}", 4_000 + (i % 5) * 1_000) for i in range(497)],
+        ]
+        self.assertEqual(len(contigs), 500)
+        sq_list = [{"SN": name, "LN": length} for name, length in contigs]
+        header = pysam.AlignmentHeader.from_dict(
+            {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": sq_list}
+        )
+        ref_seq = "ACGTGCATGCTATAGC" * (15_000 // 16 + 1)
+
+        records: list[pysam.AlignedSegment] = []
+        populated_indices = [0, 1, 2, 10, 77, 199, 350, 499]
+        for idx in populated_indices:
+            cname, clen = contigs[idx]
+            r1, r2 = _make_proper_pair(
+                header,
+                f"pe_{idx}",
+                cname,
+                min(500, clen - 400),
+                145 + (idx % 30),
+                ref_seq[:clen],
+            )
+            records.extend([r1, r2])
+            se = pysam.AlignedSegment(header)
+            se.query_name = f"se_{idx}"
+            se.flag = 0
+            se.reference_id = idx
+            se.reference_start = min(2_100, clen - 100)
+            se.mapping_quality = 60
+            se.cigarstring = "50M"
+            se.query_sequence = ref_seq[100:150]
+            se.query_qualities = pysam.qualitystring_to_array("I" * 50)
+            records.append(se)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            unsorted_bam = root / "scaffolds_unsorted.bam"
+            bam_path = root / "scaffolds.bam"
+            write_test_bam(unsorted_bam, records, header=header, index=False)
+            pysam.sort("-o", str(bam_path), str(unsorted_bam))
+            pysam.index(str(bam_path))
+
+            res_t1 = scan_alignment_bins_core(
+                str(bam_path), contigs, 5_000, 20, False, 1, None, True
+            )
+            res_t4 = scan_alignment_bins_core(
+                str(bam_path), contigs, 5_000, 20, False, 4, None, True
+            )
+
+            self._assert_scan_parity(res_t1, res_t4)
+            np.testing.assert_array_equal(
+                res_t1["frag_gc_sum"], res_t4["frag_gc_sum"], err_msg="frag_gc_sum"
+            )
+            self.assertEqual(res_t1["qc_counts"], res_t4["qc_counts"])
+            self.assertEqual(int(res_t4["count"].sum()), len(populated_indices) * 2)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,11 @@ from ccnv.models import (
 from ccnv.predict import build_branch_model, normalize_branch
 from ccnv.reference import build_reference_table
 from ccnv.stats.neighbors import calibrate_prototype_dispersion
+from ccnv.stats.segmentation import (
+    ContigSegmentationInput,
+    estimate_dyadic_inflation,
+    segment_and_score_genome,
+)
 
 
 def _proto_arrays(n: int) -> tuple[NDArray[np.uint16], NDArray[np.float16]]:
@@ -524,6 +529,79 @@ class TestNormalization(unittest.TestCase):
             self.assertAlmostEqual(float(kappa_frag[2]), float(kappa_frag[0]), places=5)
             self.assertGreater(float(kappa_frag[2]), 1.35)
 
+    def test_build_fisher_weighted_cohort_disk_null_frag_bands_uses_frag_len_sum(
+        self,
+    ) -> None:
+        from ccnv.features.cohort import validate_cohort
+        from ccnv.models import FragmentomicsMetadata
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            lengths = {"chr1": 20_000}
+            frag_meta = FragmentomicsMetadata(
+                paired_end=True,
+                total_paired_fragments=400,
+                chromatosome_mode_bp=166.0,
+                core_shoulder_bp=143.0,
+                sizing_shift_bp=0.0,
+                self_referenced_peak_ratio=0.4,
+                dinucleosome_fraction=0.05,
+                high_mw_fraction=0.01,
+                helical_10bp_amplitude=0.04,
+                helical_10bp_phase=0.0,
+                motif_diversity_score=0.95,
+                hist_autosomal=[0] * 571,
+                hist_chry=[0] * 571,
+                hist_chrx=[0] * 571,
+                end_motif_counts=[1] * 256,
+            )
+            paths: list[Path] = []
+            tables = []
+            for idx in range(2):
+                bands = (
+                    None
+                    if idx == 0
+                    else np.tile(
+                        np.array([10] + [0] * (NUM_FRAG_BANDS - 1), dtype=np.uint32),
+                        (4, 1),
+                    )
+                )
+                bufs = SampleBuffers(
+                    meta=SampleMetadata(
+                        bin_size=5000,
+                        contig_lengths=lengths,
+                        contig_order=("chr1",),
+                        qc={"effective_reads_kept": 40},
+                        filters={"min_mapping_quality": 1},
+                        fragmentomics=frag_meta,
+                    ),
+                    count=np.full(4, 10, dtype=np.uint32),
+                    paired_count=np.full(4, 10, dtype=np.uint32),
+                    frag_len_sum=np.full(4, 1650, dtype=np.uint64),
+                    short_frag_count=np.zeros(4, dtype=np.uint32),
+                    endpoint_count=np.full(4, 2, dtype=np.uint32),
+                    frag_gc_sum=np.zeros(4, dtype=np.float32),
+                    frag_bands=bands,
+                )
+                tbl = bufs.to_table()
+                p = tmp_dir / f"null_fb_{idx}.ccnv"
+                write_sample_parquet(tbl, p)
+                paths.append(p)
+                tables.append(tbl)
+
+            entries = [SamplesheetEntry(filepath=p) for p in paths]
+            weights = np.linspace(0.8, 1.5, NUM_FRAG_BANDS, dtype=np.float64)
+            for target_bin in (5000, 10_000):
+                disk = load_and_assemble_cohort(entries, target_bin_size=target_bin)
+                inmem = validate_cohort(tables, paths, target_bin)
+                w_disk = build_fisher_weighted_cohort(disk, weights)
+                w_mem = build_fisher_weighted_cohort(inmem, weights)
+                if w_disk.ref_frag_len is None or w_mem.ref_frag_len is None:
+                    self.fail("expected non-None ref_frag_len")
+                np.testing.assert_allclose(
+                    w_disk.ref_frag_len, w_mem.ref_frag_len, rtol=1e-6
+                )
+
     def test_normalize_sample_branch_defaults_to_model_kappa_and_shrinks_low_counts(
         self,
     ) -> None:
@@ -672,6 +750,84 @@ class TestNormalization(unittest.TestCase):
         obs_var_bio = 1.0 / float(br.weights[0])
         obs_var_zero = 1.0 / float(br_zero.weights[0])
         self.assertGreater(obs_var_bio - obs_var_zero, 0.5 * (bio_disp_val / LN2_SQ))
+
+    def test_euchromatic_compacted_dyadic_inflation_suppresses_masked_wave_calls(
+        self,
+    ) -> None:
+        n_bins = 6_000
+        bin_size = 5_000
+        contig_len = n_bins * bin_size
+        starts = np.arange(n_bins, dtype=np.int64) * bin_size
+        ends = starts + bin_size
+
+        rng = np.random.default_rng(7711)
+        # 5 Mb half-wavelength (10 Mb = 2,000-bin period) cosine GC wave
+        phase = 2.0 * np.pi * np.arange(n_bins, dtype=np.float64) / 2_000.0
+        weights = np.full(n_bins, 16.0, dtype=np.float64)
+        ratios = 0.08 * np.cos(phase) + rng.normal(0.0, 0.20, size=n_bins)
+        usable = np.ones(n_bins, dtype=np.bool_)
+        usable[::30] = False
+        ratios[~usable] = np.nan
+        weights[~usable] = 0.0
+        z = np.where(usable, ratios * np.sqrt(weights), 0.0)
+
+        infl_uncompacted = estimate_dyadic_inflation(z, usable)
+        self.assertLess(float(infl_uncompacted[-1]), 2.0)
+
+        infl_compacted = estimate_dyadic_inflation(z, usable, starts=starts, ends=ends)
+        self.assertGreater(float(infl_compacted[-1]), 4.0)
+
+        expected = np.full(n_bins, 24.0, dtype=np.float64)
+        counts = np.where(
+            usable, np.clip(np.rint(expected * (2.0**ratios)), 0.0, None), 0.0
+        )
+        segs = segment_and_score_genome(
+            {
+                "chr1": ContigSegmentationInput(
+                    starts=starts,
+                    ends=ends,
+                    ratios=ratios,
+                    weights=weights,
+                    contig_length=contig_len,
+                    zscores=z,
+                    counts=counts,
+                    expected=expected,
+                )
+            },
+            mode="germline",
+            z_threshold=3.0,
+        )
+        called = [s for s in segs if s.call is not None]
+        self.assertEqual(called, [])
+
+    def test_estimate_dyadic_inflation_splits_physical_gaps_and_validates_inputs(
+        self,
+    ) -> None:
+        from ccnv.models import InvalidInputError
+
+        z = np.tile(np.array([2.5, 2.5, 2.5, -2.5, -2.5, -2.5]), 4)
+        u = np.ones(24, dtype=np.bool_)
+        s_gap = np.concatenate(
+            [arm * 10_000_000 + np.arange(3, dtype=np.int64) * 5000 for arm in range(8)]
+        )
+        e_gap = s_gap + 5000
+        infl = estimate_dyadic_inflation(
+            z, u, scales=(4,), starts=s_gap, ends=e_gap, max_blacklist_gap=2_000_000
+        )
+        # No 3-bin arm reaches scale=4 across the 10 Mb gaps -> falls back to 1.0
+        self.assertEqual(float(infl[0]), 1.0)
+
+        with self.assertRaises(InvalidInputError):
+            estimate_dyadic_inflation(z, u, max_blacklist_gap=True)
+        with self.assertRaises(InvalidInputError):
+            estimate_dyadic_inflation(z.reshape(4, 6), u)
+        with self.assertRaises(InvalidInputError):
+            estimate_dyadic_inflation(
+                z[:4],
+                u[:4],
+                starts=np.array([10_000, 0, 20_000, 30_000], dtype=np.int64),
+                ends=np.array([15_000, 5_000, 25_000, 35_000], dtype=np.int64),
+            )
 
 
 if __name__ == "__main__":

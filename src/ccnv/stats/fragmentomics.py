@@ -28,7 +28,6 @@ __all__ = [
     "compute_helical_periodicity",
     "compute_motif_diversity_score",
     "deconvolve_fetal_maternal_densities",
-    "encode_kmer_4",
     "estimate_sample_landmarks",
     "evaluate_band_weighted_counts",
     "fit_ff_fragmentomics_ensemble",
@@ -49,17 +48,6 @@ _SUBNUC_PEAK_OFFSETS: Final[tuple[int, int, int, int]] = (
     143 - FRAG_MIN_LEN,
 )
 
-_BASE_MAP: Final[dict[int, int]] = {
-    ord("A"): 0,
-    ord("a"): 0,
-    ord("C"): 1,
-    ord("c"): 1,
-    ord("G"): 2,
-    ord("g"): 2,
-    ord("T"): 3,
-    ord("t"): 3,
-}
-
 
 @dataclass(frozen=True, slots=True)
 class FragmentomicLandmarks:
@@ -77,26 +65,6 @@ class FragmentomicLandmarks:
     helical_10bp_phase: float
     motif_diversity_score: float
     fetal_motif_ratio: float
-
-
-def encode_kmer_4(seq: str | bytes) -> int | None:
-    """Encode a 4-mer nucleotide sequence into a base-4 integer in [0, 255]."""
-    if len(seq) != 4:
-        return None
-
-    if isinstance(seq, str):
-        b0 = _BASE_MAP.get(ord(seq[0]))
-        b1 = _BASE_MAP.get(ord(seq[1]))
-        b2 = _BASE_MAP.get(ord(seq[2]))
-        b3 = _BASE_MAP.get(ord(seq[3]))
-    else:
-        b0 = _BASE_MAP.get(seq[0])
-        b1 = _BASE_MAP.get(seq[1])
-        b2 = _BASE_MAP.get(seq[2])
-        b3 = _BASE_MAP.get(seq[3])
-    if b0 is None or b1 is None or b2 is None or b3 is None:
-        return None
-    return (b0 << 6) | (b1 << 4) | (b2 << 2) | b3
 
 
 def compute_motif_diversity_score(motif_counts: ArrayLike) -> float:

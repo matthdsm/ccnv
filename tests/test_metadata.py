@@ -3,21 +3,28 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
+import numpy as np
 from helpers import make_prenatal_metadata, make_reference_table, metadata_for
 
+from ccnv.extract import extract_sample_table
 from ccnv.models import (
+    BRANCH_AUTOSOMAL,
     COORDINATE_SYSTEM,
     FRAGMENTOMICS_METADATA_KEY,
     PRENATAL_METADATA_KEY,
     SAMPLE_SCHEMA,
     SCHEMA_VERSION,
     ArtifactKind,
+    BranchFitArrays,
     ExtractConfig,
+    ExtractError,
     FetalFractionResult,
     FragmentomicsMetadata,
     PrenatalModelMetadata,
@@ -487,6 +494,124 @@ class TestMetadataContracts(unittest.TestCase):
             decode_metadata({b"ccnv.bad": b'{"x":NaN}'})
         with self.assertRaises(SchemaError):
             PrenatalModelMetadata.decode(b'{"prenatal_bin_size":100000,"x":Infinity}')
+
+    def test_upfront_schema_contig_and_coordinate_bounds(self) -> None:
+        import ccnv.models.schemas as schemas_mod
+
+        max_contigs = getattr(schemas_mod, "MAX_SCHEMA_CONTIGS", None)
+        max_coord = getattr(schemas_mod, "MAX_SCHEMA_COORD", None)
+        self.assertEqual(max_contigs, 32_768)
+        self.assertEqual(max_coord, 4_294_967_295)
+
+        ok_contigs = {f"c{i}": 1_000 for i in range(32_768)}
+        SampleMetadata(
+            bin_size=1_000,
+            contig_lengths=ok_contigs,
+            contig_order=tuple(ok_contigs.keys()),
+            qc={},
+            filters={},
+        )
+        ReferenceMetadata(
+            bin_size=1_000,
+            contig_lengths=ok_contigs,
+            branches=("autosomal",),
+        )
+
+        too_many = {f"c{i}": 1_000 for i in range(32_769)}
+        with self.assertRaises(SchemaError):
+            SampleMetadata(
+                bin_size=1_000,
+                contig_lengths=too_many,
+                contig_order=tuple(too_many.keys()),
+                qc={},
+                filters={},
+            )
+        with self.assertRaises(SchemaError):
+            ReferenceMetadata(
+                bin_size=1_000,
+                contig_lengths=too_many,
+                branches=("autosomal",),
+            )
+
+        SampleMetadata(
+            bin_size=5_000,
+            contig_lengths={"chr1": 4_294_967_295},
+            contig_order=("chr1",),
+            qc={},
+            filters={},
+        )
+        ReferenceMetadata(
+            bin_size=5_000,
+            contig_lengths={"chr1": 4_294_967_295},
+            branches=("autosomal",),
+        )
+        with self.assertRaises(SchemaError):
+            SampleMetadata(
+                bin_size=5_000,
+                contig_lengths={"chr1": 4_294_967_296},
+                contig_order=("chr1",),
+                qc={},
+                filters={},
+            )
+        with self.assertRaises(SchemaError):
+            ReferenceMetadata(
+                bin_size=5_000,
+                contig_lengths={"chr1": 4_294_967_296},
+                branches=("autosomal",),
+            )
+
+        for bad_starts, bad_ends in (
+            (np.array([0], dtype=np.int64), np.array([4_294_967_296], dtype=np.int64)),
+            (np.array([-1], dtype=np.int64), np.array([5_000], dtype=np.int64)),
+        ):
+            fit = BranchFitArrays(
+                branch=BRANCH_AUTOSOMAL,
+                contigs=("chr1",),
+                starts=bad_starts,
+                ends=bad_ends,
+                masked=np.array([False], dtype=np.bool_),
+            )
+            with self.assertRaises(SchemaError):
+                fit.to_table()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bam_path = Path(tmpdir) / "sample.bam"
+            bam_path.write_bytes(b"bam")
+            for bad_header in (
+                [("chr1", 4_294_967_296)],
+                [(f"scaf_{i}", 1_000) for i in range(32_769)],
+            ):
+                with (
+                    patch(
+                        "ccnv.extract.read_alignment_header", return_value=bad_header
+                    ),
+                    patch(
+                        "ccnv.extract.scan_alignment_bins",
+                        side_effect=AssertionError("scan_alignment_bins must not run"),
+                    ),
+                    self.assertRaises(ExtractError),
+                ):
+                    extract_sample_table(
+                        ExtractConfig(
+                            alignment=bam_path,
+                            prefix=Path(tmpdir) / "out",
+                            bin_size=5_000,
+                            all_contigs=True,
+                        )
+                    )
+
+    def test_select_layout_enforces_schema_contig_and_coord_bounds(self) -> None:
+        from ccnv.models.domain import select_layout
+
+        self.assertEqual(
+            select_layout([("chr1", 4_294_967_295)]), [("chr1", 4_294_967_295)]
+        )
+        with self.assertRaises(ExtractError):
+            select_layout([("chr1", 4_294_967_296)])
+        with self.assertRaises(ExtractError):
+            select_layout(
+                [(f"scaf_{i}", 1_000) for i in range(32_769)], all_contigs=True
+            )
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ from ccnv.io.parquet import (
     write_reference_parquet,
     write_sample_parquet,
 )
-from ccnv.io.samplesheet import _get_samplesheet_schema, load_samplesheet
+from ccnv.io.samplesheet import load_samplesheet
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
     BRANCH_FEMALE_SEX,
@@ -507,10 +507,19 @@ class TestParquetIO(unittest.TestCase):
 
 
 class TestSamplesheetIO(unittest.TestCase):
-    def test_schema_loads_successfully(self) -> None:
-        schema = _get_samplesheet_schema()
-        self.assertIn("properties", schema["items"])
-        self.assertIn("filepath", schema["items"]["required"])
+    def test_load_samplesheet_rejects_non_mapping_entries_and_boolean_ff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            s1 = _write_sample(root / "sample1.ccnv")
+            for name, payload in (
+                ("non_dict.yaml", "- not_a_mapping\n"),
+                ("bool_true.yaml", f"- filepath: {s1.name}\n  ff: true\n"),
+                ("bool_false.json", json.dumps([{"filepath": s1.name, "ff": False}])),
+            ):
+                sheet = root / name
+                sheet.write_text(payload, encoding="utf-8")
+                with self.assertRaises(ReferenceError):
+                    load_samplesheet(sheet)
 
     def test_load_samplesheet_missing_file(self) -> None:
         with self.assertRaises(ReferenceError):

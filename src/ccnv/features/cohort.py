@@ -36,6 +36,7 @@ from ccnv.models import (
     SamplesheetEntry,
     SchemaError,
     decode_metadata,
+    fixed_size_list_to_numpy,
     reconstruct_sample_grid,
 )
 from ccnv.stats import estimate_superblock_scales
@@ -268,7 +269,11 @@ def _read_and_extract_sample(
 
 
 def alloc_cohort_counts(
-    n_bins: int, n_samples: int, max_batch_memory_mb: int
+    n_bins: int,
+    n_samples: int,
+    max_batch_memory_mb: int,
+    *,
+    scratch_dir: Path | None = None,
 ) -> NDArray[np.float32]:
     """Allocate a Fortran-contiguous float32 cohort matrix, spilling to memmap above budget."""
     if (
@@ -276,8 +281,13 @@ def alloc_cohort_counts(
         and n_samples > 0
         and n_bins * n_samples * 4 > max_batch_memory_mb * 1024 * 1024
     ):
+        if scratch_dir is not None:
+            scratch_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            prefix="ccnv_cohort_", suffix=".mmap", delete=False
+            prefix="ccnv_cohort_",
+            suffix=".mmap",
+            dir=scratch_dir,
+            delete=False,
         ) as tmp:
             tmp_path = Path(tmp.name)
         try:
@@ -307,10 +317,13 @@ class _CohortAccumulator:
         *,
         require_same_native_bin: bool,
         max_batch_memory_mb: int,
+        scratch_dir: Path | None = None,
     ) -> None:
         n_bins = first.count.size
         self.first, self.require_same_native_bin = first, require_same_native_bin
-        self.counts = alloc_cohort_counts(n_bins, n_samples, max_batch_memory_mb)
+        self.counts = alloc_cohort_counts(
+            n_bins, n_samples, max_batch_memory_mb, scratch_dir=scratch_dir
+        )
         self.sum_count = np.zeros(n_bins, dtype=np.float64)
         self.sum_paired = np.zeros(n_bins, dtype=np.float64)
         self.sum_flen = np.zeros(n_bins, dtype=np.float64)
@@ -420,6 +433,7 @@ def load_and_assemble_cohort(
     *,
     threads: int = 1,
     max_batch_memory_mb: int = 512,
+    scratch_dir: Path | None = None,
 ) -> Cohort:
     """Stream sample sketches into a Fortran-contiguous float32 cohort matrix."""
     if len(entries) < 1:
@@ -435,6 +449,7 @@ def load_and_assemble_cohort(
         n_samples,
         require_same_native_bin=target_bin_size is None,
         max_batch_memory_mb=max_batch_memory_mb,
+        scratch_dir=scratch_dir,
     )
     if n_samples > 1:
         workers = max(1, min(threads, n_samples - 1))
@@ -462,46 +477,53 @@ def load_and_assemble_cohort(
     return acc.finalize(paths)
 
 
-def _weighted_sample_summary(
-    bufs: SampleBuffers,
-    target_bin_size: int,
-    w_24: NDArray[np.float64],
-    w_sq_24: NDArray[np.float64],
-    w_mid_24: NDArray[np.float64],
-) -> tuple[
+type _FisherMoments = tuple[
     NDArray[np.float32],
     NDArray[np.float64],
     NDArray[np.float64],
     NDArray[np.float64],
     NDArray[np.float64],
     NDArray[np.float64],
-]:
-    if bufs.meta.bin_size != target_bin_size:
-        bufs = rebin_sample_buffers(bufs, target_bin_size)
-    zeros = np.zeros(bufs.num_rows, dtype=np.float64)
-    if (
-        bufs.num_rows == 0
-        or bufs.frag_bands is None
-        or not np.any(bufs.paired_count > 0)
-    ):
-        w_counts = np.asarray(bufs.count, dtype=np.float64)
+]
+
+
+def _weighted_channel_moments(
+    raw_cnt: NDArray[np.uint32] | NDArray[np.float64],
+    paired_arr: NDArray[np.uint32] | NDArray[np.float64],
+    ep_arr: NDArray[np.uint32] | NDArray[np.float64],
+    bands_arr: NDArray[np.uint32] | NDArray[np.uint64] | None,
+    w_24: NDArray[np.float64],
+    w_sq_24: NDArray[np.float64],
+    w_mid_24: NDArray[np.float64],
+    *,
+    frag_len_sum: NDArray[np.uint64] | NDArray[np.float64] | None = None,
+) -> _FisherMoments:
+    n_rows = int(raw_cnt.shape[0])
+    zeros = np.zeros(n_rows, dtype=np.float64)
+    if n_rows == 0 or bands_arr is None or not np.any(paired_arr > 0):
+        w_counts = np.asarray(raw_cnt, dtype=np.float64)
+        w_flen = (
+            zeros
+            if frag_len_sum is None
+            else np.asarray(frag_len_sum, dtype=np.float64)
+        )
         return (
             w_counts.astype(np.float32),
-            np.asarray(bufs.paired_count, dtype=np.float64),
-            np.asarray(bufs.frag_len_sum, dtype=np.float64),
-            np.asarray(bufs.endpoint_count, dtype=np.float64),
+            np.asarray(paired_arr, dtype=np.float64),
+            w_flen,
+            np.asarray(ep_arr, dtype=np.float64),
             zeros,
             zeros,
         )
-    bands_f64 = np.asarray(bufs.frag_bands, dtype=np.float64)
-    raw_cnt = np.asarray(bufs.count, dtype=np.float64)
-    paired_f64 = np.asarray(bufs.paired_count, dtype=np.float64)
-    raw_unpaired = np.maximum(raw_cnt - paired_f64, 0.0)
+    bands_f64 = np.asarray(bands_arr, dtype=np.float64)
+    raw_f64 = np.asarray(raw_cnt, dtype=np.float64)
+    paired_f64 = np.asarray(paired_arr, dtype=np.float64)
+    raw_unpaired = np.maximum(raw_f64 - paired_f64, 0.0)
     w_paired = bands_f64 @ w_24
     w_counts = raw_unpaired + w_paired
     w_flen = bands_f64 @ w_mid_24
-    ep_scale = np.where(raw_cnt > 0.0, w_counts / np.maximum(raw_cnt, 1.0), 1.0)
-    w_ep = np.asarray(bufs.endpoint_count, dtype=np.float64) * ep_scale
+    ep_scale = np.where(raw_f64 > 0.0, w_counts / np.maximum(raw_f64, 1.0), 1.0)
+    w_ep = np.asarray(ep_arr, dtype=np.float64) * ep_scale
 
     has_p = paired_f64 > 0.0
     w_tot_bin = np.where(has_p, w_counts, 0.0)
@@ -516,12 +538,151 @@ def _weighted_sample_summary(
     )
 
 
+def _weighted_sample_summary(
+    bufs: SampleBuffers,
+    target_bin_size: int,
+    w_24: NDArray[np.float64],
+    w_sq_24: NDArray[np.float64],
+    w_mid_24: NDArray[np.float64],
+) -> _FisherMoments:
+    if bufs.meta.bin_size != target_bin_size:
+        bufs = rebin_sample_buffers(bufs, target_bin_size)
+    return _weighted_channel_moments(
+        bufs.count,
+        bufs.paired_count,
+        bufs.endpoint_count,
+        bufs.frag_bands,
+        w_24,
+        w_sq_24,
+        w_mid_24,
+        frag_len_sum=bufs.frag_len_sum,
+    )
+
+
+def _read_pruned_fisher_summary(
+    path: Path,
+    target_bin_size: int,
+    expected_bins: int,
+    cohort_contig_lengths: Mapping[str, int],
+    w_24: NDArray[np.float64],
+    w_sq_24: NDArray[np.float64],
+    w_mid_24: NDArray[np.float64],
+) -> _FisherMoments:
+    try:
+        tbl = pq.read_table(
+            path,
+            columns=[
+                "count",
+                "paired_count",
+                "frag_len_sum",
+                "endpoint_count",
+                "frag_bands",
+            ],
+        )
+        meta = SampleMetadata.from_table(tbl)
+        if tbl.num_rows != meta.expected_num_bins:
+            raise SchemaError(
+                f"sample row count {tbl.num_rows} does not match expected {meta.expected_num_bins}"
+            )
+    except (FileNotFoundError, OSError, pa.ArrowInvalid, pa.ArrowException) as err:
+        raise ReferenceError(f"{path}: cannot read sample Parquet ({err})") from err
+    except SchemaError as err:
+        raise ReferenceError(f"{path}: {err}") from err
+
+    if meta.contig_lengths != cohort_contig_lengths:
+        raise ReferenceError(f"{path}: contig_lengths do not match the cohort")
+
+    count_raw = tbl.column("count").combine_chunks().to_numpy(zero_copy_only=False)
+    raw_cnt: NDArray[np.uint32] | NDArray[np.float64] = (
+        np.asarray(count_raw, dtype=np.uint32)
+        if tbl.schema.field("count").type == pa.uint32()
+        else np.asarray(count_raw, dtype=np.float64)
+    )
+    paired_arr: NDArray[np.uint32] | NDArray[np.float64] = np.asarray(
+        tbl.column("paired_count").combine_chunks().to_numpy(zero_copy_only=False),
+        dtype=np.uint32,
+    )
+    flen_arr: NDArray[np.uint64] | NDArray[np.float64] = np.asarray(
+        tbl.column("frag_len_sum").combine_chunks().to_numpy(zero_copy_only=False),
+        dtype=np.uint64,
+    )
+    ep_arr: NDArray[np.uint32] | NDArray[np.float64] = np.asarray(
+        tbl.column("endpoint_count").combine_chunks().to_numpy(zero_copy_only=False),
+        dtype=np.uint32,
+    )
+    raw_bands = tbl.column("frag_bands")
+    bands_arr: NDArray[np.uint32] | NDArray[np.uint64] | None = (
+        None
+        if raw_bands.null_count == tbl.num_rows
+        else fixed_size_list_to_numpy(raw_bands, NUM_FRAG_BANDS, np.uint32)
+    )
+
+    if meta.bin_size != target_bin_size:
+        if target_bin_size < meta.bin_size:
+            raise BinCompatibilityError(
+                f"cannot upsample sample sketch from {meta.bin_size} bp to finer {target_bin_size} bp"
+            )
+        if target_bin_size % meta.bin_size == 0:
+            factor = target_bin_size // meta.bin_size
+            parts: list[NDArray[np.int64]] = []
+            off = 0
+            for name in meta.contig_order:
+                src_n = (meta.contig_lengths[name] + meta.bin_size - 1) // meta.bin_size
+                parts.append(off + np.arange(0, src_n, factor, dtype=np.int64))
+                off += src_n
+            r_idx = np.concatenate(parts)
+            raw_cnt = np.add.reduceat(np.asarray(raw_cnt, dtype=np.float64), r_idx)
+            paired_arr = np.add.reduceat(
+                np.asarray(paired_arr, dtype=np.float64), r_idx
+            )
+            flen_arr = np.add.reduceat(np.asarray(flen_arr, dtype=np.float64), r_idx)
+            ep_arr = np.add.reduceat(np.asarray(ep_arr, dtype=np.float64), r_idx)
+            if bands_arr is not None:
+                bands_arr = np.add.reduceat(
+                    bands_arr.astype(np.uint64, copy=False), r_idx, axis=0
+                )
+        else:
+            n_src = int(raw_cnt.shape[0])
+            rebinned = rebin_sample_buffers(
+                SampleBuffers(
+                    meta=meta,
+                    count=raw_cnt,
+                    paired_count=np.zeros(n_src, dtype=np.uint32),
+                    frag_len_sum=np.zeros(n_src, dtype=np.uint64),
+                    short_frag_count=np.zeros(n_src, dtype=np.uint32),
+                    endpoint_count=np.zeros(n_src, dtype=np.uint32),
+                    frag_gc_sum=np.zeros(n_src, dtype=np.float32),
+                    frag_bands=None,
+                ),
+                target_bin_size,
+            )
+            raw_cnt = rebinned.count
+            paired_arr = rebinned.paired_count
+            flen_arr = rebinned.frag_len_sum
+            ep_arr = rebinned.endpoint_count
+            bands_arr = None
+
+    if int(raw_cnt.shape[0]) != expected_bins:
+        raise ReferenceError(f"{path}: bin coordinates do not match the cohort")
+    return _weighted_channel_moments(
+        raw_cnt,
+        paired_arr,
+        ep_arr,
+        bands_arr,
+        w_24,
+        w_sq_24,
+        w_mid_24,
+        frag_len_sum=flen_arr,
+    )
+
+
 def build_fisher_weighted_cohort(
     cohort: Cohort,
     band_weights_24: Sequence[float] | NDArray[np.floating] | None,
     *,
     max_batch_memory_mb: int = 256,
     threads: int = 1,
+    scratch_dir: Path | None = None,
 ) -> Cohort:
     """Return a Cohort whose counts and fragmentomic covariates apply 24-band Fisher read weighting."""
     if band_weights_24 is None:
@@ -551,7 +712,9 @@ def build_fisher_weighted_cohort(
 
     w_sq_24 = np.square(w_24)
     w_mid_24 = w_24 * _FRAG_BAND_MIDPOINTS
-    weighted = alloc_cohort_counts(n_bins, n_samples, max_batch_memory_mb)
+    weighted = alloc_cohort_counts(
+        n_bins, n_samples, max_batch_memory_mb, scratch_dir=scratch_dir
+    )
     sum_count = np.zeros(n_bins, dtype=np.float64)
     sum_paired = np.zeros(n_bins, dtype=np.float64)
     sum_flen = np.zeros(n_bins, dtype=np.float64)
@@ -597,9 +760,14 @@ def build_fisher_weighted_cohort(
             NDArray[np.float64],
             NDArray[np.float64],
         ]:
-            bufs, _ = _read_cohort_sample(cohort.paths[idx])
-            summary = _weighted_sample_summary(
-                bufs, cohort.bin_size, w_24, w_sq_24, w_mid_24
+            summary = _read_pruned_fisher_summary(
+                cohort.paths[idx],
+                cohort.bin_size,
+                n_bins,
+                cohort.contig_lengths,
+                w_24,
+                w_sq_24,
+                w_mid_24,
             )
             return idx, *summary
 

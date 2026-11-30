@@ -34,14 +34,15 @@ from ccnv.features.prenatal_grid import (
     compute_5k_msy_exposure,
     compute_100k_profiles,
     compute_covariate_chrx_ratio,
+    estimate_msy_bio_dispersion,
     extract_ref_contig_roles,
     fit_sample_gc_exponent,
     prepare_5k_msy_sample,
     prepare_covariate_multipliers,
-    rebin_track_1d,
     resolve_chry_anchor_ff,
     resolve_contig_masks,
     sample_grid,
+    shrink_msy_bin_yield,
 )
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.features.sex import SexLabel
@@ -212,7 +213,7 @@ def fit_prenatal_models(
     )
     n_chry_bins = int(np.count_nonzero(chry_mask_5k))
     _, c_ids_5k = np.unique([normalize_chr(c) for c in c_5k], return_inverse=True)
-    c_ids_i16 = c_ids_5k.astype(np.int16)
+    c_ids_i32 = c_ids_5k.astype(np.int32)
     exp_5k = compute_bin_exposure(s_5k, e_5k, cohort_5k.bin_size)
     eff_n_mask = cohort_n_mask
     if eff_n_mask is None and cohort_gc is not None:
@@ -234,7 +235,7 @@ def fit_prenatal_models(
             else gc_5k
         )
         r_auto_5k[i] = compute_autosomal_density(
-            col_i, c_ids_i16, exp_5k, map_5k, gc_i, auto_mask_5k
+            col_i, c_ids_i32, exp_5k, map_5k, gc_i, auto_mask_5k
         )
     labeled_ff = np.array(
         [
@@ -245,6 +246,7 @@ def fit_prenatal_models(
     )
 
     ffy_null_mean = np.zeros(n_chry_bins, dtype=np.float64)
+    ffy_bio_disp = np.zeros(n_chry_bins, dtype=np.float32)
     if n_chry_bins > 0:
         msy_counts = counts_5k[chry_mask_5k, :].astype(np.float64)
         map_y = map_5k[chry_mask_5k]
@@ -333,18 +335,18 @@ def fit_prenatal_models(
                     final_ffy[idx], male_ffy_se[idx] = evaluate_poisson_msy_ffy(
                         msy_counts[:, i_m], msy_exposure[:, i_m], poisson_model
                     )
-            exp_m_tot = e_bg_sum + e_f1_sum
-            k_win = np.ones(min(3, c_m_sum.size), dtype=np.float64)
-            c_win = np.convolve(c_m_sum, k_win, mode="same")
-            e_win = np.convolve(exp_m_tot, k_win, mode="same")
-            sig_shift = np.abs(c_win - e_win) > 3.5 * np.sqrt(np.maximum(e_win, 1.0))
-            base_eta = (
-                float(np.median(eta_raw[~sig_shift])) if np.any(~sig_shift) else 1.0
-            )
-            eta_shrunk = np.where(sig_shift, eta_raw, base_eta)
-            eta_mean = float(np.mean(eta_shrunk)) if eta_shrunk.size > 0 else 1.0
-            eta_norm = eta_shrunk / max(eta_mean, 1e-6)
+            eta_norm = shrink_msy_bin_yield(c_m_sum, e_bg_sum, e_f1_sum, eta_raw)
             ffy_null_mean[clean_idx] = np.log2(np.clip(eta_norm, 0.1, 8.0))
+        ffy_bio_disp = estimate_msy_bio_dispersion(
+            msy_counts,
+            msy_exposure,
+            clean_idx,
+            poisson_model.lambda_bg,
+            ffy_null_mean,
+            clean_m,
+            final_ffy,
+            ffy_slope,
+        )
 
         informative_mask = np.zeros(n_chry_bins, dtype=np.bool_)
         informative_mask[clean_idx] = True
@@ -555,6 +557,7 @@ def fit_prenatal_models(
         masked=~informative_mask,
         pca_mean=ffy_weights,
         null_mean=ffy_null_mean,
+        bio_dispersion=ffy_bio_disp,
         gc=cohort_gc[chry_idx] if cohort_gc is not None else None,
         mappability=(
             cohort_mappability[chry_idx] if cohort_mappability is not None else None
@@ -944,11 +947,7 @@ def normalize_prenatal_chry(
             lam_u
         )
 
-        raw_kappa_5k = (
-            bufs_5k.kappa_frag
-            if bufs_5k.kappa_frag is not None
-            else rebin_track_1d(bufs.kappa_frag, bufs.meta, bufs_5k.meta)
-        )
+        raw_kappa_5k = bufs_5k.kappa_frag
         kap_sub = (
             np.asarray(raw_kappa_5k, dtype=np.float64)[u_sample_idx]
             if raw_kappa_5k is not None

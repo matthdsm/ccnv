@@ -29,6 +29,7 @@ from ccnv.models import (
     BRANCH_MALE_SEX,
     Cytoband,
     PredictConfig,
+    PredictError,
 )
 from ccnv.models.results import (
     BinResult,
@@ -73,7 +74,9 @@ class _LiveIdParser(HTMLParser):
                 self.ids.append(v)
 
 
-def _run_plot_script_in_node(html: str) -> dict[str, object] | None:
+def _run_plot_script_in_node(
+    html: str, *, search: str | None = None
+) -> dict[str, object] | None:
     node_bin = shutil.which("node")
     if node_bin is None:
         return None
@@ -88,49 +91,45 @@ def _run_plot_script_in_node(html: str) -> dict[str, object] | None:
     parser = _LiveIdParser()
     parser.feed(html)
     harness = """
-const fs = require("fs");
-const vm = require("vm");
+const fs = require("fs"), vm = require("vm");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const elements = new Map();
 const mkEl = (id, textContent = "") => ({
   id, value: "", textContent, innerHTML: "", className: "", style: {},
   layout: { xaxis: { range: [0, 1] } }, listeners: {},
-  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
-  on() {},
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }, on() {},
 });
 for (const id of input.ids) elements.set(id, mkEl(id));
 if (elements.has("ccnv-data")) elements.get("ccnv-data").textContent = input.payload;
-const calls = [];
+const calls = [], relayouts = [];
 const snap = traces => traces.map(t => ({
-  name: t.name || null,
-  type: t.type,
-  yaxis: t.yaxis || "y",
+  name: t.name || null, type: t.type, yaxis: t.yaxis || "y",
   hasClip: Object.prototype.hasOwnProperty.call(t, "cliponaxis"),
   nPts: t.x ? t.x.length : 0,
+  xVals: t.x && t.x.length <= 8 ? Array.from(t.x) : null,
+  xCtor: t.x && t.x.constructor ? t.x.constructor.name : null,
 }));
 vm.runInNewContext(input.script, {
   Buffer, Uint8Array, Uint16Array, Uint32Array, Int8Array, Float32Array, Float64Array,
   Math, Number, String, Boolean, Array, Map, Object, JSON, parseFloat, isNaN,
   atob: s => Buffer.from(s, "base64").toString("binary"),
-  setTimeout: fn => { fn(); return 1; },
-  clearTimeout: () => {},
+  setTimeout: fn => { fn(); return 1; }, clearTimeout: () => {},
   document: { getElementById: id => elements.get(id) || null },
   Plotly: {
-    newPlot(el, traces, layout) {
-      el.layout = layout;
-      calls.push(snap(traces));
-      return { then: fn => fn && fn() };
-    },
-    react(_el, traces) { calls.push(snap(traces)); },
-    relayout() {},
+    newPlot(el, tr, lay) { el.layout = lay; calls.push(snap(tr)); return { then: f => f && f() }; },
+    react(_el, tr) { calls.push(snap(tr)); },
+    relayout(_el, upd) { relayouts.push(upd); },
   },
 });
 elements.get("z-input").value = "4.0";
 for (const fn of elements.get("z-input").listeners.input || []) fn();
+if (input.search !== null && input.search !== undefined) {
+  elements.get("coord-input").value = input.search;
+  for (const fn of elements.get("search-form").listeners.submit || []) fn();
+}
 const badge = elements.get("prenatal-badge");
 process.stdout.write(JSON.stringify({
-  calls,
-  badgeDisplay: badge ? (badge.style.display || "") : "",
+  calls, relayouts, badgeDisplay: badge ? (badge.style.display || "") : "",
   badgeHtml: badge ? (badge.innerHTML || "") : "",
 }));
 """
@@ -141,6 +140,7 @@ process.stdout.write(JSON.stringify({
                 "ids": parser.ids,
                 "payload": payload_match.group(1),
                 "script": script_matches[-1],
+                "search": search,
             }
         ),
         text=True,
@@ -192,30 +192,17 @@ class TestHtmlReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             html_path = Path(tmpdir) / "test_plot.html"
             bins = (
-                BinResult(
-                    branch="autosomal",
-                    contigs=("chr1", "chr1"),
-                    starts=np.array([0, 100], dtype=np.int64),
-                    ends=np.array([100, 200], dtype=np.int64),
-                    ratios=np.array([0.0, 0.5], dtype=np.float64),
-                    zscores=np.array([0.0, 3.2], dtype=np.float64),
-                    weights=np.array([1.0, 1.0], dtype=np.float64),
-                    reference_sizes=np.array([10, 10], dtype=np.int64),
-                    masked=np.array([False, False], dtype=np.bool_),
+                _make_bin_result(
+                    "autosomal",
+                    ("chr1", "chr1"),
+                    [0, 100],
+                    [100, 200],
+                    [0.0, 0.5],
+                    [0.0, 3.2],
+                    ref_size=10,
                 ),
             )
-            segs = (
-                SegmentResult(
-                    contig="chr1",
-                    start=0,
-                    end=200,
-                    ratio=0.25,
-                    zscore=1.6,
-                    weight=1.0,
-                    bin_count=2,
-                    call="gain",
-                ),
-            )
+            segs = (SegmentResult("chr1", 0, 200, 0.25, 1.6, 1.0, 2, "gain"),)
             contig_lengths = {"chr1": 1000}
             render_genome_plot(
                 html_path,
@@ -362,17 +349,16 @@ class TestHtmlReport(unittest.TestCase):
     def test_render_genome_plot_with_prenatal_badge_and_discordant_traces(self) -> None:
         contig_lengths = {"chr1": 200_000}
         bins = (_make_bin_result("autosomal", ("chr1",), [0], [200_000], 0.0, 0.0),)
-        seg = SegmentResult("chr1", 0, 200_000, 0.01, 3.5, 1.0, 1, "gain")
         segments = (
             SegmentResult(
-                seg.contig,
-                seg.start,
-                seg.end,
-                seg.ratio,
-                seg.zscore,
-                seg.weight,
-                seg.bin_count,
-                seg.call,
+                "chr1",
+                0,
+                200_000,
+                0.01,
+                3.5,
+                1.0,
+                1,
+                "gain",
                 expected_ratio=0.084,
                 implied_ff=0.014,
                 discordant=True,
@@ -530,9 +516,29 @@ class TestHtmlReport(unittest.TestCase):
         z[123_456] = 6.5
         keep = decimate_bins_m4(x, y, z, max_points=48_000, z_preserve=3.0)
         self.assertEqual(keep.dtype, np.int32)
-        self.assertLessEqual(keep.size, 55_000)
+        self.assertGreaterEqual(keep.size, 45_000)
+        self.assertLessEqual(keep.size, 48_000)
         self.assertIn(123_456, set(keep.tolist()))
         self.assertTrue(bool(np.all(keep[1:] > keep[:-1])))
+
+        f32 = np.float32
+        small = decimate_bins_m4(
+            np.arange(100.0), np.zeros(100, f32), np.full(100, 5.0, f32)
+        )
+        np.testing.assert_array_equal(small, np.arange(100, dtype=np.int32))
+
+        n_big = 600_000
+        y_big = np.sin(np.linspace(0.0, 20.0, n_big, dtype=f32))
+        y_big[[111_111, 444_444]] = [-9.5, 9.5]
+        capped = decimate_bins_m4(
+            np.arange(n_big, dtype=np.float64) * 5_000.0,
+            y_big,
+            np.full(n_big, 4.5, f32),
+        )
+        self.assertEqual(capped.dtype, np.int32)
+        self.assertLessEqual(capped.size, 48_000)
+        self.assertTrue(bool(np.all(capped[1:] > capped[:-1])))
+        self.assertTrue({111_111, 444_444}.issubset(set(capped.tolist())))
 
     def test_500k_bin_genome_plot_decimates_uses_typed_buffers_lazy_hover_and_debounce(
         self,
@@ -941,6 +947,38 @@ class TestHtmlReport(unittest.TestCase):
             self.assertEqual(
                 ovr_payload["cytobands"], [[0, 0, 10_000_000, "p11.1", "gneg"]]
             )
+
+    def test_float64_chrx_midpoints_contigmap_and_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            chrx_html = root / "chrx_f64.html"
+            bins = _make_bin_result(
+                "autosomal",
+                ("chr1", "chrX", "chrX", "chrX", "X"),
+                [0, 0, 100, 200, 0],
+                [2_880_000_000, 100, 200, 300, 50_000],
+                [0.0, 0.0, 0.4, -0.4, 0.0],
+                [0.0, 0.1, 3.5, -3.5, 0.0],
+            )
+            c_lens = {"chr1": 2_880_000_000, "chrX": 1_000, "X": 50_000}
+            render_genome_plot(chrx_html, (bins,), (), c_lens)
+            html = chrx_html.read_text(encoding="utf-8")
+            self.assertIn("new Float64Array(N)", html)
+            node_out = _run_plot_script_in_node(html, search="X")
+            if node_out is not None:
+                c0 = node_out["calls"][0]
+                self.assertEqual(c0[0]["xCtor"], "Float64Array")
+                self.assertEqual(
+                    (c0[0]["xVals"][1], c0[1]["xVals"], c0[2]["xVals"]),
+                    (2_880_000_050.0, [2_880_000_150.0], [2_880_000_250.0]),
+                )
+                self.assertEqual(
+                    node_out["relayouts"],
+                    [{"xaxis.range": [2_880_001_000, 2_880_051_000]}],
+                )
+            for bad in ({"chr1": 4_294_967_296}, {f"c{i}": 100 for i in range(32_769)}):
+                with self.assertRaises(PredictError):
+                    render_genome_plot(root / "bad.html", (), (), bad)
 
 
 if __name__ == "__main__":

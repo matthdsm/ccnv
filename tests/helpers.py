@@ -5,17 +5,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import Final
 
 import numpy as np
 import pyarrow as pa
 import pyBigWig
 import pysam
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 import ccnv.models as M
 from ccnv._core import FRAG_BAND_EDGES
 from ccnv.features.normalization import BranchModel
 from ccnv.io.parquet import write_reference_parquet, write_sample_parquet
+from ccnv.models.exceptions import InvalidInputError
 
 
 def _u32_or_zero(vals: Sequence[int] | np.ndarray | None, n: int) -> NDArray[np.uint32]:
@@ -574,3 +576,104 @@ def write_test_bigwig(
     finally:
         bw.close()
     return path
+
+
+_BASE_MAP: Final[dict[int, int]] = {
+    ord("A"): 0,
+    ord("a"): 0,
+    ord("C"): 1,
+    ord("c"): 1,
+    ord("G"): 2,
+    ord("g"): 2,
+    ord("T"): 3,
+    ord("t"): 3,
+}
+
+
+def encode_kmer_4(seq: str | bytes) -> int | None:
+    """Encode a 4-mer nucleotide sequence into a base-4 integer in [0, 255]."""
+    if len(seq) != 4:
+        return None
+    if isinstance(seq, str):
+        b0 = _BASE_MAP.get(ord(seq[0]))
+        b1 = _BASE_MAP.get(ord(seq[1]))
+        b2 = _BASE_MAP.get(ord(seq[2]))
+        b3 = _BASE_MAP.get(ord(seq[3]))
+    else:
+        b0 = _BASE_MAP.get(seq[0])
+        b1 = _BASE_MAP.get(seq[1])
+        b2 = _BASE_MAP.get(seq[2])
+        b3 = _BASE_MAP.get(seq[3])
+    if b0 is None or b1 is None or b2 is None or b3 is None:
+        return None
+    return (b0 << 6) | (b1 << 4) | (b2 << 2) | b3
+
+
+def _prefix_cumsum(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    out = np.empty(values.size + 1, dtype=np.float64)
+    out[0] = 0.0
+    np.cumsum(values, out=out[1:])
+    return out
+
+
+class WeightedL2Cost:
+    """Weighted residual sum-of-squares segment cost oracle for PELT parity tests."""
+
+    model = "weighted_l2"
+    min_size = 1
+
+    def __init__(self) -> None:
+        self.signal = np.empty((0, 2), dtype=np.float64)
+        self._n = 0
+        self._w_list: list[float] = [0.0]
+        self._wv_list: list[float] = [0.0]
+        self._wsq_list: list[float] = [0.0]
+
+    def fit(self, signal: ArrayLike) -> WeightedL2Cost:
+        array = np.asarray(signal, dtype=np.float64)
+        if array.ndim != 2 or array.shape[1] != 2:
+            raise InvalidInputError(
+                "signal must be a 2D array of shape (N, 2) containing (values, weights)"
+            )
+        values = array[:, 0]
+        weight_array = array[:, 1]
+        if np.any(np.isfinite(weight_array) & (weight_array < 0.0)):
+            raise InvalidInputError("weights must be non-negative")
+
+        usable = np.isfinite(values) & np.isfinite(weight_array) & (weight_array > 0.0)
+        clean_weights = np.where(usable, weight_array, 0.0)
+        clean_values = np.where(usable, values, 0.0)
+
+        total_w = float(np.sum(clean_weights))
+        mu_0 = (
+            float(np.sum(clean_weights * clean_values) / total_w)
+            if total_w > 0.0
+            else 0.0
+        )
+        shifted = np.where(usable, clean_values - mu_0, 0.0)
+
+        self.signal = np.column_stack((clean_values, clean_weights))
+        self._n = int(clean_values.size)
+        self._w_list = _prefix_cumsum(clean_weights).tolist()
+        self._wv_list = _prefix_cumsum(clean_weights * shifted).tolist()
+        self._wsq_list = _prefix_cumsum(clean_weights * np.square(shifted)).tolist()
+        return self
+
+    def error(self, start: int, end: int) -> float:
+        if start < 0 or end > self._n or start >= end:
+            raise InvalidInputError("cost interval must be a non-empty in-bounds slice")
+        weight = self._w_list[end] - self._w_list[start]
+        if weight <= 0.0:
+            return 0.0
+        weighted_val = self._wv_list[end] - self._wv_list[start]
+        weighted_sq = self._wsq_list[end] - self._wsq_list[start]
+        rss = weighted_sq - (weighted_val * weighted_val) / weight
+        return max(0.0, rss)
+
+    def sum_of_costs(self, bkps: Sequence[int]) -> float:
+        total = 0.0
+        start = 0
+        for end in bkps:
+            total += self.error(start, end)
+            start = end
+        return total

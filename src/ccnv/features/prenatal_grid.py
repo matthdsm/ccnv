@@ -36,7 +36,11 @@ from ccnv.models import (
     reconstruct_sample_grid,
     unique_dictionary_contigs,
 )
-from ccnv.stats.neighbors import exact_poisson_log2_jensen_bias
+from ccnv.stats.neighbors import (
+    exact_poisson_log2_jensen_bias,
+    exact_poisson_log_variance,
+    squeeze_var,
+)
 from ccnv.stats.prenatal_math import (
     compute_autosomal_density,
     fuse_active_fetal_fraction_student_t4,
@@ -53,6 +57,7 @@ __all__ = [
     "compute_5k_msy_exposure",
     "compute_100k_profiles",
     "compute_covariate_chrx_ratio",
+    "estimate_msy_bio_dispersion",
     "extract_ref_contig_roles",
     "fit_sample_gc_exponent",
     "prepare_5k_msy_sample",
@@ -63,6 +68,7 @@ __all__ = [
     "resolve_contig_masks",
     "resolve_ffy_bin_size",
     "sample_grid",
+    "shrink_msy_bin_yield",
 ]
 
 _EXCLUDED_PRENATAL_AUTOSOMES: Final[frozenset[str]] = frozenset(("13", "18", "21"))
@@ -214,7 +220,7 @@ def compute_100k_profiles(
     """Compute coarse per-bin log2 ratio profiles and chrX dosage ratios."""
     n_bins, n_samples = counts_matrix.shape
     _, c_ids = np.unique([normalize_chr(str(c)) for c in contigs], return_inverse=True)
-    c_ids_i16 = c_ids.astype(np.int16)
+    c_ids_i32 = c_ids.astype(np.int32)
     exp = (
         compute_bin_exposure(starts, ends, max(1, bin_size))
         if n_bins
@@ -226,7 +232,7 @@ def compute_100k_profiles(
 
     for i in range(n_samples):
         col = np.asarray(counts_matrix[:, i], dtype=np.float64)
-        r_i = compute_autosomal_density(col, c_ids_i16, exp, ones, ones, auto_mask)
+        r_i = compute_autosomal_density(col, c_ids_i32, exp, ones, ones, auto_mask)
         denom = r_i * exp.astype(np.float64)
         pos = (denom > 0.0) & (col > 0.0)
         full_log2[i, pos] = np.log2(col[pos] / denom[pos])
@@ -569,7 +575,7 @@ def compute_5k_msy_exposure(
     _, c_ids_5k = np.unique([normalize_chr(c) for c in sample_c], return_inverse=True)
     r_auto_5k = compute_autosomal_density(
         counts_5k,
-        c_ids_5k.astype(np.int16),
+        c_ids_5k.astype(np.int32),
         exp_5k,
         map_5k,
         gc_5k,
@@ -752,3 +758,138 @@ def resolve_chry_anchor_ff(
         if se_off <= 0.06 and abs(ffy_val - f_off) > 1.8 * sigma_diff:
             return max(f_off, 1e-4), se_off
     return f_base, se_base
+
+
+def shrink_msy_bin_yield(
+    c_m_sum: NDArray[np.floating],
+    e_bg_sum: NDArray[np.floating],
+    e_f1_sum: NDArray[np.floating],
+    eta_raw: NDArray[np.floating],
+) -> NDArray[np.float64]:
+    """Shrink per-bin MSY relative yield toward 1-copy baseline outside significant windows."""
+    c_arr = np.asarray(c_m_sum, dtype=np.float64)
+    exp_m_tot = np.asarray(e_bg_sum, dtype=np.float64) + np.asarray(
+        e_f1_sum, dtype=np.float64
+    )
+    eta_arr = np.asarray(eta_raw, dtype=np.float64)
+    if c_arr.size == 0:
+        return np.empty(0, dtype=np.float64)
+    k_win = np.ones(min(3, c_arr.size), dtype=np.float64)
+    c_win = np.convolve(c_arr, k_win, mode="same")
+    e_win = np.convolve(exp_m_tot, k_win, mode="same")
+    sig_shift = np.abs(c_win - e_win) > 3.5 * np.sqrt(np.maximum(e_win, 1.0))
+    base_eta = float(np.median(eta_arr[~sig_shift])) if np.any(~sig_shift) else 1.0
+    eta_shrunk = np.where(sig_shift, eta_arr, base_eta)
+    eta_mean = float(np.mean(eta_shrunk)) if eta_shrunk.size > 0 else 1.0
+    return eta_shrunk / max(eta_mean, 1e-6)
+
+
+def estimate_msy_bio_dispersion(
+    msy_counts: NDArray[np.floating],
+    msy_exposure: NDArray[np.floating],
+    clean_idx: NDArray[np.int64],
+    lambda_bg: NDArray[np.floating],
+    ffy_null_mean: NDArray[np.floating],
+    male_mask: NDArray[np.bool_],
+    male_ff: NDArray[np.floating],
+    kappa_cal: float,
+) -> NDArray[np.float32]:
+    """Estimate Empirical Bayes moderated natural-log^2 MSY biological overdispersion."""
+    n_chry_bins = int(msy_counts.shape[0])
+    out = np.zeros(n_chry_bins, dtype=np.float32)
+    f_arr = np.asarray(male_ff, dtype=np.float64)
+    valid_m = (
+        np.asarray(male_mask, dtype=np.bool_) & np.isfinite(f_arr) & (f_arr >= 0.02)
+    )
+    m_cols = np.flatnonzero(valid_m)
+    n_clean = int(clean_idx.size)
+    n_males = int(m_cols.size)
+    if n_chry_bins == 0 or n_clean == 0 or n_males < 3:
+        return out
+
+    c_sub = np.maximum(
+        np.nan_to_num(
+            np.asarray(msy_counts[np.ix_(clean_idx, m_cols)], dtype=np.float64),
+            nan=0.0,
+            posinf=0.0,
+            neginf=0.0,
+        ),
+        0.0,
+    )
+    e_sub = np.maximum(
+        np.nan_to_num(
+            np.asarray(msy_exposure[np.ix_(clean_idx, m_cols)], dtype=np.float64),
+            nan=0.0,
+            posinf=0.0,
+            neginf=0.0,
+        ),
+        1e-9,
+    )
+    lam_bg = np.maximum(np.asarray(lambda_bg, dtype=np.float64), 0.0)
+    nm_clean = np.asarray(ffy_null_mean, dtype=np.float64)[clean_idx]
+    eta_vec = np.exp2(np.where(np.isfinite(nm_clean), nm_clean, 0.0))
+    f_m = f_arr[m_cols]
+    lam_bm = np.maximum(
+        e_sub
+        * (
+            lam_bg[:, None]
+            + eta_vec[:, None] * (0.5 * f_m[None, :] / max(float(kappa_cal), 1e-6))
+        ),
+        1e-9,
+    )
+    j_bias = exact_poisson_log2_jensen_bias(lam_bm.ravel()).reshape(lam_bm.shape)
+    r_bm = np.log((c_sub + 0.5) / (lam_bm + 0.5)) - j_bias * math.log(2.0)
+    shot_mat = exact_poisson_log_variance(lam_bm.ravel()).reshape(lam_bm.shape)
+    shot_sd = np.sqrt(np.maximum(shot_mat, 1e-6))
+
+    row_med = np.median(r_bm, axis=1, keepdims=True)
+    z_bm = (r_bm - row_med) / shot_sd
+    mad_z = 1.4826 * np.median(np.abs(z_bm), axis=1, keepdims=True)
+    scale_z = np.maximum(1.0, mad_z)
+    lim_z = 3.5 * scale_z
+    r_wins = row_med + np.clip(z_bm, -lim_z, lim_z) * shot_sd
+
+    keep_cell = np.ones((n_clean, n_males), dtype=np.bool_)
+    if n_clean >= 16 and n_males >= 4:
+        starts = np.arange(0, n_clean, 16)
+        lens = np.minimum(16, n_clean - starts)
+        blk_sum = np.add.reduceat(z_bm / scale_z, starts, axis=0)
+        bad_blk = np.abs(blk_sum) > 4.0 * np.sqrt(lens[:, None])
+        bad_blk &= np.sum(bad_blk, axis=1, keepdims=True) < 0.35 * n_males
+        if np.any(bad_blk):
+            keep_cell = ~np.repeat(bad_blk, lens, axis=0)
+
+    n_eff = np.maximum(np.sum(keep_cell, axis=1), 1)
+    row_mean = (
+        np.sum(np.where(keep_cell, r_wins, 0.0), axis=1, keepdims=True) / n_eff[:, None]
+    )
+    obs_var = np.sum(
+        np.where(keep_cell, np.square(r_wins - row_mean), 0.0), axis=1
+    ) / np.maximum(n_eff - 1.0, 1.0)
+    mean_shot = np.sum(np.where(keep_cell, shot_mat, 0.0), axis=1) / n_eff
+
+    df = float(n_males - 1)
+    chi2_med = (1.0 - 2.0 / (9.0 * df)) ** 3
+    med_raw = float(np.median(obs_var - mean_shot))
+    med_debiased = float(np.median(obs_var / chi2_med - mean_shot))
+    mean_excess = float(np.mean(obs_var - mean_shot))
+    se_mean = float(
+        math.sqrt(2.0 / df) * np.mean(mean_shot) / math.sqrt(max(n_clean, 1))
+    )
+    phi_0 = (
+        max(0.0, min(med_debiased, mean_excess))
+        if mean_excess > 2.0 * se_mean
+        else max(0.0, med_raw)
+    )
+    s0_sq = np.maximum(mean_shot + phi_0, 1e-12)
+    if n_clean >= 2:
+        scaled = obs_var / s0_sq
+        floor_w = np.where(np.mean(lam_bm, axis=1) < 8.0, 0.45, 1e-4)
+        _, d0_hat, _ = squeeze_var(np.maximum(scaled, floor_w), df=df)
+        w_post = (d0_hat + df * scaled) / (d0_hat + df)
+        disp = np.maximum(0.0, s0_sq * w_post - mean_shot)
+    else:
+        disp = np.maximum(0.0, obs_var - mean_shot)
+    disp[~np.isfinite(disp)] = 0.0
+    out[clean_idx] = disp.astype(np.float32)
+    return out

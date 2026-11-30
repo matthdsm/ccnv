@@ -28,6 +28,7 @@ __all__ = [
     "read_sample_buffers",
     "write_reference_parquet",
     "write_sample_parquet",
+    "write_text_atomic",
 ]
 
 
@@ -42,6 +43,20 @@ def _sibling_tmp_path(out_path: Path) -> Path:
     return out_path.with_name(
         f".{out_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     )
+
+
+def write_text_atomic(path: Path | str, content: str) -> Path:
+    """Atomically write UTF-8 text via sibling temporary file replacement respecting umask."""
+    out_path = Path(path).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = _sibling_tmp_path(out_path)
+    try:
+        tmp_path.write_text(content, encoding="utf-8", newline="\n")
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return out_path
 
 
 def write_sample_parquet(

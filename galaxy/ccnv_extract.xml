@@ -8,29 +8,34 @@
     <expand macro="stdio"/>
     <expand macro="version_command"/>
     <command detect_errors="exit_code"><![CDATA[
-    CCNV_THREADS="\${GALAXY_SLOTS:-1}" &&
+    set -e
+    CCNV_THREADS="\${GALAXY_SLOTS:-1}"
     #if $alignment.is_of_type("cram"):
-        ln -s '$alignment' input.cram &&
+        ln -s '$alignment' input.cram
         #if $alignment.metadata.cram_index and str($alignment.metadata.cram_index) != 'None':
-            ln -s '$alignment.metadata.cram_index' input.cram.crai &&
+            ln -s '$alignment.metadata.cram_index' input.cram.crai
         #else:
-            CCNV_THREADS=1 &&
+            CCNV_THREADS=1
         #end if
         #set $align_input = "input.cram"
     #else:
-        ln -s '$alignment' input.bam &&
+        ln -s '$alignment' input.bam
         #if $alignment.metadata.bam_index and str($alignment.metadata.bam_index) != 'None':
-            ln -s '$alignment.metadata.bam_index' input.bam.bai &&
+            if [ "\$(head -c 2 '$alignment.metadata.bam_index' | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+                ln -s '$alignment.metadata.bam_index' input.bam.csi
+            else
+                ln -s '$alignment.metadata.bam_index' input.bam.bai
+            fi
         #else:
-            CCNV_THREADS=1 &&
+            CCNV_THREADS=1
         #end if
         #set $align_input = "input.bam"
     #end if
     @STAGE_OPTIONAL_FASTA@
-    ccnv extract '$align_input'
+    cmd=(
+        ccnv extract '$align_input'
         --prefix out_sample
         --bin-size '$bin_size'
-        @FASTA_ARG@
         --min-mapq '$filters.min_mapq'
         $filters.keep_duplicates
         $filters.keep_secondary
@@ -39,6 +44,9 @@
         $all_contigs
         --threads "\$CCNV_THREADS"
         --loglevel '$loglevel'
+    )
+    @FASTA_ARG@
+    "\${cmd[@]}"
     ]]></command>
     <inputs>
         <param name="alignment" type="data" format="bam,cram" label="Aligned reads (BAM or CRAM)" help="Coordinate-sorted BAM or CRAM alignment file. Multi-threaded tile streaming uses an attached .bai/.crai index automatically; unindexed inputs fall back to single-threaded streaming."/>

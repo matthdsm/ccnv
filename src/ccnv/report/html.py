@@ -6,8 +6,6 @@ import base64
 import functools
 import json
 import logging
-import os
-import tempfile
 from collections.abc import Sequence
 from importlib.resources import files
 from pathlib import Path
@@ -18,13 +16,16 @@ import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
 
+from ccnv.io import write_text_atomic
 from ccnv.models import (
     BinResult,
     Cytoband,
     FetalFractionResult,
+    PredictError,
     SegmentResult,
     natural_sort_key,
 )
+from ccnv.models.schemas import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ def _first_per_bucket(
 
 
 def decimate_bins_m4(
-    x: NDArray[np.float32],
+    x: NDArray[np.floating],
     y: NDArray[np.float32],
     z: NDArray[np.float32],
     *,
@@ -103,52 +104,96 @@ def decimate_bins_m4(
         sx = fx[perm]
         sy = fy[perm]
 
-    n_buckets = max(1, max_points // 4)
-    x_min = float(sx[0])
-    x_max = float(sx[-1])
-    if x_max <= x_min:
-        starts = np.array([0], dtype=np.intp)
-        ends = np.array([sx.size - 1], dtype=np.intp)
-        bucket_num = np.zeros(sx.size, dtype=np.intp)
-    else:
-        scale = n_buckets / (x_max - x_min)
-        b_idx = np.clip(
-            np.floor((sx - x_min) * scale).astype(np.int64), 0, n_buckets - 1
-        )
+    y_finite = np.isfinite(sy)
+    y_min_in = np.where(y_finite, sy, np.inf)
+    y_max_in = np.where(y_finite, sy, -np.inf)
+
+    if max_points < 4:
+        anchors: list[int] = []
+        if bool(np.any(y_finite)):
+            anchors.extend(
+                (
+                    int(order[int(np.argmin(y_min_in))]),
+                    int(order[int(np.argmax(y_max_in))]),
+                )
+            )
+        anchors.extend((int(order[0]), int(order[-1])))
+        dedup = list(dict.fromkeys(anchors))[:max_points]
+        return np.array(sorted(dedup), dtype=np.int32)
+
+    def _bucket_spans(
+        xs: NDArray[np.float64], n_b: int
+    ) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp]]:
+        x_lo = float(xs[0])
+        x_hi = float(xs[-1])
+        if x_hi <= x_lo:
+            return (
+                np.array([0], dtype=np.intp),
+                np.array([xs.size - 1], dtype=np.intp),
+                np.zeros(xs.size, dtype=np.intp),
+            )
+        scale = n_b / (x_hi - x_lo)
+        b_idx = np.clip(np.floor((xs - x_lo) * scale).astype(np.int64), 0, n_b - 1)
         change = np.empty(b_idx.size, dtype=np.bool_)
         change[0] = True
         change[1:] = b_idx[1:] != b_idx[:-1]
-        starts = np.flatnonzero(change)
-        ends = np.empty_like(starts)
-        ends[:-1] = starts[1:] - 1
-        ends[-1] = sx.size - 1
-        bucket_num = np.cumsum(change) - 1
+        st = np.flatnonzero(change)
+        en = np.empty_like(st)
+        en[:-1] = st[1:] - 1
+        en[-1] = xs.size - 1
+        return st, en, np.cumsum(change) - 1
 
-    y_finite = np.isfinite(sy)
-    y_min_in = np.where(y_finite, sy, np.inf)
+    sz = z_arr[order]
+    outlier_local = np.flatnonzero(np.isfinite(sz) & (np.abs(sz) >= z_preserve))
+    outlier_reserve = min(int(outlier_local.size), max_points // 2)
+    m4_budget = max(4, max_points - outlier_reserve)
+    n_buckets = max(1, m4_budget // 4)
+    starts, ends, bucket_num = _bucket_spans(sx, n_buckets)
+
     b_min = np.minimum.reduceat(y_min_in, starts)
     argmin_local = _first_per_bucket(
         np.flatnonzero(y_min_in == b_min[bucket_num]), bucket_num
     )
-
-    y_max_in = np.where(y_finite, sy, -np.inf)
     b_max = np.maximum.reduceat(y_max_in, starts)
     argmax_local = _first_per_bucket(
         np.flatnonzero(y_max_in == b_max[bucket_num]), bucket_num
     )
-
-    z_fin = z_arr[finite_x]
-    outliers = finite_x[np.isfinite(z_fin) & (np.abs(z_fin) >= z_preserve)]
-    combined = np.concatenate(
-        [
-            order[starts],
-            order[argmin_local],
-            order[argmax_local],
-            order[ends],
-            outliers,
-        ]
+    m4_picks = np.unique(
+        np.concatenate(
+            (order[starts], order[argmin_local], order[argmax_local], order[ends])
+        )
     )
-    return np.unique(combined).astype(np.int32)
+    if outlier_local.size == 0:
+        return m4_picks.astype(np.int32)
+
+    rem_local = outlier_local[~np.isin(order[outlier_local], m4_picks)]
+    rem_budget = max_points - int(m4_picks.size)
+    if rem_budget <= 0 or rem_local.size == 0:
+        return m4_picks.astype(np.int32)
+    if rem_local.size <= rem_budget:
+        return np.union1d(m4_picks, order[rem_local]).astype(np.int32)
+    if rem_budget == 1:
+        top_z = int(rem_local[int(np.argmax(np.abs(sz[rem_local])))])
+        return np.union1d(m4_picks, np.array([order[top_z]], dtype=order.dtype)).astype(
+            np.int32
+        )
+
+    rem_buckets = max(1, rem_budget // 2)
+    o_starts, _, o_bucket_num = _bucket_spans(sx[rem_local], rem_buckets)
+    o_ymin = y_min_in[rem_local]
+    o_ymax = y_max_in[rem_local]
+    ob_min = np.minimum.reduceat(o_ymin, o_starts)
+    ob_max = np.maximum.reduceat(o_ymax, o_starts)
+    o_argmin = _first_per_bucket(
+        np.flatnonzero(o_ymin == ob_min[o_bucket_num]), o_bucket_num
+    )
+    o_argmax = _first_per_bucket(
+        np.flatnonzero(o_ymax == ob_max[o_bucket_num]), o_bucket_num
+    )
+    picked_outliers = np.unique(
+        np.concatenate((order[rem_local[o_argmin]], order[rem_local[o_argmax]]))
+    )
+    return np.union1d(m4_picks, picked_outliers).astype(np.int32)
 
 
 def _map_contigs_to_indices(
@@ -161,27 +206,6 @@ def _map_contigs_to_indices(
     lut = np.array([contig_to_idx.get(c, -1) for c in dict_vals], dtype=np.int32)
     indices_np = dict_arr.indices.to_numpy(zero_copy_only=False)
     return lut[indices_np]
-
-
-def _write_text_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(text)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _finite_or_none(val: float | None, ndigits: int | None = None) -> float | None:
@@ -228,6 +252,16 @@ def render_genome_plot(
         for band in parsed_bands:
             raw_contigs[band.contig] = None
 
+    if len(contig_lengths) > MAX_SCHEMA_CONTIGS:
+        raise PredictError(
+            f"contig count {len(contig_lengths)} exceeds maximum supported {MAX_SCHEMA_CONTIGS}"
+        )
+    for c_name, c_len in contig_lengths.items():
+        if c_len > MAX_SCHEMA_COORD:
+            raise PredictError(
+                f"contig {c_name!r} length {c_len} exceeds uint32 bound {MAX_SCHEMA_COORD}"
+            )
+
     ordered = tuple(
         sorted(
             (c for c in raw_contigs if c in contig_lengths and contig_lengths[c] > 0),
@@ -248,9 +282,20 @@ def render_genome_plot(
         if not np.any(valid):
             continue
         valid_idx = np.flatnonzero(valid)
+        s_valid = result.starts[valid_idx]
+        e_valid = result.ends[valid_idx]
+        if (
+            bool(np.any(s_valid < 0))
+            or bool(np.any(e_valid < 0))
+            or bool(np.any(s_valid > MAX_SCHEMA_COORD))
+            or bool(np.any(e_valid > MAX_SCHEMA_COORD))
+        ):
+            raise PredictError(
+                f"bin coordinates exceed uint32 plot bounds [0, {MAX_SCHEMA_COORD}]"
+            )
         bin_c_list.append(mapped_c[valid_idx].astype("<u2"))
-        bin_s_list.append(result.starts[valid_idx].astype("<u4"))
-        bin_e_list.append(result.ends[valid_idx].astype("<u4"))
+        bin_s_list.append(s_valid.astype("<u4"))
+        bin_e_list.append(e_valid.astype("<u4"))
         bin_r_list.append(result.ratios[valid_idx].astype("<f4"))
         z_clean = np.nan_to_num(result.zscores[valid_idx], nan=0.0).astype("<f4")
         bin_z_list.append(z_clean)
@@ -274,13 +319,12 @@ def render_genome_plot(
         offsets_f64 = np.zeros(len(ordered), dtype=np.float64)
         if len(ordered) > 1:
             offsets_f64[1:] = np.cumsum(lengths_f64[:-1])
-        x_f32 = (
-            offsets_f64[c_arr]
-            + 0.5 * (s_arr.astype(np.float64) + e_arr.astype(np.float64))
-        ).astype(np.float32)
+        x_f64 = offsets_f64[c_arr] + 0.5 * (
+            s_arr.astype(np.float64) + e_arr.astype(np.float64)
+        )
         z_keep = min(3.0, float(z_threshold)) if z_threshold > 0.0 else 3.0
         keep = decimate_bins_m4(
-            x_f32, r_arr, z_arr, max_points=max_plot_bins, z_preserve=z_keep
+            x_f64, r_arr, z_arr, max_points=max_plot_bins, z_preserve=z_keep
         )
         c_arr = c_arr[keep].astype("<u2", copy=False)
         s_arr = s_arr[keep].astype("<u4", copy=False)
@@ -293,6 +337,15 @@ def render_genome_plot(
     for s in segments:
         if s.contig not in contig_to_idx or not np.isfinite(s.ratio):
             continue
+        if (
+            s.start < 0
+            or s.end < 0
+            or s.start > MAX_SCHEMA_COORD
+            or s.end > MAX_SCHEMA_COORD
+        ):
+            raise PredictError(
+                f"segment coordinates [{s.start}, {s.end}) exceed uint32 bounds [0, {MAX_SCHEMA_COORD}]"
+            )
         row: list[object] = [
             contig_to_idx[s.contig],
             int(s.start),
@@ -424,7 +477,7 @@ def render_genome_plot(
         plotly_cdn_url=PLOTLY_CDN_URL,
         payload_json=payload_json,
     )
-    _write_text_atomic(path, html)
+    write_text_atomic(path, html)
     logger.debug(
         "wrote interactive genome HTML plot %s "
         "(%.1f KB, %d/%d bins, %d segments, %d cytobands)",

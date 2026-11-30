@@ -13,6 +13,7 @@ from helpers import make_reference_table, make_sample_table
 from numpy.typing import NDArray
 from typer.testing import CliRunner
 
+import ccnv.io.samplesheet as samplesheet_mod
 from ccnv.cli import app
 from ccnv.features.cohort import (
     cohort_from_fasta,
@@ -22,6 +23,7 @@ from ccnv.features.cohort import (
 )
 from ccnv.features.sex import infer_sample_sexes
 from ccnv.io.parquet import write_sample_parquet
+from ccnv.io.samplesheet import load_samplesheet
 from ccnv.io.tracks import read_fasta_contigs
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
@@ -311,7 +313,7 @@ class TestSexInference(unittest.TestCase):
         branches = set(table.column("branch").to_pylist())
         self.assertEqual(
             branches,
-            {BRANCH_AUTOSOMAL, BRANCH_FEMALE_SEX, BRANCH_MALE_SEX},
+            {BRANCH_AUTOSOMAL, BRANCH_MALE_SEX},
         )
         model = decode_metadata(table.schema.metadata)["model"]
         if not isinstance(model, dict):
@@ -658,6 +660,158 @@ class TestSexInference(unittest.TestCase):
                 ),
             )
 
+    def test_y_only_sex_contig_zero_and_background_female_reads_skip_female_branch(
+        self,
+    ) -> None:
+        contigs = ["chr1", "chr1", "chrY", "chrY"]
+        starts = [0, 100, 0, 100]
+        ends = [100, 200, 100, 200]
+        lengths = {"chr1": 200, "chrY": 200}
+        male_profiles = [[50, 50, 22, 20], [48, 52, 20, 24], [52, 48, 24, 19]]
+        female_cases = (
+            [[50, 50, 0, 0], [49, 51, 0, 0], [51, 49, 0, 0]],
+            [[50, 50, 2, 0], [49, 51, 1, 1], [51, 49, 0, 2]],
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for case_idx, fem_profiles in enumerate(female_cases):
+                paths = [
+                    _write_sample(
+                        root,
+                        f"yonly_{case_idx}_{i}.ccnv",
+                        _sample_table(
+                            c,
+                            contigs=contigs,
+                            starts=starts,
+                            ends=ends,
+                            contig_lengths=lengths,
+                        ),
+                    )
+                    for i, c in enumerate(fem_profiles + male_profiles)
+                ]
+                out_prefix = root / f"ref_yonly_{case_idx}"
+                ref_path = run(
+                    ReferenceConfig(
+                        entries=tuple(SamplesheetEntry(filepath=p) for p in paths),
+                        prefix=out_prefix,
+                        sex_contigs=("chrY",),
+                        sex_signal_contig="chrY",
+                        pca_components=2,
+                        min_cohort_size=4,
+                        min_sex_group_size=3,
+                    )
+                )
+                tbl = pq.read_table(ref_path)
+                validate_reference_table(tbl)
+                meta = ReferenceMetadata.from_table(tbl)
+                self.assertEqual(meta.branches, (BRANCH_AUTOSOMAL, BRANCH_MALE_SEX))
+                self.assertEqual(
+                    set(tbl.column("branch").to_pylist()),
+                    {BRANCH_AUTOSOMAL, BRANCH_MALE_SEX},
+                )
+
+    def test_run_reference_scratch_routing_readonly_samplesheet_and_thread_forwarding(
+        self,
+    ) -> None:
+        import json
+        from unittest.mock import patch
+
+        import ccnv.reference as ref_mod
+
+        rng = np.random.default_rng(19)
+        lengths = {"chr1": 60_000_000, "chr2": 60_000_000}
+        bin_size = 5000
+        n_bins = 24_000
+        n_samples = 12
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sheet_dir = root / "ro_sheet"
+            sheet_dir.mkdir()
+            sample_dir = root / "samples"
+            sample_dir.mkdir()
+            ro_tmp = root / "ro_tmp"
+            ro_tmp.mkdir()
+
+            sheet_items: list[dict[str, str]] = []
+            for idx in range(n_samples):
+                counts = rng.poisson(40, size=n_bins).astype(np.uint32)
+                sp = sample_dir / f"s_{idx:02d}.ccnv"
+                write_sample_parquet(
+                    _make_sample_buffers(lengths, bin_size, counts).to_table(), sp
+                )
+                sheet_items.append({"filepath": str(sp)})
+            sheet_path = sheet_dir / "samplesheet.json"
+            sheet_path.write_text(json.dumps(sheet_items), encoding="utf-8")
+            ro_tmp.chmod(0o555)
+            sheet_dir.chmod(0o555)
+            try:
+                seen_threads: list[object] = []
+                seen_out_same: list[bool] = []
+                real_fit_pg = ref_mod.fit_prototype_graph
+                real_recon = ref_mod.reconstruct_whitened_pca_expected
+
+                def _spy_pg(
+                    features: np.ndarray, **kwargs: object
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    seen_threads.append(kwargs.get("threads"))
+                    return real_fit_pg(features, **kwargs)
+
+                def _spy_recon(
+                    expected: np.ndarray,
+                    usable: np.ndarray,
+                    pca_result: object,
+                    **kwargs: object,
+                ) -> np.ndarray:
+                    seen_out_same.append(kwargs.get("out") is expected)
+                    return real_recon(expected, usable, pca_result, **kwargs)
+
+                out_prefix = root / "nested_out" / "sub" / "ref"
+                with (
+                    patch.object(tempfile, "tempdir", str(ro_tmp)),
+                    patch.object(ref_mod, "fit_prototype_graph", side_effect=_spy_pg),
+                    patch.object(
+                        ref_mod,
+                        "reconstruct_whitened_pca_expected",
+                        side_effect=_spy_recon,
+                    ),
+                ):
+                    ref_path = run(
+                        ReferenceConfig(
+                            samplesheet_path=sheet_path,
+                            prefix=out_prefix,
+                            bin_size=bin_size,
+                            max_batch_memory_mb=1,
+                            min_cohort_size=10,
+                            threads=2,
+                            qc_report=False,
+                        )
+                    )
+                self.assertTrue(ref_path.is_file())
+                self.assertEqual(seen_threads, [2])
+                self.assertEqual(seen_out_same, [True])
+                self.assertEqual(list(out_prefix.parent.glob("*.mmap")), [])
+                self.assertEqual(list(out_prefix.parent.glob(".ccnv_disp_*")), [])
+            finally:
+                ro_tmp.chmod(0o755)
+                sheet_dir.chmod(0o755)
+
+    def test_fit_branch_handles_contig_indices_above_int16_max(self) -> None:
+        from ccnv.reference import _fit_branch
+
+        n_contigs = 32_769
+        names = tuple(f"scaf_{i}" for i in range(n_contigs))
+        cohort = cohort_from_fasta(dict.fromkeys(names, 5000), 5000)
+        fit = _fit_branch(
+            branch=BRANCH_AUTOSOMAL,
+            cohort=cohort,
+            sample_index=np.empty(0, dtype=np.int64),
+            contig_names=names,
+            config=ReferenceConfig(
+                prefix=Path("unused"), fasta=Path("dummy.fa"), bin_size=5000
+            ),
+        )
+        self.assertEqual(fit.num_rows, n_contigs)
+
 
 class TestFlatFastaReference(unittest.TestCase):
     def test_fasta_builds_uniform_bins_and_includes_sex_as_autosomal(self) -> None:
@@ -810,6 +964,27 @@ class TestFlatFastaReference(unittest.TestCase):
                         mode="prenatal",
                     )
                 )
+
+    def test_samplesheet_rejects_bool_ff_without_jsonschema(self) -> None:
+        self.assertFalse(hasattr(samplesheet_mod, "jsonschema"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            write_sample_parquet(_sample_table([10, 12]), root / "s1.ccnv")
+            bad = (
+                "[]",
+                '{"filepath": "s1.ccnv"}',
+                '[{"filepath": "s1.ccnv", "x": 1}]',
+                '[{"filepath": ""}]',
+                '[{"filepath": "s1.ccnv", "sex": "X"}]',
+                '[{"filepath": "s1.ccnv", "ff": -0.1}]',
+                '[{"filepath": "s1.ccnv", "ff": 1.2}]',
+                '[{"filepath": "s1.ccnv", "ff": true}]',
+                '[{"filepath": "s1.ccnv", "ff": false}]',
+            )
+            for idx, payload in enumerate(bad):
+                (root / f"bad_{idx}.json").write_text(payload, encoding="utf-8")
+                with self.assertRaises(ReferenceError):
+                    load_samplesheet(root / f"bad_{idx}.json")
 
 
 if __name__ == "__main__":

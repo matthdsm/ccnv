@@ -12,6 +12,7 @@ from typing import Final
 import pyarrow as pa
 
 from ccnv.models.config import DEFAULT_BIN_SIZE, DEFAULT_MIN_MAPPABILITY, AnalysisMode
+from ccnv.models.domain import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
 from ccnv.models.exceptions import SchemaError, SchemaVersionError
 
 SCHEMA_VERSION: Final[str] = "2.0.0"
@@ -33,6 +34,8 @@ class ArtifactKind(StrEnum):
 __all__ = [
     "COORDINATE_SYSTEM",
     "FRAGMENTOMICS_METADATA_KEY",
+    "MAX_SCHEMA_CONTIGS",
+    "MAX_SCHEMA_COORD",
     "METADATA_PREFIX",
     "PRENATAL_METADATA_KEY",
     "SCHEMA_VERSION",
@@ -187,6 +190,15 @@ def _validate_contig_lengths(contig_lengths: object) -> None:
         raise SchemaError(
             "contig_lengths must map non-empty names to positive integers"
         )
+    if len(contig_lengths) > MAX_SCHEMA_CONTIGS:
+        raise SchemaError(
+            f"contig count {len(contig_lengths)} exceeds int16 dictionary bounds ({MAX_SCHEMA_CONTIGS})"
+        )
+    for k, v in contig_lengths.items():
+        if isinstance(v, int) and v > MAX_SCHEMA_COORD:
+            raise SchemaError(
+                f"contig {k!r} length {v} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
+            )
 
 
 def _reject_json_constant(token: str) -> object:

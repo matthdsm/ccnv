@@ -20,6 +20,7 @@ flowchart TB
     ORCH --> REP["ccnv.report (bed, vcf, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, segmentation, prenatal_math, fragmentomics)"]
     FEAT --> IO["ccnv.io (alignments, tracks, samplesheet, parquet)"]
+    QC --> IO
     QC --> MOD["ccnv.models (config, domain, buffers, metadata, results, schemas, validation, exceptions)"]
     REP --> IO
     REP --> MOD
@@ -117,6 +118,7 @@ flowchart TB
     PR_FIT --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
     PR_FIT --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
     PR_FIT --> PG_100["prenatal_grid.compute_100k_profiles"]
+    PR_FIT --> PG_MSY["prenatal_grid.shrink_msy_bin_yield / prenatal_grid.estimate_msy_bio_dispersion"]
     PR_FIT --> PM_FFY["prenatal_math.fit_poisson_msy_ffy / prenatal_math.fit_forward_ffx_model"]
     PR_FIT --> REG_LOG["regression.fit_logit_linear_ensemble"]
     B_REF --> FIT_BR["_fit_cnv_branches"]
@@ -171,9 +173,11 @@ flowchart TB
     R_OUT --> R_BED["bed.write_bins_bed_streaming / bed.write_segments_bed_streaming"]
     R_OUT --> R_VCF["vcf.write_bins_vcf / vcf.write_segments_vcf"]
     R_OUT --> R_HTML["html.render_genome_plot"]
+    R_HTML --> PQ_WT["parquet.write_text_atomic"]
     R_BED --> C_BGZF["_core.write_bgzf_indexed"]
     R_VCF --> C_BGZF
     R_PRD --> QC_P["qc.predict.build_predict_qc_payload / qc.predict.write_predict_qc_json"]
+    QC_P --> PQ_WT
 ```
 
 ## 2. Package Root, CLI, Stage Orchestrators & Compiled Core
@@ -293,6 +297,7 @@ Immutable configuration dataclasses for read filters and the four CLI stages.
 - **`ReferenceConfig`** — Dataclass holding cohort samplesheet or FASTA inputs, track options, bin sizes, `--mode`, and output prefix for `reference`.
 - **`ReferenceQCConfig`** — Dataclass holding reference Parquet path, output prefix, and JSON flags for `ref-qc`.
 - **`PredictConfig`** — Dataclass holding sample/reference inputs, track overrides, caller/ploidy parameters, prenatal mode flags, output formats, and cytoband path for `predict`.
+- **`available_cpu_count() -> int`** — Resolves the process-available CPU thread budget (`DEFAULT_THREADS`) via `os.process_cpu_count()` (Python 3.13+), Linux cgroup v2 `_CGROUP_CPU_MAX` (`/sys/fs/cgroup/cpu.max`) clamped against `os.sched_getaffinity(0)`, and `os.cpu_count()` fallback clamped to $\ge 1$.
 - **`parquet_path(prefix: Path) -> Path`** — Resolves the canonical `<prefix>.ccnv` output Parquet path without duplicating suffixes.
 - **`_require_pos_int(val: object, name: str) -> None`** — Internal helper enforcing strictly positive integers.
 - **`_require_nonneg_int(val: object, name: str) -> None`** — Internal helper enforcing non-negative integers.
@@ -310,7 +315,8 @@ Core biological domain entities and organism-agnostic chromosome naming utilitie
 - **`is_autosome_name(name: str) -> bool`** — Returns `True` when a contig name matches canonical numbered autosomes ($\ge 1$, with or without `chr`).
 - **`is_canonical_contig(name: str) -> bool`** — Returns `True` for canonical primary chromosomes (`1`–`22`, `X`, `Y`, excluding MT, ALT, decoy, random, unplaced, and EBV).
 - **`natural_sort_key(name: str)`** — Computes a natural chromosome sort key placing autosomes numerically before `X`, `Y`, `MT`, and auxiliary contigs.
-- **`select_layout(entries, *, all_contigs)`** — Filters `(name, length)` header pairs to canonical chromosomes unless `all_contigs` is set.
+- **`MAX_SCHEMA_CONTIGS` / `MAX_SCHEMA_COORD`** — Schema v2.0.0 upper bounds (`32_768` dictionary contigs and `4_294_967_295` `uint32` coordinates).
+- **`select_layout(entries, *, all_contigs)`** — Filters `(name, length)` header pairs to canonical chromosomes unless `all_contigs` is set and enforces `MAX_SCHEMA_CONTIGS` and `MAX_SCHEMA_COORD`.
 
 ### `ccnv.models.exceptions` (`src/ccnv/models/exceptions.py`)
 
@@ -383,7 +389,7 @@ Structured output containers shared between statistical kernels, QC modules, and
 
 ### `ccnv.models.schemas` (`src/ccnv/models/schemas.py`)
 
-PyArrow schema constructors and coordinate-reconstruction utilities.
+PyArrow schema constructors, upfront `MAX_SCHEMA_CONTIGS` (`32_768`) and `MAX_SCHEMA_COORD` (`4_294_967_295`) bounds, and coordinate-reconstruction utilities.
 
 - **`build_reference_schema(pca_rank)`** — Constructs the canonical 17-column Arrow schema for reference `.ccnv` Parquet tables parameterized by retained PCA rank.
 - **`reconstruct_sample_grid(meta)`** — Reconstructs authoritative 0-based half-open `(contig_codes, contig_names, starts, ends)` coordinate arrays deterministically from `SampleMetadata`.
@@ -424,14 +430,15 @@ Version-checked Parquet persistence with atomic temporary staging and row-group 
 - **`filter_reference_branches(table, branches)`** — Filters an in-memory reference PyArrow table to selected branch names while preserving schema metadata.
 - **`read_reference_parquet(path, *, branches, check_rows)`** — Reads a reference `.ccnv` Parquet file (optionally pruning row groups to `branches` via column statistics), validates the contract, and returns `(table, ReferenceMetadata)`.
 - **`write_reference_parquet(table, path, *, compression_level)`** — Atomically writes a validated multi-branch reference PyArrow table partitioned by branch row group for predicate pushdown.
+- **`write_text_atomic(path, content)`** — Atomically writes UTF-8 text via a sibling temporary file and `os.replace`, respecting process `umask` permissions.
 - **Internal Parquet helpers** — `_sibling_tmp_path`, `_decode_stat_str`, `_select_matching_row_groups`, and `_is_string_or_string_dict` manage safe staging paths and Parquet row-group statistics filtering.
 
 ### `ccnv.io.samplesheet` (`src/ccnv/io/samplesheet.py`)
 
-YAML/JSON root-list samplesheet ingestion and JSON Schema validation.
+YAML/JSON root-list samplesheet ingestion and typed structural validation.
 
-- **`load_samplesheet(path: Path) -> list[SamplesheetEntry]`** — Parses a YAML or JSON cohort samplesheet, validates it against the bundled JSON Schema, resolves relative paths, and checks duplicate sample IDs.
-- **`_get_samplesheet_schema()`** — Internal cached loader returning the bundled samplesheet JSON Schema definition.
+- **`load_samplesheet(path) -> tuple[SamplesheetEntry, ...]`** — Parses a YAML or JSON cohort samplesheet, validates root-list and per-entry schema invariants (rejecting boolean `ff` values), resolves relative paths, and checks duplicate sample paths.
+- **`_validate_entry_dict(samplesheet_path, idx, item)`** — Internal validator checking row mappings, allowed keys, non-empty `filepath`, `sex` in `{"M", "F", None}`, and finite non-boolean `ff` in `[0.0, 1.0]`.
 
 ### `ccnv.io.tracks` (`src/ccnv/io/tracks.py`)
 
@@ -441,8 +448,8 @@ Ingestion of reference FASTA GC quantiles, BigWig mappability tracks, BED GC tra
 - **`load_gc_track(path, contigs, starts, ends)`** — Loads per-bin GC and valid-base fractions from a FASTA reference (computing 8-quantile GC bins via `_core.scan_fasta_gc_quantiles`), BigWig, or BED track.
 - **`load_cytobands_track(path, contig_lengths)`** — Parses standard UCSC cytoband BED/TSV files into ordered `Cytoband` records mapped to reference contigs.
 - **`load_default_cytobands_track(contig_lengths, *, target_contigs)`** — Returns bundled GRCh38 `Cytoband` records (optionally scoped to `target_contigs`) when at least one canonical chromosome matches exact GRCh38 base-pair length and zero canonical chromosomes conflict.
-- **`read_fasta_contigs(fasta_path, *, all_contigs)`** — Returns ordered `(contig, length)` tuples from `ccnv._core.read_fasta_contigs_core` filtered by canonical layout rules unless `all_contigs` is set.
-- **Internal track helpers** — `_bin_weighted_mean`, `_extract_contig_grid`, `_load_bigwig_intervals`, `_compute_fasta_gc`, `_load_bed_gc`, `_classify_gc_source`, `_parse_cytoband_lines`, and `_load_bundled_hg38_cytobands` handle interval weighting, track format dispatch, and cached bundled cytoband loading.
+- **`read_fasta_contigs(fasta_path, *, all_contigs)`** — Returns ordered `(contig, length)` mappings from `ccnv._core.read_fasta_contigs_core` filtered by canonical layout rules unless `all_contigs` is set, rejecting compressed inputs and enforcing `MAX_SCHEMA_CONTIGS` and `MAX_SCHEMA_COORD`.
+- **Internal track helpers** — `_has_gzip_magic`, `_bin_weighted_mean`, `_extract_contig_grid`, `_load_bigwig_intervals`, `_compute_fasta_gc`, `_load_bed_gc`, `_classify_gc_source`, `_parse_cytoband_lines`, and `_load_bundled_hg38_cytobands` handle gzip header detection, interval weighting, track format dispatch, and cached bundled cytoband loading.
 
 ## 5. Statistical Kernels (`ccnv.stats`)
 
@@ -475,8 +482,8 @@ Exogenous bias correction and convex regularized logit-link regression ensembles
 Gavish-Donoho optimal singular-value hard-thresholding (SVHT) PCA and Huber-robust projection.
 
 - **`WhitenedPCAResult`** — Dataclass storing the feature mean, orthonormal principal loadings, retained rank, and noise threshold.
-- **`fit_whitened_pca(counts, expected, usable, *, max_components)`** — Runs chunked SVD/IRLBA on variance-whitened cohort residuals and selects latent rank via the Gavish-Donoho SVHT cutoff.
-- **`reconstruct_whitened_pca_expected(expected, usable, pca_result)`** — Reconstructs positive per-sample expected counts across masked and unmasked bins.
+- **`fit_whitened_pca(counts, expected, usable, *, max_components, threads)`** — Runs threadpool-bounded chunked SVD/eigendecomposition on variance-whitened cohort residuals and selects latent rank via the Gavish-Donoho SVHT cutoff.
+- **`reconstruct_whitened_pca_expected(expected, usable, pca_result, *, out)`** — Reconstructs positive per-sample expected counts across masked and unmasked bins (optionally updating `out` in place).
 - **`project_huber_pca_wave(log_signal, loadings, *, whitening_scale, eval_loadings, eval_whitening_scale, epsilon, alpha, clip)`** — Projects a single test sample onto fixed reference loadings via rank-safe `HuberRegressor` (de-weighting somatic CNV outliers) to estimate expected technical wave counts.
 - **`pca_irlba_numpy(X, n_components, seed)`** — Pure-NumPy truncated Lanczos/IRLBA solver with sign canonicalization for memory-bounded SVD on large matrices.
 - **Internal PCA helpers** — `_pca_chunk_rows`, `_fit_chunk_mean_and_whitened`, `_whitened_centered_from_mu`, and `_svht_noise_cutoff` stream matrix blocks and compute the SVHT threshold.
@@ -488,11 +495,11 @@ Off-contig Prototype Graph construction, Kish LOCO calibration, and Smyth Empiri
 - **`exact_poisson_log2_jensen_bias(lam)`** — Analytical Jensen expectation correction for low-coverage discrete Poisson counts in $\log_2$ units.
 - **`exact_poisson_log_variance(lam)`** — Exact discrete Poisson shot variance of $\ln(C + 0.5)$ in natural-$\log^2$ units.
 - **`build_whitened_subspace_features(pca_loadings, singular_values, mp_sigma, *, covariate_mat, fallback_rate)`** — Builds signal-weighted whitened PC plus standardized covariate coordinates used to embed bins in prototype space.
-- **`fit_prototype_graph(features, *, max_prototypes, top_r)`** — Clusters signal-space features via `MiniBatchKMeans` into $M \le \text{max\_prototypes}$ representative prototypes and assigns `top_r` nearest prototypes with inverse-distance weights.
+- **`fit_prototype_graph(features, *, max_prototypes, top_r, threads)`** — Clusters signal-space features via `MiniBatchKMeans` into $M \le \text{max\_prototypes}$ representative prototypes and assigns `top_r` nearest prototypes with inverse-distance weights using bounded `KDTree` query `workers`.
 - **`compute_loco_prototype_support(contig_ids, proto_ids, proto_weights, *, eligible)`** — Precomputes $O(U)$ leave-one-chromosome-out donor support counts and inverse effective sample sizes.
 - **`evaluate_loco_prototype_baseline(values, contig_ids, proto_ids, proto_weights)`** — Evaluates $O(U)$ within-sample leave-one-chromosome-out weighted prototype median baselines and bin support counts.
 - **`compute_kish_loco_inflation(contig_ids, proto_ids, proto_weights, support, *, eligible)`** — Computes Kish LOCO prototype median variance inflation factor $1 + \pi / (2 K_{\mathrm{eff}})$.
-- **`calibrate_prototype_dispersion(counts, recon_expected, contigs, usable, proto_ids, proto_weights, *, pca_rank, kappa_frag)`** — Evaluates leave-one-chromosome-out reference residuals and persisted per-(bin, sample) expected depths across cohort samples to estimate cohort `null_mean` and depth-decomposed Empirical Bayes `bio_dispersion`.
+- **`calibrate_prototype_dispersion(counts, recon_expected, contigs, usable, proto_ids, proto_weights, *, pca_rank, kappa_frag, max_batch_memory_mb, scratch_dir)`** — Evaluates leave-one-chromosome-out reference residuals and persisted per-(bin, sample) expected depths across cohort samples (spilling LOCO memmaps under `scratch_dir` above `max_batch_memory_mb`) to estimate cohort `null_mean` and depth-decomposed Empirical Bayes `bio_dispersion`.
 - **`squeeze_var(var, df)`** — Implements Smyth (2004) Empirical Bayes inverse-$\chi^2$ variance shrinkage moderating bin-wise overdispersion toward the cohort prior.
 - **Internal neighbor helpers** — `_build_poisson_log_table`, `_resolve_prototype_weights`, and `_winsorized_anscombe_mean_and_var` cache discrete Poisson log moments and stabilize residual variance estimates using depth-aware Anscombe shot-noise scale floors.
 
@@ -501,11 +508,7 @@ Off-contig Prototype Graph construction, Kish LOCO calibration, and Smyth Empiri
 Gap-aware compiled Rust PELT segmentation, multi-scale dyadic BLUE Z-scoring, and discrete integer copy-number Bayes factors.
 
 - **`ContigSegmentationInput`** — Dataclass bundling bin coordinates, normalized ratios, precision weights, depths, and dispersions for one contig.
-- **`WeightedL2Cost`** — Standalone weighted $O(1)$ prefix-sum quadratic segmentation cost model used for direct interval error evaluation and test-suite parity verification.
-  - **`WeightedL2Cost.fit(signal)`** — Precomputes contiguous weighted prefix sums from an `(N, 2)` matrix of `(values, weights)`.
-  - **`WeightedL2Cost.error(start, end)`** — Returns the weighted residual sum of squares for segment slice `[start, end)`.
-  - **`WeightedL2Cost.sum_of_costs(bkps)`** — Returns the total weighted residual sum of squares summed across breakpoint intervals defined by `bkps`.
-- **`estimate_dyadic_inflation(zscores, usable, *, scales)`** — Estimates scale-dependent autocorrelation inflation $\kappa(L)$ across dyadic window lengths on unmasked contig runs.
+- **`estimate_dyadic_inflation(zscores, usable, *, scales, starts, ends, max_blacklist_gap)`** — Estimates scale-dependent autocorrelation inflation $\kappa(L)$ across dyadic window lengths on euchromatic arm blocks compacted across masked gaps $\le \text{max\_blacklist\_gap}$.
 - **`interpolate_dyadic_inflation(n_bins, inflation_values, *, scales)`** — Interpolates $\kappa(N)$ monotonically in $\log_2$ scale space across arbitrary segment bin spans.
 - **`segment_contig(*, contig, starts, ends, ratios, weights, contig_length, penalty, sensitivity, kappa_local, min_size, jump, max_blacklist_gap)`** — Splits euchromatic arms at masked gaps $\gt 2\text{ Mb}$, dispatches calibrated PELT segmentation to `ccnv._core.pelt_weighted_l2`, and returns segmented intervals.
 - **`segment_and_score_genome(contigs, *, penalty, sensitivity, mode, z_threshold, ratio_threshold, min_size, jump, max_blacklist_gap, threads)`** — Estimates per-contig dyadic autocorrelation inflation (after step-detrending significant segments) and segments all contigs with Gauss-Markov BLUE Z-scores and cluster-deflated discrete integer copy-number Bayes factors ($CN_0 = 2$ in germline; $CN_0 = 1$ on haploid contigs including `male_sex` and prenatal male `prenatal_ffy`).
@@ -535,7 +538,6 @@ Low-level mathematical models for prenatal Y-chromosome estimation, forward FFX 
 Cell-free DNA fragment-size deconvolution, Fisher band weighting, end-motif diversity, and size-based fetal fraction estimation.
 
 - **`FragmentomicLandmarks`** — Dataclass holding per-sample fragmentomic landmarks (`paired_end`, `total_paired_fragments`, `chromatosome_mode_bp`, `core_shoulder_bp`, `sizing_shift_bp`, `self_referenced_peak_ratio`, `dinucleosome_fraction`, `high_mw_fraction`, `helical_10bp_amplitude`, `helical_10bp_phase`, `motif_diversity_score`, and `fetal_motif_ratio`).
-- **`encode_kmer_4(seq)`** — Encodes 4-mer 5' DNA sequences into canonical `[0, 255]` motif indices.
 - **`compute_motif_diversity_score(motif_counts)`** — Computes normalized Shannon entropy (`MDS`) across the 256 4-mer end motifs.
 - **`compute_helical_periodicity(hist)`** — Extracts the ~10 bp nucleosomal helical power ratio from fragment length spectra.
 - **`align_histogram(hist, shift_bp)`** — Aligns and normalizes a 571-bin fragment length histogram covering `30–600 bp` with optional mode shift correction.
@@ -581,9 +583,9 @@ Cohort loading, rebinning harmonization, DESeq2 depth normalization, low-coverag
 - **`Cohort`** — Dataclass holding stacked `(N_bins, N_samples)` count and fragmentomics matrices, layout, and optional paths/tracks.
 - **`estimate_size_factors(counts, mask, *, contigs, starts, ends, block_bp)`** — Computes DESeq2 median-of-ratios size factors across usable genomic 1 Mb super-blocks.
 - **`mask_low_coverage_per_contig(counts, contigs, exposure, *, min_fraction)`** — Flags per-sample/per-contig dropout bins with exposure-adjusted depth below `min_fraction` of positive contig medians.
-- **`alloc_cohort_counts(n_bins, n_samples, max_batch_memory_mb)`** — Allocates a Fortran-contiguous `float32` cohort matrix matching sample counts and memory budgets (spilling to disk memmap above budget).
-- **`load_and_assemble_cohort(entries, target_bin_size, *, threads, max_batch_memory_mb)`** — Reads or streams cohort samples (rebinning mismatched bin sizes on the fly when contig lengths agree) into a harmonized `Cohort`.
-- **`build_fisher_weighted_cohort(cohort, band_weights_24, *, max_batch_memory_mb, threads)`** — Re-weights per-bin cohort matrices across 24 fragment bands using prenatal Fisher weights $w^{\ast}_{0.08}$ and attaches pooled compound-Poisson dispersion factors.
+- **`alloc_cohort_counts(n_bins, n_samples, max_batch_memory_mb, *, scratch_dir)`** — Allocates a Fortran-contiguous `float32` cohort matrix matching sample counts and memory budgets (spilling to disk memmap under `scratch_dir` above budget).
+- **`load_and_assemble_cohort(entries, target_bin_size, *, threads, max_batch_memory_mb, scratch_dir)`** — Reads or streams cohort samples (rebinning mismatched bin sizes on the fly when contig lengths agree) into a harmonized `Cohort`.
+- **`build_fisher_weighted_cohort(cohort, band_weights_24, *, max_batch_memory_mb, threads, scratch_dir)`** — Re-weights column-pruned per-bin cohort matrices across 24 fragment bands using prenatal Fisher weights $w^{\ast}_{0.08}$ and attaches pooled compound-Poisson dispersion factors.
 - **`validate_cohort(tables, paths, target_bin_size)`** — Enforces homogeneous paired-end vs single-end layouts and target bin compatibility across in-memory cohort tables.
 - **`rebin_cohort(cohort, target_bin_size)`** — Coarsens an entire cohort in memory to a larger `target_bin_size` (e.g., 5 kb to 100 kb).
 - **`cohort_from_fasta(contigs_dict, bin_size)`** — Builds a uniform flat-depth synthetic 0-sample `Cohort` directly from FASTA contig dimensions.
@@ -653,6 +655,8 @@ Coarse 100 kb autosomal/sex grid construction and covariate coarsening for prena
 - **`compute_5k_msy_exposure(bufs, bufs_5k, reference_table, ffy_ref, ffy_bin, ffy_align, roles, overrides, min_mappability)`** — Computes per-bin 5 kb diploid-equivalent MSY exposure across `prenatal_ffy` rows (incorporating $\hat{\beta}_{\text{GC}}$) and usable autosomal bin count.
 - **`resolve_ffy_bin_size(reference_table, ffy_ref_s, ffy_ref_e, fallback)`** — Resolves the 5 kb reference bin size from `ReferenceMetadata` or `prenatal_ffy` interval spans.
 - **`prepare_5k_msy_sample(sample, reference_table, ffy_ref, clean_msy_bins)`** — Coerces and rebins a sample to the 5 kb `prenatal_ffy` grid and resolves aligned MSY counts and clean MSY bin indices.
+- **`shrink_msy_bin_yield(c_m_sum, e_bg_sum, e_f1_sum, eta_raw)`** — Shrinks per-bin empirical male MSY capture efficiencies toward unit median expectation under Gamma-Poisson empirical priors.
+- **`estimate_msy_bio_dispersion(msy_counts, msy_exposure, clean_idx, lambda_bg, ffy_null_mean, male_mask, male_ff, kappa_cal)`** — Estimates Empirical Bayes `s0_sq`-pivoted, winsorized `squeeze_var`-moderated natural-$\log^2$ MSY biological overdispersion across $\ge 3$ valid male training samples on `clean_idx` (returning finite zeros on $\lt 3$-male cohorts).
 - **`resolve_chry_anchor_ff(c_u, e_u, lam_bg_u, eta_u, kappa_cal, pm, prenatal_result)`** — Resolves a LOCO-guarded 1-copy fetal fraction and uncertainty for `chrY` normalization, scaling the base anchor to `male_ff` (bounded by `active_ff`) for `("F", "M")` twin pregnancies, returning the base anchor directly when `sca.call != "XY"` (such as `47,XYY`) or `FFY` is unavailable, and switching to intact-arm 80 kb MSY blocks or off-`chrY` fused fetal fraction when `sca.call == "XY"` and `FFY` diverges under large `chrY` CNVs.
 
 ### `ccnv.features.prenatal` (`src/ccnv/features/prenatal.py`)
@@ -671,8 +675,8 @@ Five-state biological origin classifier for called prenatal CNV segments and LoD
 - **`BandPrefixSums`** — Prefix-sum index enabling $O(\log U)$ per-segment aggregation of the 24 fragment-length bands across any `(contig, start, end)` span.
   - **`BandPrefixSums.from_sample_table(sample, bin_usable)`** — Classmethod building contig-aligned prefix-sum arrays directly from `SampleBuffers` or Arrow tables.
   - **`BandPrefixSums.query(contig, start, end)`** — Sums fragment counts across the 24 size bands overlapping `[start, end)` on `contig`.
-- **`classify_segment_origin_5state(r_obs, k_band_counts, p_fetal_24, p_maternal_24, p_plasma_0, active_ff, active_ff_se, is_gain, *, depth_ff, twin_min_ff, alpha_dm, sigma_r)`** — Evaluates the coupled depth (via exact Möbius derivative) + Dirichlet-Multinomial 24-band likelihood across `FETAL_CONSTITUTIONAL` (normalized uniform `logsumexp` marginalization over twin hypotheses when `twin_min_ff` is set), `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, and `MATERNAL_MOSAIC` states (assigning `INDETERMINATE` when max posterior $\lt 0.80$).
-- **`annotate_prenatal_origin_and_lod(segments, *, prefix_sums, sample_bands, bin_usable, p_fetal_density, p_maternal_density, mu_fetal_w, mu_maternal_w, active_ff, active_ff_se, sca_call, sample_depth_per_mb, sys_var_per_mb, z_threshold, twin_min_ff, sizing_shift_bp)`** — Computes expected ratios, implied fetal fraction, discordance flags (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, `SUPER_FETAL_RATIO`), `frag_short_ratio`, `frag_llr_size`, shift-aligned origin posteriors (handling normalized uniform mosaic priors), and theoretical `PrenatalLoDMetrics` (twin LoD capped at $\le 1.0$).
+- **`classify_segment_origin_5state(r_obs, k_band_counts, p_fetal_24, p_maternal_24, p_plasma_0, active_ff, active_ff_se, is_gain, *, depth_ff, twin_min_ff, fetal_baseline_cn, alpha_dm, sigma_r)`** — Evaluates the coupled depth (under diploid `fetal_baseline_cn = 2` or self-centered hemizygous `46,XY` `chrX` `fetal_baseline_cn = 1` stoichiometry $B_0 = 2(1 - f) + c_{F,0} f$) + Dirichlet-Multinomial 24-band likelihood across `FETAL_CONSTITUTIONAL` (normalized uniform `logsumexp` marginalization over twin hypotheses when `twin_min_ff` is set), `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, and `MATERNAL_MOSAIC` states (assigning `INDETERMINATE` when max posterior $\lt 0.80$).
+- **`annotate_prenatal_origin_and_lod(segments, *, prefix_sums, sample_bands, bin_usable, p_fetal_density, p_maternal_density, mu_fetal_w, mu_maternal_w, active_ff, active_ff_se, sca_call, sample_depth_per_mb, sys_var_per_mb, z_threshold, twin_min_ff, sizing_shift_bp)`** — Computes expected ratios, implied fetal fraction, centromere-split whole-gonosome concordance and discordance flags (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, `SUPER_FETAL_RATIO`), `frag_short_ratio`, `frag_llr_size`, shift-aligned origin posteriors, and theoretical `PrenatalLoDMetrics` (twin LoD capped at $\le 1.0$).
 - **`annotate_sample_prenatal_segments(segments, sample, *, bin_usable, prenatal_meta, prenatal_result, z_threshold)`** — Builds `BandPrefixSums` for the sample and annotates all called `SegmentResult` entries with origin calls and fragmentomic statistics.
 - **Internal origin helpers** — `_dirichlet_multinomial_logpmf`, `_gaussian_depth_loglik`, `_to_24_band_density`, and `_integrate_mosaic_state` evaluate 17-point joint depth + Dirichlet-Multinomial peak bracketing and marginal log-likelihoods over discrete/continuous mosaic grids.
 
@@ -762,4 +766,4 @@ Interactive Plotly genome browser generation with M4 viewport-faithful bin decim
 - **`encode_b64(array)`** — Compacts typed numeric arrays as base64-encoded binary buffers for compact HTML embedding.
 - **`decimate_bins_m4(x, y, z, *, max_points, z_preserve)`** — Applies M4 (min, max, first, last per pixel bucket) decimation per contig so full-genome interactive traces stay fast while preserving extreme peaks and troughs.
 - **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, high-contrast prenatal discordant highlights, optional cytoband tracks, and prenatal/QC header cards, then renders `genome_plot.html.j2` atomically to `<prefix>_plot.html`.
-- **Internal HTML helpers** — `_get_template`, `_first_per_bucket`, `_map_contigs_to_indices`, `_write_text_atomic`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 caching, M4 bucket indexing, and JSON-safe float sanitization.
+- **Internal HTML helpers** — `_get_template`, `_first_per_bucket`, `_map_contigs_to_indices`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 caching, M4 bucket indexing, and JSON-safe float sanitization.

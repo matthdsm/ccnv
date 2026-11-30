@@ -13,6 +13,8 @@ from ccnv.models.exceptions import SchemaError, SchemaVersionError
 from ccnv.models.metadata import (
     COORDINATE_SYSTEM,
     FRAGMENTOMICS_METADATA_KEY,
+    MAX_SCHEMA_CONTIGS,
+    MAX_SCHEMA_COORD,
     METADATA_PREFIX,
     PRENATAL_METADATA_KEY,
     SCHEMA_VERSION,
@@ -108,17 +110,16 @@ def reconstruct_sample_grid(
 ) -> tuple[NDArray[np.int16], tuple[str, ...], NDArray[np.uint32], NDArray[np.uint32]]:
     """Reconstruct implicit (contig_codes, contig_names, starts, ends) bin grid."""
     names = meta.contig_order
-    if len(names) > int(np.iinfo(np.int16).max) + 1:
+    if len(names) > MAX_SCHEMA_CONTIGS:
         raise SchemaError(f"contig count {len(names)} exceeds int16 dictionary bounds")
     bin_size_u64 = np.uint64(meta.bin_size)
-    max_u32 = int(np.iinfo(np.uint32).max)
 
     counts_per_contig = np.empty(len(names), dtype=np.int64)
     starts_parts: list[NDArray[np.uint32]] = []
     ends_parts: list[NDArray[np.uint32]] = []
     for idx, name in enumerate(names):
         length = meta.contig_lengths[name]
-        if length > max_u32:
+        if length > MAX_SCHEMA_COORD:
             raise SchemaError(f"contig {name!r} length {length} exceeds uint32 bounds")
         n_bins = (length + meta.bin_size - 1) // meta.bin_size
         counts_per_contig[idx] = n_bins
@@ -178,10 +179,7 @@ def canonical_dictionary_array(
             raise SchemaError(
                 f"column {col_name!r} cardinality {len(unique_vocab)} exceeds int8 dictionary bounds"
             )
-        if (
-            target_idx_type == pa.int16()
-            and len(unique_vocab) > int(np.iinfo(np.int16).max) + 1
-        ):
+        if target_idx_type == pa.int16() and len(unique_vocab) > MAX_SCHEMA_CONTIGS:
             raise SchemaError(
                 f"column {col_name!r} cardinality {len(unique_vocab)} exceeds int16 dictionary bounds"
             )
@@ -260,6 +258,8 @@ __all__ = [
     "COORDINATE_SYSTEM",
     "FRAGMENTOMICS_METADATA_KEY",
     "KNOWN_REFERENCE_BRANCHES",
+    "MAX_SCHEMA_CONTIGS",
+    "MAX_SCHEMA_COORD",
     "METADATA_PREFIX",
     "NUM_FRAG_BANDS",
     "NUM_GC_QUANTILES",

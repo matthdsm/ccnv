@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
 import numpy as np
 
+from ccnv.io.parquet import write_text_atomic
+
 QC_COUNTERS: Final[tuple[str, ...]] = (
-    "header_mapped",
-    "header_unmapped",
-    "header_no_coordinate",
     "reads_seen",
     "reads_kept",
     "mate_dedup_skipped",
@@ -64,28 +61,8 @@ def sanitize_qc_payload(value: object) -> object:
 
 def write_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:
     """Atomically write a sanitized QC mapping to a JSON file via sibling temp replacement."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     sanitized = sanitize_qc_payload(dict(payload))
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            json.dump(sanitized, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp_path, target)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-    return target
+    return write_text_atomic(path, json.dumps(sanitized, indent=2) + "\n")
 
 
 def empty_qc() -> dict[str, int]:

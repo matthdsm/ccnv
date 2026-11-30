@@ -499,8 +499,8 @@ class TestPrenatalModelTrainingAndInference(unittest.TestCase):
         )
         seg = SegmentResult("chr1", 0, 1000, 0.01, 3.5, 1.0, 5, None)
         res = annotate_prenatal_segments([seg], ff_active, z_threshold=3.0)
-        self.assertTrue(res[0].discordant)
-        self.assertEqual(res[0].discordance_reason, "SUB_FETAL_RATIO")
+        self.assertFalse(res[0].discordant)
+        self.assertIsNone(res[0].discordance_reason)
 
     def test_defect2_msy_ffy_train_predict_exposure_and_kappa_calibration(self) -> None:
         rng = np.random.default_rng(202)

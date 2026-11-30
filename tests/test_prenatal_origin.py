@@ -232,6 +232,82 @@ class TestAnnotatePrenatalSegments(unittest.TestCase):
         self.assertLess(annotated[1].frag_llr_size, -2.0)
         self.assertEqual(annotated[1].origin_call, "MATERNAL_UNINHERITED")
 
+    def test_euploid_focal_vs_whole_chrx_concordance_and_origin(self) -> None:
+        p_f, p_m = _build_24band_densities()
+        ff = 0.12
+        r_del_xx = 1.0 - 0.5 * ff
+        b0 = np.round(400.0 * (ff * p_f + (1.0 - ff) * p_m)).astype(np.uint32)
+        bands = np.tile(b0, (2800, 1))
+        bands[:200] = np.round(400.0 * (0.5 * ff * p_f + (1.0 - ff) * p_m)).astype(
+            np.uint32
+        )
+        s = np.arange(2800, dtype=np.int64) * 5000
+        ps = BandPrefixSums(bands, np.zeros(2800, np.int16), ("chrX",), s, s + 5000)
+        focal = SegmentResult(
+            "chrX", 0, 1_000_000, math.log2(r_del_xx), -6.0, 80.0, 200, "loss"
+        )
+        rest = SegmentResult("chrX", 1_000_000, 14_000_000, 0.0, 0.1, 800.0, 2600, None)
+        ann_xx, _ = annotate_prenatal_origin_and_lod(
+            (focal, rest),
+            prefix_sums=ps,
+            p_fetal_density=p_f,
+            p_maternal_density=p_m,
+            active_ff=ff,
+            sca_call="XX",
+        )
+        self.assertFalse(ann_xx[0].discordant)
+        self.assertEqual(ann_xx[0].origin_call, "FETAL_CONSTITUTIONAL")
+        self.assertEqual((ann_xx[1].discordant, ann_xx[1].origin_call), (False, None))
+
+        sub = replace(focal, ratio=0.3 * math.log2(2.0 * (1.0 - ff) / (2.0 - ff)))
+        ann_sub, _ = annotate_prenatal_origin_and_lod(
+            (sub, rest), active_ff=ff, sca_call="XY"
+        )
+        self.assertEqual(ann_sub[0].discordance_reason, "SUB_FETAL_RATIO")
+
+        whole = replace(focal, end=14_000_000, bin_count=2800)
+        ann_w_xy, _ = annotate_prenatal_origin_and_lod(
+            (whole,), prefix_sums=ps, active_ff=ff, sca_call="XY"
+        )
+        self.assertFalse(ann_w_xy[0].discordant)
+        self.assertIsNone(ann_w_xy[0].discordance_reason)
+        self.assertIsNone(ann_w_xy[0].origin_call)
+
+        ann_w_xx, _ = annotate_prenatal_origin_and_lod(
+            (whole,), prefix_sums=ps, active_ff=ff, sca_call="XX"
+        )
+        self.assertTrue(ann_w_xx[0].discordant)
+        self.assertEqual(ann_w_xx[0].discordance_reason, "SCA_DISCORDANT")
+        self.assertIsNone(ann_w_xx[0].origin_call)
+
+    def test_neutral_above_z_skips_origin(self) -> None:
+        p_f, p_m = _build_24band_densities()
+        bands = np.tile(np.round(500.0 * p_m).astype(np.uint32), (20, 1))
+        s = np.tile(np.arange(10, dtype=np.int64) * 5000, 2)
+        ps = BandPrefixSums(
+            bands,
+            np.array([0] * 10 + [1] * 10, np.int16),
+            ("chr1", "chrY"),
+            s,
+            s + 5000,
+        )
+        segs = (
+            SegmentResult("chr1", 0, 50_000, 0.01, 3.8, 25.0, 10, None),
+            SegmentResult("chrY", 0, 50_000, 0.05, 3.8, 25.0, 10, None),
+        )
+        ann, _ = annotate_prenatal_origin_and_lod(
+            segs,
+            prefix_sums=ps,
+            p_fetal_density=p_f,
+            p_maternal_density=p_m,
+            active_ff=0.10,
+            sca_call="XX",
+        )
+        for seg in ann:
+            self.assertFalse(seg.discordant)
+            self.assertEqual((seg.discordance_reason, seg.origin_call), (None, None))
+            self.assertEqual((seg.mosaic_fraction, seg.mosaic_ci), (None, None))
+
 
 class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
     def setUp(self) -> None:
@@ -323,90 +399,6 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             sample_depth_per_mb=25000.0,
             sys_var_per_mb=0.0001,
             p_maternal_density=self.p_m_24,
-        )
-
-        self.assertEqual(len(annotated), 4)
-        self.assertEqual(annotated[0].origin_call, "FETAL_CONSTITUTIONAL")
-        self.assertEqual(annotated[1].origin_call, "MATERNAL_AND_FETAL_INHERITED")
-        self.assertEqual(annotated[2].origin_call, "PLACENTAL_MOSAIC")
-        self.assertIsNotNone(annotated[2].mosaic_fraction)
-        self.assertGreater(float(annotated[2].mosaic_fraction or 0.0), 0.25)
-        self.assertLess(float(annotated[2].mosaic_fraction or 0.0), 0.55)
-        self.assertEqual(annotated[3].origin_call, "MATERNAL_MOSAIC")
-
-        self.assertIsInstance(lod, PrenatalLoDMetrics)
-        self.assertGreater(lod.lod_ff_35mb, 0.0)
-        self.assertLess(lod.lod_ff_35mb, lod.lod_ff_3mb)
-        self.assertLess(lod.lod_ff_3mb, 0.50)
-
-    def test_prenatal_5state_origin_and_mosaicism_classification_recovery(self) -> None:
-        p_f_24, p_m_24 = _build_24band_densities()
-        active_ff = 0.08
-        active_ff_se = 0.005
-        p0 = active_ff * p_f_24 + (1.0 - active_ff) * p_m_24
-
-        n_bins = 400
-        bin_contigs = np.array(
-            [0] * 100 + [1] * 100 + [2] * 100 + [3] * 100, dtype=np.int16
-        )
-        contig_names = ["chr1", "chr2", "chr3", "chr21"]
-        bin_starts = np.tile(np.arange(100, dtype=np.int64) * 20_000, 4)
-        bin_ends = bin_starts + 20_000
-        bin_usable = np.ones(n_bins, dtype=np.bool_)
-        sample_bands = np.zeros((n_bins, 24), dtype=np.uint32)
-
-        for b in range(n_bins):
-            sample_bands[b] = np.round(500 * p0).astype(np.uint32)
-
-        phi_fc = (1.5 * active_ff) / (1.0 - active_ff + 1.5 * active_ff)
-        p_fc = phi_fc * p_f_24 + (1.0 - phi_fc) * p_m_24
-        for b in range(300, 350):
-            sample_bands[b] = np.round(520 * p_fc).astype(np.uint32)
-        seg0 = SegmentResult(
-            "chr21", 0, 1_000_000, math.log2(1.04), 4.5, 50.0, 50, "gain"
-        )
-
-        for b in range(10, 60):
-            sample_bands[b] = np.round(750 * p0).astype(np.uint32)
-        seg1 = SegmentResult(
-            "chr1", 200_000, 1_200_000, math.log2(1.50), 12.0, 50.0, 50, "gain"
-        )
-
-        r_cpm = 1.0 + 0.5 * 0.40 * active_ff
-        phi_cpm = (1.0 + 0.5 * 0.40) * active_ff / r_cpm
-        p_cpm = phi_cpm * p_f_24 + (1.0 - phi_cpm) * p_m_24
-        for b in range(110, 160):
-            sample_bands[b] = np.round(508 * p_cpm).astype(np.uint32)
-        seg2 = SegmentResult(
-            "chr2", 200_000, 1_200_000, math.log2(r_cpm), 3.5, 50.0, 50, "gain"
-        )
-
-        r_mat = 1.0 + 0.5 * 0.044 * (1.0 - active_ff)
-        phi_mat = active_ff / r_mat
-        p_mat = phi_mat * p_f_24 + (1.0 - phi_mat) * p_m_24
-        for b in range(210, 260):
-            sample_bands[b] = np.round(2000 * p_mat).astype(np.uint32)
-        seg3 = SegmentResult(
-            "chr3", 200_000, 1_200_000, math.log2(r_mat), 3.5, 50.0, 50, "gain"
-        )
-
-        prefix_sums = BandPrefixSums(
-            sample_bands, bin_contigs, contig_names, bin_starts, bin_ends, bin_usable
-        )
-        annotated, lod = annotate_prenatal_origin_and_lod(
-            segments=(seg0, seg1, seg2, seg3),
-            sample_bands=sample_bands,
-            prefix_sums=prefix_sums,
-            bin_usable=bin_usable,
-            p_fetal_density=p_f_24,
-            mu_fetal_w=1.0,
-            mu_maternal_w=1.0,
-            active_ff=active_ff,
-            active_ff_se=active_ff_se,
-            sca_call="XX",
-            sample_depth_per_mb=25_000.0,
-            sys_var_per_mb=0.0001,
-            p_maternal_density=p_m_24,
         )
 
         self.assertEqual(len(annotated), 4)

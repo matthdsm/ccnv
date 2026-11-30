@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,7 +18,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import ModuleType
 
+import yaml
+
+import ccnv.io as ccnv_io
+import ccnv.io.parquet as ccnv_parquet
+import ccnv.report.html as ccnv_html
 from ccnv.models.metadata import SCHEMA_VERSION
+from ccnv.qc.sample import write_qc_json
+from ccnv.report.html import render_genome_plot
 
 
 def _load_bump_module(repo_root: Path) -> ModuleType:
@@ -39,7 +49,6 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
         "AGENTS.md",
         "CHANGELOG.md",
         "LICENSE.md",
-        "galaxy/macros.xml",
     )
     for rel in rel_files:
         src = repo_root / rel
@@ -47,6 +56,13 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
             dst = dest_root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+
+    galaxy_dir = repo_root / "galaxy"
+    if galaxy_dir.is_dir():
+        for xml_path in sorted(galaxy_dir.glob("*.xml")):
+            dst = dest_root / "galaxy" / xml_path.name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(xml_path, dst)
 
     for folder in ("src", "docs", "tests"):
         base = repo_root / folder
@@ -309,6 +325,263 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 )
             self.assertEqual(same_rc, 1)
             self.assertIn(f"already {target_major}", err.getvalue())
+
+    def test_bump_tasks_preserve_0644_permissions_and_update_galaxy_xml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _snapshot_repo_text_tree(self.repo_root, root)
+            tracked_targets = (
+                root / "pyproject.toml",
+                root / "Cargo.toml",
+                root / "src" / "ccnv" / "__init__.py",
+                root / "galaxy" / "macros.xml",
+                root / "galaxy" / "ccnv_reference.xml",
+                root / "CHANGELOG.md",
+                root / "src" / "ccnv" / "models" / "metadata.py",
+            )
+            for target in tracked_targets:
+                os.chmod(target, 0o644)
+
+            _ensure_unreleased_entry(root / "CHANGELOG.md", "Permission test entry.")
+            os.chmod(root / "CHANGELOG.md", 0o644)
+
+            old_umask = os.umask(0o022)
+            try:
+                _, ver_changed = self.bump_mod.bump_version(
+                    root, "0.95.0", release_date="2026-11-29"
+                )
+                self.assertGreaterEqual(len(ver_changed), 5)
+                for path in ver_changed:
+                    self.assertEqual(
+                        stat.S_IMODE(path.stat().st_mode),
+                        0o644,
+                        msg=f"bump_version clobbered mode on {path}",
+                    )
+
+                new_schema, schema_changed = self.bump_mod.bump_schema(root, "3.1.0")
+                self.assertEqual(new_schema, "3.1.0")
+                galaxy_ref = root / "galaxy" / "ccnv_reference.xml"
+                self.assertIn(galaxy_ref, schema_changed)
+                galaxy_ref_text = galaxy_ref.read_text(encoding="utf-8")
+                self.assertIn("Schema v3.1.0", galaxy_ref_text)
+                self.assertNotIn(f"Schema v{SCHEMA_VERSION}", galaxy_ref_text)
+                for path in schema_changed:
+                    self.assertEqual(
+                        stat.S_IMODE(path.stat().st_mode),
+                        0o644,
+                        msg=f"bump_schema clobbered mode on {path}",
+                    )
+            finally:
+                os.umask(old_umask)
+
+    def test_write_text_atomic_and_write_qc_json_preserve_0644_under_umask_022(
+        self,
+    ) -> None:
+        self.assertTrue(hasattr(ccnv_parquet, "write_text_atomic"))
+        self.assertTrue(hasattr(ccnv_io, "write_text_atomic"))
+        self.assertFalse(hasattr(ccnv_html, "_write_text_atomic"))
+        writer = ccnv_io.write_text_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            plot_path = root / "sample_plot.html"
+            old_umask = os.umask(0o022)
+            try:
+                txt_path = writer(root / "nested" / "report.txt", "hello world\n")
+                qc_path = write_qc_json(
+                    root / "sample_qc.json",
+                    {"reads_seen": 42, "non_finite": float("nan")},
+                )
+                render_genome_plot(
+                    plot_path,
+                    bins=(),
+                    segments=(),
+                    contig_lengths={"chr1": 1000},
+                )
+            finally:
+                os.umask(old_umask)
+
+            self.assertEqual(stat.S_IMODE(txt_path.stat().st_mode), 0o644)
+            self.assertEqual(txt_path.read_text(encoding="utf-8"), "hello world\n")
+            self.assertEqual(stat.S_IMODE(qc_path.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(plot_path.stat().st_mode), 0o644)
+            self.assertEqual(
+                json.loads(qc_path.read_text(encoding="utf-8")),
+                {"reads_seen": 42, "non_finite": None},
+            )
+            self.assertEqual(list(root.rglob("*.tmp")), [])
+
+    def test_ci_release_tag_env_vars_and_prerelease_stable_gating(self) -> None:
+        ci_path = self.repo_root / ".github" / "workflows" / "ci.yml"
+        ci_data = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+        jobs = ci_data["jobs"]
+
+        for job_name, job_cfg in jobs.items():
+            for step in job_cfg.get("steps", []):
+                run_block = step.get("run")
+                if isinstance(run_block, str):
+                    self.assertNotIn(
+                        "github.event.release",
+                        run_block,
+                        msg=f"Inline release event interpolation in {job_name} step {step.get('name')!r}",
+                    )
+
+        docker_steps = jobs["docker"]["steps"]
+        tag_steps = [s for s in docker_steps if s.get("id") == "tags"]
+        self.assertEqual(len(tag_steps), 1)
+        tag_step = tag_steps[0]
+        tag_env = tag_step.get("env", {})
+        self.assertIn("REPO_NAME", tag_env)
+        self.assertIn("RELEASE_TAG", tag_env)
+        self.assertIn("IS_PRERELEASE", tag_env)
+
+        wheel_steps = jobs["wheel"]["steps"]
+        upload_steps = [
+            s for s in wheel_steps if s.get("name") == "Attach artifacts to release"
+        ]
+        self.assertEqual(len(upload_steps), 1)
+        self.assertIn("RELEASE_TAG", upload_steps[0].get("env", {}))
+
+        bash_bin = shutil.which("bash")
+        if bash_bin is None:
+            self.fail("bash is required to validate CI tag script")
+
+        tag_script = str(tag_step["run"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for case_name, env_vars, expected_tags in (
+                (
+                    "stable_release",
+                    {
+                        "GITHUB_EVENT_NAME": "release",
+                        "EVENT_NAME": "release",
+                        "GITHUB_SHA": "deadbeef",
+                        "REPO_NAME": "Matthdsm/CCNV",
+                        "RELEASE_TAG": "v1.2.0",
+                        "IS_PRERELEASE": "false",
+                    },
+                    "tags=ghcr.io/matthdsm/ccnv:deadbeef,ghcr.io/matthdsm/ccnv:1.2.0,ghcr.io/matthdsm/ccnv:stable",
+                ),
+                (
+                    "prerelease_rc",
+                    {
+                        "GITHUB_EVENT_NAME": "release",
+                        "EVENT_NAME": "release",
+                        "GITHUB_SHA": "deadbeef",
+                        "REPO_NAME": "Matthdsm/CCNV",
+                        "RELEASE_TAG": "v1.2.0-rc.1",
+                        "IS_PRERELEASE": "true",
+                    },
+                    "tags=ghcr.io/matthdsm/ccnv:deadbeef,ghcr.io/matthdsm/ccnv:1.2.0-rc.1",
+                ),
+                (
+                    "push_master",
+                    {
+                        "GITHUB_EVENT_NAME": "push",
+                        "EVENT_NAME": "push",
+                        "GITHUB_SHA": "cafebabe",
+                        "REPO_NAME": "Matthdsm/CCNV",
+                        "RELEASE_TAG": "",
+                        "IS_PRERELEASE": "",
+                    },
+                    "tags=ghcr.io/matthdsm/ccnv:cafebabe,ghcr.io/matthdsm/ccnv:latest",
+                ),
+            ):
+                out_file = Path(tmpdir) / f"{case_name}.out"
+                out_file.write_text("", encoding="utf-8")
+                proc = subprocess.run(
+                    [bash_bin, "-eu", "-c", tag_script],
+                    env={
+                        "PATH": "/usr/bin:/bin",
+                        "GITHUB_OUTPUT": str(out_file),
+                        **env_vars,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertEqual(
+                    out_file.read_text(encoding="utf-8").strip(), expected_tags
+                )
+
+    def test_dockerfile_strips_rust_llvm_toolchain_and_enables_nonroot_read(
+        self,
+    ) -> None:
+        dockerfile = (self.repo_root / "Dockerfile").read_text(encoding="utf-8")
+        for pattern in (
+            "librustc_driver*",
+            "libLLVM*",
+            "bin/maturin*",
+            "libexec/gcc",
+            "*-conda-linux-gnu-*",
+            "chmod -R a+rX",
+        ):
+            self.assertIn(pattern, dockerfile)
+
+    def test_samplesheet_overflow_cgroup_cpu_max_and_blas_thread_limits(self) -> None:
+        from unittest.mock import patch
+
+        import ccnv.models.config as cfg_mod
+        import ccnv.stats.neighbors as nb_mod
+        import ccnv.stats.pca as pca_mod
+        from ccnv.io.samplesheet import load_samplesheet
+        from ccnv.models import ReferenceError
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ss = root / "sheet.json"
+            ss.write_text(f'[{{"filepath": "a.ccnv", "ff": {"1" + "0" * 400}}}]')
+            with self.assertRaises(ReferenceError):
+                load_samplesheet(ss)
+
+            cg = root / "cpu.max"
+            for content, aff_n, expected in (
+                ("200000 100000\n", 64, 2),
+                ("50000 100000\n", 64, 1),
+                ("800000 100000\n", 3, 3),
+                ("max 100000\n", 6, 6),
+            ):
+                cg.write_text(content, encoding="utf-8")
+                with (
+                    patch.object(cfg_mod.os, "process_cpu_count", None, create=True),
+                    patch.object(
+                        cfg_mod.os,
+                        "sched_getaffinity",
+                        lambda _pid, n=aff_n: set(range(n)),
+                        create=True,
+                    ),
+                    patch.object(cfg_mod, "_CGROUP_CPU_MAX", cg, create=True),
+                ):
+                    self.assertEqual(cfg_mod.available_cpu_count(), expected)
+
+        import numpy as np
+        import threadpoolctl
+
+        limits_seen: list[int | dict[str, int] | str | None] = []
+        real_limits = threadpoolctl.threadpool_limits
+
+        def _spy_limits(
+            limits: int | dict[str, int] | str | None = None,
+        ) -> threadpoolctl.threadpool_limits:
+            limits_seen.append(limits)
+            return real_limits(limits=limits)
+
+        feats = np.arange(60, dtype=np.float32).reshape(20, 3)
+        with patch.object(
+            nb_mod, "threadpool_limits", side_effect=_spy_limits, create=True
+        ):
+            nb_mod.fit_prototype_graph(feats, max_prototypes=4, top_r=2, threads=3)
+        self.assertIn(3, limits_seen)
+
+        limits_seen.clear()
+        cnts = np.ones((12, 5), dtype=np.float32) * 50.0
+        with patch.object(
+            pca_mod, "threadpool_limits", side_effect=_spy_limits, create=True
+        ):
+            pca_mod.fit_whitened_pca(
+                cnts, cnts.copy(), np.ones(12, dtype=np.bool_), threads=2
+            )
+        self.assertIn(2, limits_seen)
 
 
 if __name__ == "__main__":

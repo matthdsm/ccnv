@@ -2,31 +2,79 @@
 
 from __future__ import annotations
 
-import functools
-import importlib.resources
 import json
 import math
 from pathlib import Path
+from typing import Final, Literal
 
-import jsonschema
 import yaml
 
 from ccnv.models import ReferenceError, SamplesheetEntry
 
 __all__ = ["load_samplesheet"]
 
+_ALLOWED_KEYS: Final[frozenset[str]] = frozenset({"filepath", "sex", "ff"})
 
-@functools.cache
-def _get_samplesheet_schema() -> dict[str, object]:
-    """Load and cache the JSON schema for samplesheet validation."""
-    schema_ref = importlib.resources.files("ccnv.io").joinpath(
-        "samplesheet.schema.json"
-    )
-    with schema_ref.open("r", encoding="utf-8") as f:
-        loaded = json.load(f)
-    if not isinstance(loaded, dict):
-        raise ReferenceError("samplesheet JSON schema root must be an object")
-    return loaded
+
+def _validate_entry_dict(
+    samplesheet_path: Path, idx: int, item: object
+) -> tuple[str, Literal["M", "F"] | None, float | None]:
+    """Validate one parsed samplesheet row without external schema dependencies."""
+    if not isinstance(item, dict):
+        raise ReferenceError(
+            f"{samplesheet_path}: schema violation at entry {idx}: entry must be a mapping"
+        )
+    unknown = sorted(str(k) for k in item if k not in _ALLOWED_KEYS)
+    if unknown:
+        raise ReferenceError(
+            f"{samplesheet_path}: schema violation at entry {idx}: "
+            f"unexpected fields {', '.join(repr(k) for k in unknown)}"
+        )
+    raw_fp = item.get("filepath")
+    if not isinstance(raw_fp, str) or not raw_fp:
+        raise ReferenceError(
+            f"{samplesheet_path}: schema violation at entry {idx}, field 'filepath': "
+            "expected non-empty string"
+        )
+
+    raw_sex = item.get("sex")
+    sex_val: Literal["M", "F"] | None
+    if raw_sex is None:
+        sex_val = None
+    elif raw_sex == "M":
+        sex_val = "M"
+    elif raw_sex == "F":
+        sex_val = "F"
+    else:
+        raise ReferenceError(
+            f"{samplesheet_path}: schema violation at entry {idx}, field 'sex': "
+            f"expected 'M', 'F', or null, got {raw_sex!r}"
+        )
+
+    raw_ff = item.get("ff")
+    ff_val: float | None
+    if raw_ff is None:
+        ff_val = None
+    elif isinstance(raw_ff, bool) or not isinstance(raw_ff, (int, float)):
+        raise ReferenceError(
+            f"{samplesheet_path}: schema violation at entry {idx}, field 'ff': "
+            f"expected finite number in [0, 1], got {raw_ff!r}"
+        )
+    else:
+        try:
+            ff_num = float(raw_ff)
+        except OverflowError as error:
+            raise ReferenceError(
+                f"{samplesheet_path}: schema violation at entry {idx}, field 'ff': "
+                f"expected finite number in [0, 1], got {raw_ff!r}"
+            ) from error
+        if not math.isfinite(ff_num) or not (0.0 <= ff_num <= 1.0):
+            raise ReferenceError(
+                f"{samplesheet_path}: schema violation at entry {idx}, field 'ff': "
+                f"expected finite number in [0, 1], got {raw_ff!r}"
+            )
+        ff_val = ff_num
+    return raw_fp, sex_val, ff_val
 
 
 def load_samplesheet(path: Path | str) -> tuple[SamplesheetEntry, ...]:
@@ -53,31 +101,18 @@ def load_samplesheet(path: Path | str) -> tuple[SamplesheetEntry, ...]:
             f"{samplesheet_path}: failed to parse YAML/JSON ({error})"
         ) from error
 
-    schema = _get_samplesheet_schema()
-    try:
-        jsonschema.validate(instance=raw_data, schema=schema)
-    except jsonschema.ValidationError as error:
-        path_elements = list(error.path)
-        if path_elements and isinstance(path_elements[0], int):
-            entry_idx = path_elements[0]
-            field = ".".join(str(p) for p in path_elements[1:])
-            loc = f"entry {entry_idx}" + (f", field '{field}'" if field else "")
-        else:
-            field = ".".join(str(p) for p in path_elements)
-            loc = f"field '{field}'" if field else "root"
+    if not isinstance(raw_data, list) or len(raw_data) == 0:
         raise ReferenceError(
-            f"{samplesheet_path}: schema violation at {loc}: {error.message}"
-        ) from error
-
-    if not isinstance(raw_data, list):
-        raise ReferenceError(f"{samplesheet_path}: samplesheet root must be a list")
+            f"{samplesheet_path}: schema violation at root: samplesheet must be a non-empty list"
+        )
 
     samplesheet_dir = samplesheet_path.parent.resolve()
     seen_paths: set[Path] = set()
     entries: list[SamplesheetEntry] = []
 
     for idx, item in enumerate(raw_data):
-        entry_path = Path(item["filepath"]).expanduser()
+        raw_fp, sex_val, ff_val = _validate_entry_dict(samplesheet_path, idx, item)
+        entry_path = Path(raw_fp).expanduser()
         resolved_path = (
             entry_path.resolve()
             if entry_path.is_absolute()
@@ -94,22 +129,12 @@ def load_samplesheet(path: Path | str) -> tuple[SamplesheetEntry, ...]:
         if not resolved_path.is_file():
             raise ReferenceError(f"{resolved_path}: sample file not found")
 
-        raw_sex = item.get("sex")
-        raw_ff = item.get("ff")
-        ff_val = float(raw_ff) if raw_ff is not None else None
-        if ff_val is not None and not math.isfinite(ff_val):
-            raise ReferenceError(
-                f"{samplesheet_path}: entry {idx} fetal fraction ff must be finite, got {raw_ff!r}"
-            )
-
-        try:
-            entry = SamplesheetEntry(
+        entries.append(
+            SamplesheetEntry(
                 filepath=resolved_path,
-                sex=raw_sex,
+                sex=sex_val,
                 ff=ff_val,
             )
-        except ValueError as error:
-            raise ReferenceError(f"{samplesheet_path}: entry {idx}: {error}") from error
-        entries.append(entry)
+        )
 
     return tuple(entries)

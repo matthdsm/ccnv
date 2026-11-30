@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
-from helpers import make_sample_table
+from helpers import encode_kmer_4, make_sample_table
 from numpy.typing import NDArray
 from scipy.stats import norm
 
@@ -36,7 +36,6 @@ from ccnv.stats.fragmentomics import (
     compute_helical_periodicity,
     compute_motif_diversity_score,
     deconvolve_fetal_maternal_densities,
-    encode_kmer_4,
     estimate_sample_landmarks,
     evaluate_band_weighted_counts,
     fit_ff_fragmentomics_ensemble,

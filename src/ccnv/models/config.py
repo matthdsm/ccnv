@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -13,6 +15,44 @@ from ccnv.models.exceptions import SchemaError
 
 DEFAULT_BIN_SIZE: Final[int] = 5000
 DEFAULT_MIN_MAPPABILITY: Final[float] = 0.5
+_CGROUP_CPU_MAX: Final[Path] = Path("/sys/fs/cgroup/cpu.max")
+
+
+def available_cpu_count() -> int:
+    """Return cgroup/affinity-bounded CPU budget (>= 1) across Python 3.12+."""
+    proc_fn: Callable[[], int | None] | None = getattr(os, "process_cpu_count", None)
+    if proc_fn is not None:
+        n_proc = proc_fn()
+        if isinstance(n_proc, int) and n_proc >= 1:
+            return n_proc
+
+    cgroup_cap: int | None = None
+    try:
+        if _CGROUP_CPU_MAX.is_file():
+            parts = _CGROUP_CPU_MAX.read_text(encoding="utf-8").split()
+            if len(parts) >= 2 and parts[0] != "max":
+                quota, period = int(parts[0]), int(parts[1])
+                if quota > 0 and period > 0:
+                    cgroup_cap = max(1, math.ceil(quota / period))
+    except (OSError, ValueError):
+        cgroup_cap = None
+
+    aff_fn: Callable[[int], set[int]] | None = getattr(os, "sched_getaffinity", None)
+    n_aff = 0
+    if aff_fn is not None:
+        try:
+            n_aff = len(aff_fn(0))
+        except OSError:
+            n_aff = 0
+    if n_aff >= 1:
+        return min(n_aff, cgroup_cap) if cgroup_cap is not None else n_aff
+
+    n_host = os.cpu_count()
+    base = n_host if isinstance(n_host, int) and n_host >= 1 else 1
+    return min(base, cgroup_cap) if cgroup_cap is not None else base
+
+
+DEFAULT_THREADS: Final[int] = available_cpu_count()
 
 _BOOL_FILTER_KEYS: Final[tuple[str, ...]] = (
     "exclude_unmapped",
@@ -252,6 +292,7 @@ class PredictConfig:
 __all__ = [
     "DEFAULT_BIN_SIZE",
     "DEFAULT_MIN_MAPPABILITY",
+    "DEFAULT_THREADS",
     "AnalysisMode",
     "ExtractConfig",
     "PredictConfig",
@@ -259,5 +300,6 @@ __all__ = [
     "ReferenceConfig",
     "ReferenceQCConfig",
     "SexBranch",
+    "available_cpu_count",
     "parquet_path",
 ]

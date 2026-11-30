@@ -7,7 +7,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import Final, Literal
+
+from ccnv.models.exceptions import ExtractError
+
+MAX_SCHEMA_CONTIGS: Final[int] = 32_768
+MAX_SCHEMA_COORD: Final[int] = 4_294_967_295
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,10 +133,21 @@ def select_layout(
             raise ValueError("contig length must be positive")
         if all_contigs or is_canonical_contig(contig_name):
             selected.append((contig_name, int(contig_len)))
+    if len(selected) > MAX_SCHEMA_CONTIGS:
+        raise ExtractError(
+            f"selected {len(selected)} contigs, exceeding maximum supported {MAX_SCHEMA_CONTIGS}"
+        )
+    for contig_name, contig_len in selected:
+        if contig_len > MAX_SCHEMA_COORD:
+            raise ExtractError(
+                f"contig {contig_name!r} length {contig_len} exceeds maximum supported {MAX_SCHEMA_COORD}"
+            )
     return selected
 
 
 __all__ = [
+    "MAX_SCHEMA_CONTIGS",
+    "MAX_SCHEMA_COORD",
     "ContigLookup",
     "Cytoband",
     "SamplesheetEntry",

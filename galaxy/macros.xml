@@ -57,42 +57,42 @@
 
     <token name="@STAGE_OPTIONAL_FASTA@"><![CDATA[
     #if $fasta_cond.fasta_select == "cached":
-        ln -s '$fasta_cond.fasta_cached.fields.path' reference.fa &&
+        ln -s '$fasta_cond.fasta_cached.fields.path' reference.fa
         if [ -e '${fasta_cond.fasta_cached.fields.path}.fai' ]; then
-            ln -s '${fasta_cond.fasta_cached.fields.path}.fai' reference.fa.fai;
-        fi &&
+            ln -s '${fasta_cond.fasta_cached.fields.path}.fai' reference.fa.fai
+        fi
     #elif $fasta_cond.fasta_select == "history":
-        ln -s '$fasta_cond.fasta_history' reference.fa &&
+        ln -s '$fasta_cond.fasta_history' reference.fa
     #end if
     ]]></token>
 
     <token name="@FASTA_ARG@"><![CDATA[
     #if $fasta_cond.fasta_select != "none":
-        --fasta reference.fa
+        cmd+=(--fasta reference.fa)
     #end if
     ]]></token>
 
     <xml name="covariate_tracks_macro">
         <section name="covariates" title="GC and mappability covariates" expanded="false">
             <param argument="--mappability" type="data" format="bigwig" optional="true" label="Mappability BigWig track" help="K-mer mappability BigWig track (.bw/.bigWig) for low-mappability masking and bias normalization."/>
-            <param argument="--gc" type="data" format="bigwig,bed,bedgraph,wig,tabular,txt,fasta" optional="true" label="GC content track or FASTA" help="GC content track (BigWig, BED/bedGraph/WIG/TSV, or reference FASTA)."/>
+            <param argument="--gc" type="data" format="bigwig,bed,bedgraph,tabular,txt,fasta" optional="true" label="GC content track or FASTA" help="GC content track (BigWig, BED/bedGraph/TSV, or reference FASTA)."/>
             <param argument="--min-mappability" type="float" value="0.5" min="0.0" max="1.0" label="Minimum bin mappability" help="Minimum mean mappability in [0, 1] required for a bin to remain unmasked."/>
         </section>
     </xml>
 
     <token name="@STAGE_COVARIATE_TRACKS@"><![CDATA[
     #if $covariates.mappability:
-        ln -s '$covariates.mappability' mappability.bw &&
+        ln -s '$covariates.mappability' mappability.bw
     #end if
     #if $covariates.gc:
         #if $covariates.gc.is_of_type("fasta"):
-            ln -s '$covariates.gc' gc.fa &&
+            ln -s '$covariates.gc' gc.fa
             #set $gc_track_path = "gc.fa"
         #elif $covariates.gc.is_of_type("bigwig"):
-            ln -s '$covariates.gc' gc.bw &&
+            ln -s '$covariates.gc' gc.bw
             #set $gc_track_path = "gc.bw"
         #else:
-            ln -s '$covariates.gc' gc.bed &&
+            ln -s '$covariates.gc' gc.bed
             #set $gc_track_path = "gc.bed"
         #end if
     #end if
@@ -100,12 +100,12 @@
 
     <token name="@COVARIATE_ARGS@"><![CDATA[
     #if $covariates.mappability:
-        --mappability mappability.bw
+        cmd+=(--mappability mappability.bw)
     #end if
     #if $covariates.gc:
-        --gc '$gc_track_path'
+        cmd+=(--gc '$gc_track_path')
     #end if
-    --min-mappability '$covariates.min_mappability'
+    cmd+=(--min-mappability '$covariates.min_mappability')
     ]]></token>
 
     <xml name="citations">

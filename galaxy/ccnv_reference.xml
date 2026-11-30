@@ -8,12 +8,13 @@
     <expand macro="stdio"/>
     <expand macro="version_command"/>
     <command detect_errors="exit_code"><![CDATA[
+    set -e
     #if $source_cond.source_type == "cohort_collection":
-        mkdir -p samples &&
+        mkdir -p samples
         #for $i, $s in enumerate($source_cond.samples):
-            ln -s '$s' 'samples/sample_${i}.ccnv' &&
+            ln -s '$s' 'samples/sample_${i}.ccnv'
         #end for
-        cat > samplesheet.json <<'EOF' &&
+        cat > samplesheet.json <<'EOF'
 [
 #for $i, $s in enumerate($source_cond.samples):
     #set $comma = "," if $i < len($source_cond.samples) - 1 else ""
@@ -22,11 +23,11 @@
 ]
 EOF
     #elif $source_cond.source_type == "cohort_annotated":
-        mkdir -p samples &&
+        mkdir -p samples
         #for $i, $entry in enumerate($source_cond.entries):
-            ln -s '${entry.sample}' 'samples/sample_${i}.ccnv' &&
+            ln -s '${entry.sample}' 'samples/sample_${i}.ccnv'
         #end for
-        cat > samplesheet.json <<'EOF' &&
+        cat > samplesheet.json <<'EOF'
 [
 #for $i, $entry in enumerate($source_cond.entries):
     #set $comma = "," if $i < len($source_cond.entries) - 1 else ""
@@ -38,54 +39,54 @@ EOF
 EOF
     #elif $source_cond.source_type == "flat_fasta":
         #if $source_cond.fasta_source.fasta_select == "cached":
-            ln -s '$source_cond.fasta_source.fasta_cached.fields.path' reference.fa &&
+            ln -s '$source_cond.fasta_source.fasta_cached.fields.path' reference.fa
             if [ -e '${source_cond.fasta_source.fasta_cached.fields.path}.fai' ]; then
-                ln -s '${source_cond.fasta_source.fasta_cached.fields.path}.fai' reference.fa.fai;
-            fi &&
+                ln -s '${source_cond.fasta_source.fasta_cached.fields.path}.fai' reference.fa.fai
+            fi
         #else:
-            ln -s '$source_cond.fasta_source.fasta_history' reference.fa &&
+            ln -s '$source_cond.fasta_source.fasta_history' reference.fa
         #end if
     #end if
     @STAGE_COVARIATE_TRACKS@
-    ccnv reference
-        --prefix out_ref
-        #if $source_cond.source_type != "flat_fasta":
-            --samplesheet samplesheet.json
-        #else:
-            --fasta reference.fa
-            $source_cond.all_contigs
-        #end if
-        --mode '$mode_cond.mode'
-        #if $mode_cond.mode == "prenatal":
-            --prenatal-binsize '$mode_cond.prenatal_binsize'
-        #end if
-        --bin-size '$bin_size'
-        #if str($contigs.autosomal_contig).strip():
-            #for $contig in str($contigs.autosomal_contig).replace(",", " ").split():
-                --autosomal-contig '$contig'
-            #end for
-        #end if
-        #if str($contigs.sex_contig).strip():
-            #for $contig in str($contigs.sex_contig).replace(",", " ").split():
-                --sex-contig '$contig'
-            #end for
-        #end if
-        #if str($contigs.sex_signal_contig).strip():
-            --sex-signal-contig '$contigs.sex_signal_contig'
-        #end if
-        #if str($contigs.sex_cutoff) not in ("", "None"):
-            --sex-cutoff '$contigs.sex_cutoff'
-        #end if
-        #if str($advanced.pca_components) not in ("", "None"):
-            --pca-components '$advanced.pca_components'
-        #end if
+    cmd=(ccnv reference --prefix out_ref)
+    #if $source_cond.source_type != "flat_fasta":
+        cmd+=(--samplesheet samplesheet.json)
+    #else:
+        cmd+=(--fasta reference.fa $source_cond.all_contigs)
+    #end if
+    cmd+=(--mode '$mode_cond.mode')
+    #if $mode_cond.mode == "prenatal":
+        cmd+=(--prenatal-binsize '$mode_cond.prenatal_binsize')
+    #end if
+    cmd+=(--bin-size '$bin_size')
+    #if str($contigs.autosomal_contig).strip():
+        #for $contig in str($contigs.autosomal_contig).replace(",", " ").split():
+            cmd+=(--autosomal-contig '$contig')
+        #end for
+    #end if
+    #if str($contigs.sex_contig).strip():
+        #for $contig in str($contigs.sex_contig).replace(",", " ").split():
+            cmd+=(--sex-contig '$contig')
+        #end for
+    #end if
+    #if str($contigs.sex_signal_contig).strip():
+        cmd+=(--sex-signal-contig '$contigs.sex_signal_contig')
+    #end if
+    #if str($contigs.sex_cutoff) not in ("", "None"):
+        cmd+=(--sex-cutoff '$contigs.sex_cutoff')
+    #end if
+    #if str($advanced.pca_components) not in ("", "None"):
+        cmd+=(--pca-components '$advanced.pca_components')
+    #end if
+    cmd+=(
         --max-batch-memory-mb '$advanced.max_batch_memory_mb'
         --min-cohort-size '$advanced.min_cohort_size'
         --min-sex-group-size '$advanced.min_sex_group_size'
         $advanced.qc_report
-        @COVARIATE_ARGS@
-        --threads "\${GALAXY_SLOTS:-1}"
-        --loglevel '$loglevel'
+    )
+    @COVARIATE_ARGS@
+    cmd+=(--threads "\${GALAXY_SLOTS:-1}" --loglevel '$loglevel')
+    "\${cmd[@]}"
     ]]></command>
     <inputs>
         <conditional name="source_cond">

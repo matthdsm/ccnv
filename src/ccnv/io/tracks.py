@@ -27,6 +27,7 @@ from ccnv.models import (
     ContigLookup,
     CovariateError,
     Cytoband,
+    ExtractError,
     ReferenceError,
     is_canonical_contig,
     natural_sort_key,
@@ -47,9 +48,17 @@ _MAX_N_FRACTION: Final[float] = 0.5
 
 _FASTA_SUFFIXES: Final[frozenset[str]] = frozenset({".fa", ".fasta", ".fna"})
 _BIGWIG_SUFFIXES: Final[frozenset[str]] = frozenset({".bw", ".bigwig"})
-_BED_SUFFIXES: Final[frozenset[str]] = frozenset(
-    {".bed", ".bedgraph", ".tsv", ".txt", ".wig"}
-)
+_BED_SUFFIXES: Final[frozenset[str]] = frozenset({".bed", ".bedgraph", ".tsv", ".txt"})
+_GZ_SUFFIXES: Final[frozenset[str]] = frozenset({".gz", ".bgz", ".bgzf"})
+
+
+def _has_gzip_magic(path: Path) -> bool:
+    """Return True if an existing file starts with the 2-byte gzip header 0x1f8b."""
+    try:
+        with path.open("rb") as fh:
+            return fh.read(2) == b"\x1f\x8b"
+    except OSError:
+        return False
 
 
 def _bin_weighted_mean(
@@ -240,8 +249,19 @@ def _load_bigwig_intervals(
 ) -> NDArray[np.float64]:
     """Read per-bin overlap-weighted means from a BigWig file via `ccnv._core`."""
     resolved = path.expanduser()
+    if (
+        resolved.suffix.lower() in _GZ_SUFFIXES
+        or resolved.resolve().suffix.lower() in _GZ_SUFFIXES
+    ):
+        raise CovariateError(
+            f"compressed BigWig {label} track {path} is not supported; decompress first"
+        )
     if not resolved.is_file():
         raise CovariateError(f"{label} file not found: {resolved}")
+    if _has_gzip_magic(resolved):
+        raise CovariateError(
+            f"compressed BigWig {label} track {path} is not supported; decompress first"
+        )
 
     specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
     core_vals = scan_bigwig_means(str(resolved), specs, bin_size, full_bin_denominator)
@@ -302,8 +322,21 @@ def _compute_fasta_gc(
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float32]]:
     """Compute per-bin GC fraction, >50% N-base mask, and 8-bin GC quantiles in one FASTA pass."""
     fasta = path.expanduser()
+    if (
+        fasta.suffix.lower() in _GZ_SUFFIXES
+        or fasta.resolve().suffix.lower() in _GZ_SUFFIXES
+    ):
+        raise CovariateError(
+            f"compressed FASTA GC track {path} is not supported; "
+            "decompress first or pass a BED.gz/BigWig track"
+        )
     if not fasta.is_file():
         raise CovariateError(f"FASTA not found: {fasta}")
+    if _has_gzip_magic(fasta):
+        raise CovariateError(
+            f"compressed FASTA GC track {path} is not supported; "
+            "decompress first or pass a BED.gz/BigWig track"
+        )
 
     specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
     gc_core, n_frac_core, gc_q_core = scan_fasta_gc_quantiles(
@@ -354,8 +387,13 @@ def _load_bed_gc(
         return np.empty(0, dtype=np.float64)
 
     try:
+        csv_source: Path | bytes = (
+            gzip.decompress(resolved.read_bytes())
+            if resolved.suffix.lower() in {".bgz", ".bgzf"}
+            else resolved
+        )
         df = pl.read_csv(
-            resolved,
+            csv_source,
             has_header=False,
             separator="\x00",
             quote_char=None,
@@ -364,7 +402,7 @@ def _load_bed_gc(
         )
     except pl.exceptions.NoDataError:
         df = pl.DataFrame()
-    except (OSError, pl.exceptions.PolarsError) as error:
+    except (OSError, EOFError, zlib.error, pl.exceptions.PolarsError) as error:
         raise CovariateError(f"failed to read GC track {resolved}: {error}") from error
 
     if df.height > 0:
@@ -451,9 +489,23 @@ def _classify_gc_source(path: Path) -> str:
     suffixes = [s.lower() for s in path.suffixes]
     if not suffixes:
         return "bed"
-    effective = (
-        suffixes[-2] if suffixes[-1] == ".gz" and len(suffixes) >= 2 else suffixes[-1]
-    )
+    if suffixes[-1] in _GZ_SUFFIXES:
+        if len(suffixes) >= 2 and suffixes[-2] in _BED_SUFFIXES:
+            return "bed"
+        if len(suffixes) >= 2 and suffixes[-2] in _FASTA_SUFFIXES:
+            raise CovariateError(
+                f"compressed FASTA GC track {path} is not supported; "
+                "decompress first or pass a BED.gz/BigWig track"
+            )
+        if len(suffixes) >= 2 and suffixes[-2] in _BIGWIG_SUFFIXES:
+            raise CovariateError(
+                f"compressed BigWig GC track {path} is not supported; decompress first"
+            )
+        raise CovariateError(
+            f"unsupported GC track extension for {path}; "
+            "expected BigWig (.bw/.bigWig), BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+        )
+    effective = suffixes[-1]
     if effective in _FASTA_SUFFIXES:
         return "fasta"
     if effective in _BIGWIG_SUFFIXES:
@@ -668,9 +720,22 @@ def read_fasta_contigs(
     all_contigs: bool = False,
 ) -> dict[str, int]:
     """Read contig names and lengths from a FASTA file and select canonical layout."""
-    fasta = Path(fasta_path).expanduser().resolve()
+    raw_fasta = Path(fasta_path).expanduser()
+    if raw_fasta.suffix.lower() in _GZ_SUFFIXES:
+        raise CovariateError(
+            f"compressed FASTA {fasta_path} is not supported; decompress first"
+        )
+    fasta = raw_fasta.resolve()
+    if fasta.suffix.lower() in _GZ_SUFFIXES:
+        raise CovariateError(
+            f"compressed FASTA {fasta} is not supported; decompress first"
+        )
     if not fasta.is_file():
         raise ReferenceError(f"FASTA not found: {fasta}")
+    if _has_gzip_magic(fasta):
+        raise CovariateError(
+            f"compressed FASTA {fasta_path} is not supported; decompress first"
+        )
     try:
         pairs = read_fasta_contigs_core(str(fasta))
     except (CovariateError, OSError) as error:
@@ -681,7 +746,10 @@ def read_fasta_contigs(
         raise ReferenceError(f"{fasta} contains non-positive contig lengths")
     if len({name for name, _ in pairs}) != len(pairs):
         raise ReferenceError(f"{fasta} declares duplicate contig names")
-    selected = select_layout(pairs, all_contigs=all_contigs)
+    try:
+        selected = select_layout(pairs, all_contigs=all_contigs)
+    except ExtractError as error:
+        raise CovariateError(f"{fasta}: {error}") from error
     if not selected:
         raise ReferenceError(
             f"{fasta} declares no canonical chromosomes; "

@@ -94,13 +94,17 @@ def _load_cohort(config: ReferenceConfig) -> Cohort:
             raise ReferenceError(
                 "bin_size must be a positive integer when using a FASTA"
             )
-        contigs = read_fasta_contigs(config.fasta, all_contigs=config.all_contigs)
+        try:
+            contigs = read_fasta_contigs(config.fasta, all_contigs=config.all_contigs)
+        except CovariateError as err:
+            raise ReferenceError(str(err)) from err
         return cohort_from_fasta(contigs, config.bin_size)
     return load_and_assemble_cohort(
         config.entries,
         target_bin_size=config.bin_size,
         threads=config.threads,
         max_batch_memory_mb=config.max_batch_memory_mb,
+        scratch_dir=config.prefix.expanduser().parent,
     )
 
 
@@ -241,7 +245,7 @@ def build_reference_table(
         cohort_exp = compute_bin_exposure(cohort.starts, cohort.ends, cohort.bin_size)
         cohort_usable = mask_covariates(
             mask_low_coverage_per_contig(
-                cohort.counts, cohort_c_ids.astype(np.int16), cohort_exp
+                cohort.counts, cohort_c_ids.astype(np.int32), cohort_exp
             ),
             gc=cohort_gc,
             mappability=cohort_map,
@@ -262,6 +266,7 @@ def build_reference_table(
             prenatal_meta.band_fisher_weights,
             max_batch_memory_mb=config.max_batch_memory_mb,
             threads=config.threads,
+            scratch_dir=config.prefix.expanduser().parent,
         )
     else:
         cnv_cohort = cohort
@@ -374,13 +379,13 @@ def _fit_cnv_branches(
     specs: list[tuple[str, NDArray[np.integer], tuple[str, ...]]] = [
         (BRANCH_AUTOSOMAL, np.arange(n_samples), autosomes)
     ]
-    female_contigs = (
-        tuple(c for c in sex_contigs if c != signal and normalize_chr(c) != "Y")
-        or sex_contigs
+    female_contigs = tuple(
+        c for c in sex_contigs if c != signal and normalize_chr(c) != "Y"
     )
     if is_flat and sex_contigs:
         empty_idx = np.empty(0, dtype=np.int64)
-        specs.append((BRANCH_FEMALE_SEX, empty_idx, female_contigs))
+        if female_contigs:
+            specs.append((BRANCH_FEMALE_SEX, empty_idx, female_contigs))
         specs.append((BRANCH_MALE_SEX, empty_idx, sex_contigs))
     elif not is_flat and sex_contigs and sexes is not None:
         labels = np.asarray(sexes)
@@ -393,8 +398,10 @@ def _fit_cnv_branches(
             else np.ones(n_samples, dtype=np.bool_)
         )
         if (
-            female_indices := np.flatnonzero((labels == "female") & clean)
-        ).size >= config.min_sex_group_size:
+            female_contigs
+            and (female_indices := np.flatnonzero((labels == "female") & clean)).size
+            >= config.min_sex_group_size
+        ):
             specs.append((BRANCH_FEMALE_SEX, female_indices, female_contigs))
         if (
             male_indices := np.flatnonzero((labels == "male") & clean)
@@ -582,7 +589,8 @@ def _fit_branch(
     )
     uniq_c = list(dict.fromkeys(contig_subset))
     c_map = {name: idx for idx, name in enumerate(uniq_c)}
-    c_codes = np.array([c_map[c] for c in contig_subset], dtype=np.int16)
+    c_codes = np.array([c_map[c] for c in contig_subset], dtype=np.int32)
+    scratch_dir = config.prefix.expanduser().parent
     branch_starts = cohort.starts[selected]
     branch_ends = cohort.ends[selected]
     branch_exp = compute_bin_exposure(branch_starts, branch_ends, cohort.bin_size)
@@ -622,7 +630,12 @@ def _fit_branch(
             )
         else:
             sel_idx = np.flatnonzero(selected)
-            counts = alloc_cohort_counts(n_bins, n_sub, config.max_batch_memory_mb)
+            counts = alloc_cohort_counts(
+                n_bins,
+                n_sub,
+                config.max_batch_memory_mb,
+                scratch_dir=scratch_dir,
+            )
             for r0 in range(0, n_bins, 32_768):
                 r1 = min(n_bins, r0 + 32_768)
                 sub_rows = cohort.counts[sel_idx[r0:r1]]
@@ -675,6 +688,7 @@ def _fit_branch(
             profiles,
             max_prototypes=2048,
             top_r=NUM_PROTOTYPES_PER_BIN,
+            threads=config.threads,
         )
         branch_null_mean = np.zeros(n_bins, dtype=np.float32)
         branch_bio_disp = np.zeros(n_bins, dtype=np.float32)
@@ -706,7 +720,11 @@ def _fit_branch(
         expected *= sf[np.newaxis, :].astype(np.float32)
 
         pca_res = fit_whitened_pca(
-            counts, expected, usable, max_components=config.pca_components
+            counts,
+            expected,
+            usable,
+            max_components=config.pca_components,
+            threads=config.threads,
         )
         branch_pca_mean = pca_res.mean_rate
         pca_loadings = pca_res.loadings
@@ -721,8 +739,11 @@ def _fit_branch(
             profiles,
             max_prototypes=2048,
             top_r=NUM_PROTOTYPES_PER_BIN,
+            threads=config.threads,
         )
-        recon_expected = reconstruct_whitened_pca_expected(expected, usable, pca_res)
+        recon_expected = reconstruct_whitened_pca_expected(
+            expected, usable, pca_res, out=expected
+        )
         branch_null_mean, branch_bio_disp = calibrate_prototype_dispersion(
             counts,
             recon_expected,
@@ -732,6 +753,8 @@ def _fit_branch(
             pweights_u,
             pca_rank=int(pca_loadings.shape[0]),
             kappa_frag=branch_kappa,
+            max_batch_memory_mb=config.max_batch_memory_mb,
+            scratch_dir=scratch_dir,
         )
 
     raw_rank = int(pca_loadings.shape[0])

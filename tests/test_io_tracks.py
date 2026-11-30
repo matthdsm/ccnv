@@ -22,6 +22,7 @@ from ccnv._core import (
 )
 from ccnv.features import covariates as covariates_mod
 from ccnv.features.covariates import mask_covariates, validate_min_mappability
+from ccnv.io.alignments import validate_alignment_inputs
 from ccnv.io.tracks import (
     _bin_weighted_mean,
     _load_bundled_hg38_cytobands,
@@ -29,8 +30,9 @@ from ccnv.io.tracks import (
     load_default_cytobands_track,
     load_gc_track,
     load_mappability_track,
+    read_fasta_contigs,
 )
-from ccnv.models import CovariateError, Cytoband
+from ccnv.models import AlignmentError, CovariateError, Cytoband
 from ccnv.report._common import write_bgzf_atomic
 
 
@@ -254,6 +256,126 @@ class TestTrackLoadingAndMasking(unittest.TestCase):
             )
             loaded = load_mappability_track(good_bw_path, contigs, starts, ends)
             np.testing.assert_allclose(loaded, np.array([0.85, 0.0]), atol=1e-6)
+
+    def test_compressed_fasta_bigwig_and_wig_tracks_rejected(self) -> None:
+        contigs = ("chr1", "chr1")
+        starts = np.array([0, 5_000], dtype=np.int64)
+        ends = np.array([5_000, 10_000], dtype=np.int64)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for name in (
+                "genome.fa.gz",
+                "genome.fasta.gz",
+                "genome.fna.gz",
+                "genome.fa.bgz",
+            ):
+                p = root / name
+                p.write_bytes(gzip.compress(b">chr1\nACGT\n"))
+                with (
+                    self.subTest(gc_fasta=name),
+                    self.assertRaisesRegex(CovariateError, r"(?i)decompress"),
+                ):
+                    load_gc_track(p, contigs, starts, ends)
+                with (
+                    self.subTest(contigs_fasta=name),
+                    self.assertRaisesRegex(CovariateError, r"(?i)decompress"),
+                ):
+                    read_fasta_contigs(p, all_contigs=True)
+
+            with self.assertRaisesRegex(CovariateError, r"(?i)decompress"):
+                read_fasta_contigs(Path("missing_genome.fna.gz"), all_contigs=True)
+
+            for bad_gc in ("track.bw.gz", "track.bigWig.bgz", "gc.wig", "gc.wig.gz"):
+                p = root / bad_gc
+                p.write_bytes(b"stub")
+                with self.subTest(bad_gc=bad_gc), self.assertRaises(CovariateError):
+                    load_gc_track(p, contigs, starts, ends)
+
+            bw_gz = root / "map.bw.gz"
+            bw_gz.write_bytes(b"stub")
+            with self.assertRaises(CovariateError):
+                load_mappability_track(bw_gz, contigs, starts, ends)
+
+            bed_bgz = root / "gc.bed.bgz"
+            bed_bgz.write_bytes(
+                gzip.compress(b"chr1\t0\t5000\t0.4\nchr1\t5000\t10000\t0.6\n")
+            )
+            gc_bgz, n_mask_bgz, _ = load_gc_track(bed_bgz, contigs, starts, ends)
+            np.testing.assert_allclose(gc_bgz, [0.4, 0.6], atol=1e-6)
+            self.assertFalse(bool(np.any(n_mask_bgz)))
+
+    def test_validate_alignment_inputs_rejects_compressed_fasta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            cram_path = root / "sample.cram"
+            bam_path = root / "sample.bam"
+            cram_path.write_bytes(b"cram")
+            bam_path.write_bytes(b"bam")
+            fa_gz = root / "ref.fa.gz"
+            fa_bgz = root / "ref.fa.bgz"
+            fa_gz.write_bytes(gzip.compress(b">chr1\nACGT\n"))
+            fa_bgz.write_bytes(gzip.compress(b">chr1\nACGT\n"))
+
+            with self.assertRaisesRegex(AlignmentError, r"(?i)uncompressed"):
+                validate_alignment_inputs(cram_path, fasta=Path("ref.fa.gz"))
+            with self.assertRaisesRegex(AlignmentError, r"(?i)uncompressed"):
+                validate_alignment_inputs(cram_path, fasta=fa_gz)
+            with self.assertRaisesRegex(AlignmentError, r"(?i)uncompressed"):
+                validate_alignment_inputs(bam_path, fasta=fa_bgz)
+
+            fa_bgzf = root / "ref.fa.bgzf"
+            fa_bgzf.write_bytes(gzip.compress(b">chr1\nACGT\n"))
+            fa_symlink = root / "reference.fa"
+            fa_symlink.symlink_to(fa_gz)
+            fa_dat = root / "dataset_1.dat"
+            fa_dat.write_bytes(gzip.compress(b">chr1\nACGT\n"))
+            bw_gz = root / "track.bw.bgzf"
+            bw_gz.write_bytes(gzip.compress(b"bw"))
+            bw_symlink = root / "track.bw"
+            bw_symlink.symlink_to(bw_gz)
+            bw_dat = root / "dataset_bw.dat"
+            bw_dat.write_bytes(gzip.compress(b"bw"))
+
+            for cand in (fa_bgzf, fa_symlink, fa_dat):
+                with self.assertRaisesRegex(AlignmentError, r"(?i)uncompressed"):
+                    validate_alignment_inputs(cram_path, fasta=cand)
+                with self.assertRaisesRegex(CovariateError, r"(?i)decompress"):
+                    read_fasta_contigs(cand, all_contigs=True)
+
+            for gc_cand in (fa_bgzf, fa_symlink, bw_gz, bw_symlink):
+                with self.assertRaisesRegex(CovariateError, r"(?i)decompress"):
+                    load_gc_track(
+                        gc_cand,
+                        ["chr1"],
+                        np.array([0], dtype=np.int64),
+                        np.array([5000], dtype=np.int64),
+                    )
+            for map_cand in (bw_gz, bw_symlink, bw_dat):
+                with self.assertRaisesRegex(CovariateError, r"(?i)decompress"):
+                    load_mappability_track(
+                        map_cand,
+                        ["chr1"],
+                        np.array([0], dtype=np.int64),
+                        np.array([5000], dtype=np.int64),
+                    )
+
+    def test_read_fasta_contigs_enforces_schema_bounds(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fa = Path(tmpdir) / "genome.fa"
+            fa.write_text(">chr1\nACGT\n", encoding="utf-8")
+            for bad_pairs in (
+                [("chr1", 4_294_967_296)],
+                [(f"scaf_{i}", 1_000) for i in range(32_769)],
+            ):
+                with (
+                    patch(
+                        "ccnv.io.tracks.read_fasta_contigs_core", return_value=bad_pairs
+                    ),
+                    self.assertRaises(CovariateError),
+                ):
+                    read_fasta_contigs(fa, all_contigs=True)
 
 
 class TestRustCoreTracksAndBgzf(unittest.TestCase):

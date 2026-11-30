@@ -12,7 +12,7 @@ This document provides project-specific instructions and architectural context f
 - **Compiled Extensions:** Rust PyO3 (`abi3-py312`) extension (`crates/ccnv-core`, `ccnv._core`) wrapping `noodles` (BAM/CRAM/FASTA/BGZF/Tabix/CSI) and `bigtools` (BigWig), plus compiled weighted L2 PELT segmentation (`pelt_weighted_l2`)
 - **CLI Framework:** Typer
 - **Data Science:** NumPy, SciPy, Polars, Scikit-learn, PyArrow (`ruptures>=1.1.10` is a `dev`-only optional dependency used solely as a segmentation parity test oracle)
-- **Serialization & Validation:** PyYAML, jsonschema
+- **Serialization & Validation:** PyYAML (with direct typed Python schema validation)
 - **Templating:** Jinja2
 - **Environment & Dependency Management:** [Pixi](https://pixi.sh). The `default` environment includes the `dev` feature; `prod` contains the runtime dependencies without test/lint tools and is installed in the Docker image; `docs` is an isolated documentation environment containing Zensical.
 - **Linting:** Prek & Ruff
