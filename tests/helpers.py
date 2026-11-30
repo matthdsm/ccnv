@@ -871,7 +871,7 @@ class MockBlob {
 }
 const mockPlotly = {
   newPlot(el, tr, lay) { if (input.newPlotBehavior === "throw") throw new Error("sync WebGL context failure"); if (input.newPlotBehavior === "reject") return Promise.reject(new Error("WebGL context unavailable <script>")); el.layout = lay; recordCall("newPlot", tr, lay); return Promise.resolve(el); },
-  react(el, tr, lay) { recordCall("react", tr, lay); return Promise.resolve(el); },
+  react(el, tr, lay) { recordCall("react", tr, lay); if (input.reactBehavior === "reject") return Promise.reject(new Error("react WebGL lost")); return Promise.resolve(el); },
   relayout(el, upd) { relayouts.push(upd); if (el && el.layout && el.layout.xaxis && upd["xaxis.range"]) el.layout.xaxis.range = upd["xaxis.range"]; return Promise.resolve(el); },
   Plots: { resize() { resizeCalls += 1; } }
 };
@@ -940,6 +940,7 @@ def run_viewer_in_node(
     disable_decompression_stream: bool = False,
     omit_sync_web_streams: bool = False,
     newplot_behavior: Literal["resolve", "reject", "throw"] = "resolve",
+    react_behavior: Literal["resolve", "reject"] = "resolve",
     pre_mount_z: str | None = None,
     pre_mount_r: str | None = None,
 ) -> dict[str, object]:
@@ -974,6 +975,7 @@ def run_viewer_in_node(
                 "disableDS": disable_decompression_stream,
                 "omitSyncWebStreams": omit_sync_web_streams,
                 "newPlotBehavior": newplot_behavior,
+                "reactBehavior": react_behavior,
                 "preMountZ": pre_mount_z,
                 "preMountR": pre_mount_r,
             }

@@ -410,6 +410,7 @@ const attachHoverHandlers = () => {
 };
 
 const renderPlotError = detail => {
+  plotMounted = false;
   for (const id of ["coord-input", "go-btn", "reset-btn"]) {
     const ctrl = document.getElementById(id);
     if (ctrl) ctrl.disabled = true;

@@ -116,6 +116,8 @@ flowchart TB
     B_REF --> R_SEX["_resolve_sexes"]
     R_SEX --> SEX_INF["sex.infer_sample_sexes / sex.infer_germline_sex_2d"]
     B_REF --> PR_FIT["prenatal.fit_prenatal_models"]
+    B_REF --> CH_FW["cohort.build_fisher_weighted_cohort"]
+    CH_FW --> REB_MOM["rebinning._coarsen_moment_channels"]
     PR_FIT --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
     PR_FIT --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
     PR_FIT --> PG_100["prenatal_grid.compute_100k_profiles"]
@@ -578,7 +580,7 @@ Vectorized coordinate alignment, bin exposure calculation, interval overlap aggr
 In-memory sample buffer rebinning across matching contig layouts.
 
 - **`rebin_sample_buffers(bufs, target_bin_size)`** — Rebins `SampleBuffers` and updates `SampleMetadata` (saturating `uint32` channels at `uint32` max without wraparound); preserves all 7 fragmentomic channels on integer-multiple coarsening and zeros fragmentomic channels plus drops `ccnv.fragmentomics` metadata on non-nested grids.
-- **Internal rebinning helpers** — `_validate_target_bin_size`, `_narrow_or_keep_u64`, `_rebin_sample_buffers_impl`, and `_rebin_sample_buffers_wide` validate positive target bin sizes, saturate `uint32` narrowing on in-memory buffers, and preserve full `uint64` sums during cohort summary accumulation.
+- **Internal rebinning helpers** — `_validate_rebin_target`, `_saturate_u32`, `_nested_reduceat_indices`, `_non_nested_count_coarsen`, and `_coarsen_moment_channels` validate target bin sizes, saturate `uint32` narrowing on in-memory `SampleBuffers`, and coarsen the 5 Fisher moment channels into a dedicated `uint64`/`float64` tuple without `uint32` wraparound.
 
 ### `ccnv.features.cohort` (`src/ccnv/features/cohort.py`)
 

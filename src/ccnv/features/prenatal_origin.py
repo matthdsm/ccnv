@@ -515,6 +515,16 @@ def annotate_prenatal_origin_and_lod(
 
     mu_f = max(float(mu_fetal_w), 1e-4)
     mu_m = max(float(mu_maternal_w), 1e-4)
+
+    def _eff_to_bio_ff(raw_eff: float) -> float:
+        if raw_eff <= 0.0:
+            return 0.0
+        if raw_eff > 1.0:
+            return float("inf")
+        if abs(mu_f - mu_m) > 1e-9:
+            return float((raw_eff * mu_m) / ((1.0 - raw_eff) * mu_f + raw_eff * mu_m))
+        return float(raw_eff)
+
     f_eff = float(
         np.clip((f_act * mu_f) / ((1.0 - f_act) * mu_m + f_act * mu_f), 0.0, 0.60)
     )
@@ -564,19 +574,7 @@ def annotate_prenatal_origin_and_lod(
             math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff)) if f_min_eff > 0.0 else 0.0
         )
         xy_clamped = min(20.0, max(-20.0, xy_loss_base))
-        imp_xy_eff = min(1.0, 2.0 * abs(2.0**xy_clamped - 1.0))
-        imp_xy = (
-            min(
-                1.0,
-                max(
-                    0.0,
-                    (imp_xy_eff * mu_m)
-                    / max((1.0 - imp_xy_eff) * mu_f + imp_xy_eff * mu_m, 1e-12),
-                ),
-            )
-            if abs(mu_f - mu_m) > 1e-9
-            else imp_xy_eff
-        )
+        imp_xy = _eff_to_bio_ff(2.0 * abs(2.0**xy_clamped - 1.0))
         if abs(xy_loss_base) >= 0.5 * abs(exp_xy_hemi) and imp_xy <= max(
             2.5 * f_act, f_act + 0.15
         ):
@@ -662,17 +660,7 @@ def annotate_prenatal_origin_and_lod(
                 if fetal_baseline_cn == 1
                 else 2.0 * delta_r
             )
-            if raw_imp_eff <= 0.0:
-                raw_imp_bio = 0.0
-            elif abs(mu_f - mu_m) > 1e-9:
-                denom_bio = (1.0 - raw_imp_eff) * mu_f + raw_imp_eff * mu_m
-                raw_imp_bio = (
-                    float((raw_imp_eff * mu_m) / denom_bio)
-                    if denom_bio > 1e-12
-                    else float("inf")
-                )
-            else:
-                raw_imp_bio = float(raw_imp_eff)
+            raw_imp_bio = _eff_to_bio_ff(raw_imp_eff)
             imp_val = min(1.0, max(0.0, raw_imp_bio))
             implied_ff = imp_val
 

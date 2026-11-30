@@ -867,6 +867,21 @@ class TestHtmlReport(unittest.TestCase):
                 self.assertIn("Failed to initialize", str(err_out["plotHtml"]))
                 self.assertNotIn("<script>", str(err_out["plotHtml"]))
 
+        react_err = run_viewer_in_node(
+            self,
+            html,
+            react_behavior="reject",
+            actions=[
+                {"kind": "set_z", "value": "2.0"},
+                {"kind": "set_z", "value": "1.5"},
+                {"kind": "click_id", "id": "ab-toggle-btn"},
+            ],
+        )
+        self.assertEqual(react_err["unhandled"], [])
+        self.assertIn("Failed to initialize", str(react_err["plotHtml"]))
+        self.assertEqual([c["kind"] for c in react_err["calls"]], ["newPlot", "react"])
+        self.assertEqual(react_err["resizeCalls"], 0)
+
     def test_cytoband_search_single_chrom_scoping_and_span_queries(self) -> None:
         contig_lengths = {"chr1": 5_000_000, "chr17": 35_000_000}
         bins = (

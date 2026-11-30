@@ -432,14 +432,58 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         self.assertEqual(annotated[2].discordance_reason, "SUPER_FETAL_RATIO")
         self.assertAlmostEqual(annotated[2].implied_ff or 0.0, 1.0, places=5)
 
+        # Physically excessive raw_imp_eff > 1.0 when mu_maternal_w > mu_fetal_w and
+        # 2.5 * active_ff > 1.0 must not saturate below the biological threshold.
+        ext_segs = (
+            SegmentResult("chr21", 0, 10_000_000, 20.0, 18.0, 1.0, 100, "gain"),
+            SegmentResult(
+                "chr18",
+                0,
+                10_000_000,
+                float(np.log2(10.0)),
+                14.0,
+                1.0,
+                100,
+                "gain",
+            ),
+            SegmentResult("chrX", 0, 10_000_000, -20.0, -18.0, 1.0, 100, "loss"),
+        )
+        ext_ann, _ = annotate_prenatal_origin_and_lod(
+            ext_segs,
+            prefix_sums=None,
+            sample_bands=None,
+            bin_usable=None,
+            p_fetal_density=p_f,
+            p_maternal_density=p_m,
+            mu_fetal_w=1.0,
+            mu_maternal_w=4.0,
+            active_ff=0.6,
+            active_ff_se=0.02,
+            sca_call="XY",
+            sample_depth_per_mb=1000.0,
+            sys_var_per_mb=1e-4,
+            z_threshold=3.0,
+        )
+        self.assertTrue(ext_ann[0].discordant)
+        self.assertEqual(ext_ann[0].discordance_reason, "SUPER_FETAL_RATIO")
+        self.assertAlmostEqual(ext_ann[0].implied_ff or 0.0, 1.0, places=5)
+        self.assertTrue(ext_ann[1].discordant)
+        self.assertEqual(ext_ann[1].discordance_reason, "SUPER_FETAL_RATIO")
+        self.assertAlmostEqual(ext_ann[1].implied_ff or 0.0, 1.0, places=5)
+        self.assertTrue(ext_ann[2].discordant)
+        self.assertEqual(ext_ann[2].discordance_reason, "SCA_DISCORDANT")
+        self.assertAlmostEqual(ext_ann[2].implied_ff or 0.0, 1.0, places=5)
+
     def test_nested_summary_coarsening_preserves_uint64_sums_without_wraparound(
         self,
     ) -> None:
+        import ccnv.features.rebinning as rebin_mod
         from ccnv._core import FRAG_BAND_EDGES
         from ccnv.features.cohort import (
             _read_pruned_fisher_summary,
             _weighted_sample_summary,
         )
+        from ccnv.features.rebinning import rebin_sample_buffers
 
         num_bands = len(FRAG_BAND_EDGES) - 1
         base_bufs = _make_sample_buffers(
@@ -489,6 +533,49 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         self.assertEqual(float(disk_mom[1][1]), 30.0)
         self.assertEqual(float(disk_mom[3][0]), expected_big)
         self.assertEqual(float(disk_mom[3][1]), 30.0)
+
+        # Unpaired count-only path (paired_count == 0, frag_bands is None) must also
+        # preserve uint64 count sums [4_294_967_296.0, 30.0] in mom[0].
+        zeros_u32 = np.zeros(4, dtype=np.uint32)
+        unpaired_bufs = SampleBuffers(
+            meta=base_bufs.meta,
+            count=np.array([half_u32, half_u32, 10, 20], dtype=np.uint32),
+            paired_count=zeros_u32,
+            frag_len_sum=np.zeros(4, dtype=np.uint64),
+            short_frag_count=zeros_u32,
+            endpoint_count=zeros_u32,
+            frag_gc_sum=np.zeros(4, dtype=np.float32),
+            frag_bands=None,
+        )
+        unpaired_inmem = _weighted_sample_summary(
+            unpaired_bufs, 10_000, w_24, w_sq_24, w_mid_24
+        )
+        np.testing.assert_array_equal(unpaired_inmem[0], [expected_big, 30.0])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unpaired_pq = Path(tmpdir) / "unpaired_big.ccnv"
+            write_sample_parquet(unpaired_bufs.to_table(), unpaired_pq)
+            unpaired_disk = _read_pruned_fisher_summary(
+                unpaired_pq,
+                10_000,
+                2,
+                {"chr1": 20_000},
+                w_24,
+                w_sq_24,
+                w_mid_24,
+            )
+        np.testing.assert_array_equal(unpaired_disk[0], [expected_big, 30.0])
+
+        # SampleBuffers remains strictly uint32-typed on integer channels; wide moment
+        # coarsening returns a dedicated tuple without constructing uint64 SampleBuffers.
+        self.assertFalse(hasattr(rebin_mod, "_rebin_sample_buffers_wide"))
+        rebinned_u32 = rebin_sample_buffers(bufs, 10_000)
+        self.assertEqual(rebinned_u32.count.dtype, np.uint32)
+        self.assertEqual(rebinned_u32.paired_count.dtype, np.uint32)
+        self.assertEqual(rebinned_u32.short_frag_count.dtype, np.uint32)
+        self.assertEqual(rebinned_u32.endpoint_count.dtype, np.uint32)
+        self.assertEqual(int(rebinned_u32.count[0]), np.iinfo(np.uint32).max)
+        self.assertEqual(int(rebinned_u32.count[1]), 30)
 
     def test_prepared_msy_recomputes_exposure_when_overrides_or_min_map_change(
         self,
