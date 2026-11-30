@@ -97,29 +97,68 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            manylinux: "2_28"
             sdist: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            manylinux: "2_28"
             sdist: false
           - os: macos-latest
             target: aarch64-apple-darwin
+            manylinux: auto
             sdist: false
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+      - uses: actions/setup-python@v6
         with:
-          cache: true
-          frozen: true
-      - name: Build wheel
-        run: pixi run maturin build --release --target ${{ matrix.target }} --out dist
+          python-version: "3.12"
       - name: Build sdist
         if: matrix.sdist
-        run: pixi run maturin sdist --out dist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --out dist --locked -i python3.12
+          sccache: "true"
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: pypi-dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
       - name: Attach artifacts to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "${RELEASE_TAG}" dist/* --clobber
+
+  publish-pypi:
+    needs: wheel
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ccnv
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: pypi-dist-*
+          path: dist
+          merge-multiple: true
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          attestations: true
