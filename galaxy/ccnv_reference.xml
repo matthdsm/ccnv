@@ -53,16 +53,16 @@
     cmd+=(--bin-size '$bin_size');
     #if str($contigs.autosomal_contig).strip():
         #for $contig in str($contigs.autosomal_contig).replace(",", " ").split():
-            cmd+=(--autosomal-contig '$contig');
+            cmd+=(--autosomal-contig='$contig');
         #end for
     #end if
     #if str($contigs.sex_contig).strip():
         #for $contig in str($contigs.sex_contig).replace(",", " ").split():
-            cmd+=(--sex-contig '$contig');
+            cmd+=(--sex-contig='$contig');
         #end for
     #end if
     #if str($contigs.sex_signal_contig).strip():
-        cmd+=(--sex-signal-contig '$contigs.sex_signal_contig');
+        cmd+=(--sex-signal-contig='$contigs.sex_signal_contig');
     #end if
     #if str($contigs.sex_cutoff) not in ("", "None"):
         cmd+=(--sex-cutoff '$contigs.sex_cutoff');

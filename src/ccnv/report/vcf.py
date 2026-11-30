@@ -89,8 +89,10 @@ def build_vcf_header(
     prenatal_result: FetalFractionResult | None = None,
 ) -> tuple[str, ...]:
     """Construct VCFv4.2 header lines declared with contigs, INFO, and FORMAT fields."""
-    if not sample_name:
-        raise ValueError("sample_name must be non-empty")
+    if not sample_name or any(ch in sample_name for ch in ("\t", "\r", "\n")):
+        raise ValueError(
+            "sample_name must be non-empty and must not contain tabs or newlines"
+        )
 
     lines: list[str] = [
         "##fileformat=VCFv4.2",

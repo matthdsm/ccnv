@@ -435,12 +435,13 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
         self.assertIn("RELEASE_TAG", tag_env)
         self.assertIn("IS_PRERELEASE", tag_env)
 
-        wheel_steps = jobs["wheel"]["steps"]
+        release_steps = jobs["publish-release"]["steps"]
         upload_steps = [
-            s for s in wheel_steps if s.get("name") == "Attach artifacts to release"
+            s for s in release_steps if s.get("name") == "Attach artifacts to release"
         ]
         self.assertEqual(len(upload_steps), 1)
         self.assertIn("RELEASE_TAG", upload_steps[0].get("env", {}))
+        self.assertIn("GH_REPO", upload_steps[0].get("env", {}))
 
         bash_bin = shutil.which("bash")
         if bash_bin is None:

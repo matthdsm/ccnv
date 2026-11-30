@@ -11,6 +11,8 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
+import tarfile
 import tempfile
 import tokenize
 import tomllib
@@ -88,7 +90,7 @@ class TestPackagingContracts(unittest.TestCase):
     def test_ci_preserves_action_versions_and_expands_multiarch_matrix(self) -> None:
         ci = (self.repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("actions/checkout@v7", ci)
-        self.assertIn("actions/setup-python@v6", ci)
+        self.assertIn("actions/setup-python@v7", ci)
         self.assertIn("PyO3/maturin-action@v1", ci)
         self.assertIn("actions/upload-artifact@v7", ci)
         self.assertIn("actions/download-artifact@v8", ci)
@@ -114,6 +116,11 @@ class TestPackagingContracts(unittest.TestCase):
                 if isinstance(run_cmd, str):
                     self.assertNotIn("github.event.release", run_cmd)
         self.assertIn('IS_PRERELEASE}" != "true"', ci)
+
+        self.assertEqual(ci_yaml["jobs"]["wheel"]["permissions"], {"contents": "read"})
+        release_job = ci_yaml["jobs"]["publish-release"]
+        self.assertEqual(release_job["needs"], "wheel")
+        self.assertEqual(release_job["permissions"], {"contents": "write"})
 
         pypi_job = ci_yaml["jobs"]["publish-pypi"]
         self.assertEqual(pypi_job["needs"], "wheel")
@@ -234,27 +241,87 @@ class TestPackagingContracts(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1)
 
+    def test_sdist_manifest_includes_runtime_assets_and_excludes_repo_bloat(
+        self,
+    ) -> None:
+        maturin_bin = Path(sys.executable).with_name("maturin")
+        if not maturin_bin.is_file():
+            self.skipTest(f"maturin binary not found next to {sys.executable}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proc = subprocess.run(
+                [str(maturin_bin), "sdist", "--out", tmpdir],
+                cwd=self.repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                self.fail(
+                    f"maturin sdist failed (exit {proc.returncode}):\n"
+                    f"{proc.stdout}\n{proc.stderr}"
+                )
+            tarballs = list(Path(tmpdir).glob("*.tar.gz"))
+            self.assertEqual(len(tarballs), 1)
+            with tarfile.open(tarballs[0], "r:gz") as tf:
+                rel_members = {
+                    name.split("/", 1)[1] for name in tf.getnames() if "/" in name
+                }
+
+        for required_rel in (
+            "src/ccnv/report/plotly-gl2d-2.35.2.min.js.gz",
+            "src/ccnv/report/templates/genome_plot.html.j2",
+            "src/ccnv/report/templates/genome_plot.css",
+            "src/ccnv/report/templates/aberrations_table.js",
+            "src/ccnv/report/templates/genome_plot_viewer.js",
+            "src/ccnv/io/cytoBand_hg38.gz",
+        ):
+            self.assertIn(required_rel, rel_members)
+
+        for forbidden_prefix in ("tests/", "docs/", "galaxy/"):
+            leaked = sorted(m for m in rel_members if m.startswith(forbidden_prefix))
+            self.assertEqual(
+                leaked,
+                [],
+                f"sdist leaked excluded directory {forbidden_prefix!r}: {leaked}",
+            )
+        for forbidden_file in ("pixi.lock", "src/ccnv/report/README.md"):
+            self.assertNotIn(forbidden_file, rel_members)
+
 
 class TestRepositoryCodebaseContracts(unittest.TestCase):
     def setUp(self) -> None:
         self.repo_root = Path(__file__).resolve().parent.parent
 
     def test_repository_line_count_invariants(self) -> None:
+        skipped_dirs = {
+            ".pixi",
+            "target",
+            "site",
+            ".git",
+            ".pytest_cache",
+            "dist",
+            "build",
+            ".ruff_cache",
+            ".cache",
+            "__pycache__",
+            ".venv",
+        }
+        checked_suffixes = {".py", ".rs", ".j2", ".js", ".css"}
         long_files: list[tuple[str, int]] = []
 
-        for base_dir in ("src", "tests", "scripts"):
-            for py_path in (self.repo_root / base_dir).glob("**/*.py"):
-                line_count = len(py_path.read_text(encoding="utf-8").splitlines())
+        for root, dirnames, filenames in os.walk(self.repo_root):
+            dirnames[:] = sorted(d for d in dirnames if d not in skipped_dirs)
+            root_path = Path(root)
+            for filename in sorted(filenames):
+                file_path = root_path / filename
+                if file_path.suffix not in checked_suffixes or not file_path.is_file():
+                    continue
+                line_count = len(file_path.read_text(encoding="utf-8").splitlines())
                 if line_count >= 1_000:
                     long_files.append(
-                        (str(py_path.relative_to(self.repo_root)), line_count)
+                        (file_path.relative_to(self.repo_root).as_posix(), line_count)
                     )
-        for rs_path in (self.repo_root / "crates").glob("**/*.rs"):
-            line_count = len(rs_path.read_text(encoding="utf-8").splitlines())
-            if line_count >= 1_000:
-                long_files.append(
-                    (str(rs_path.relative_to(self.repo_root)), line_count)
-                )
 
         self.assertEqual(
             long_files,

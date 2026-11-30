@@ -26,7 +26,12 @@ from ccnv.features.normalization import (
     normalize_branch,
     normalize_sample_branch,
 )
-from ccnv.features.prenatal import normalize_prenatal_chry, predict_prenatal
+from ccnv.features.prenatal import (
+    _prepare_prenatal_msy,
+    normalize_prenatal_chry,
+    predict_prenatal,
+)
+from ccnv.features.prenatal_grid import PreparedMSYSample
 from ccnv.features.prenatal_origin import annotate_sample_prenatal_segments
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.features.sex import infer_single_sample_sex
@@ -70,6 +75,7 @@ from ccnv.models import (
 )
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
 from ccnv.report import write_outputs
+from ccnv.report._common import partition_contig_runs
 from ccnv.stats.segmentation import (
     ContigSegmentationInput,
     segment_and_score_genome,
@@ -289,6 +295,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
 
     prenatal_meta: PrenatalModelMetadata | None = None
     prenatal_result: FetalFractionResult | None = None
+    msy_ctx: PreparedMSYSample | None = None
     if config.mode == "prenatal":
         try:
             prenatal_meta = (
@@ -300,6 +307,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 raise PredictError(
                     "reference is missing prenatal metadata (ccnv.prenatal)"
                 )
+            msy_ctx = _prepare_prenatal_msy(raw_sample, inputs.reference, prenatal_meta)
             prenatal_result = predict_prenatal(
                 raw_sample,
                 inputs.reference,
@@ -310,6 +318,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 sample_n_mask_override=sample_n_mask,
                 min_mappability=config.min_mappability,
                 twins=config.twins,
+                prepared_msy=msy_ctx,
             )
             weighted_sample = apply_prenatal_fisher_weighting(raw_sample, prenatal_meta)
         except (SchemaError, ValueError) as err:
@@ -342,6 +351,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 sample_mappability_override=sample_map,
                 sample_n_mask_override=sample_n_mask,
                 min_mappability=config.min_mappability,
+                prepared_msy=msy_ctx,
             )
         except (SchemaError, ValueError) as err:
             raise PredictError(str(err)) from err
@@ -356,6 +366,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
         max_blacklist_gap=config.max_blacklist_gap,
         threads=config.threads,
         mode=config.mode,
+        prenatal_result=prenatal_result,
     )
     if config.mode == "prenatal" and prenatal_result is not None:
         sample_usable = _sample_usable_from_bin_results(raw_sample, bin_results)
@@ -608,18 +619,38 @@ def segment_and_call(
     max_blacklist_gap: int = 2_000_000,
     threads: int = 1,
     mode: AnalysisMode = "germline",
+    prenatal_result: FetalFractionResult | None = None,
 ) -> tuple[SegmentResult, ...]:
     """Segment all selected branches and classify with calibrated dyadic BLUE scores."""
     if not bins:
         return ()
 
+    is_mm_twin = (
+        prenatal_result is not None
+        and prenatal_result.gestation == "twin"
+        and prenatal_result.fetal_sexes == ("M", "M")
+    )
     by_contig: dict[str, ContigSegmentationInput] = {}
     for result in bins:
         is_ffy = result.branch == BRANCH_PRENATAL_FFY
-        ploidy = 1 if (result.branch == BRANCH_MALE_SEX or is_ffy) else 2
-        contig_array = np.asarray(result.contigs, dtype=object)
-        for contig_name in dict.fromkeys(result.contigs):
-            selected = contig_array == contig_name
+        ploidy = (
+            2
+            if (is_ffy and is_mm_twin)
+            else (1 if (result.branch == BRANCH_MALE_SEX or is_ffy) else 2)
+        )
+        runs = partition_contig_runs(result.contigs)
+        unique_names = dict.fromkeys(r[0] for r in runs)
+        if len(runs) == len(unique_names):
+            selections: list[tuple[str, slice | NDArray[np.bool_]]] = [
+                (contig_name, slice(s_idx, e_idx)) for contig_name, s_idx, e_idx in runs
+            ]
+        else:
+            contig_array = np.asarray(result.contigs)
+            selections = [
+                (contig_name, contig_array == contig_name)
+                for contig_name in unique_names
+            ]
+        for contig_name, selected in selections:
             by_contig[contig_name] = ContigSegmentationInput(
                 starts=result.starts[selected],
                 ends=result.ends[selected],

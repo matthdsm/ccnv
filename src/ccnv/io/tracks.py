@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import gzip
 import importlib.resources
@@ -59,6 +60,31 @@ def _has_gzip_magic(path: Path) -> bool:
             return fh.read(2) == b"\x1f\x8b"
     except OSError:
         return False
+
+
+def _ensure_uncompressed_file(
+    path: Path | str,
+    *,
+    compressed_msg: str,
+    missing_msg: str,
+    compressed_exc: type[Exception] = CovariateError,
+    missing_exc: type[Exception] | None = None,
+    resolve_path: bool = False,
+) -> Path:
+    """Verify ``path`` exists as an uncompressed regular file."""
+    expanded = Path(path).expanduser()
+    resolved = expanded.resolve()
+    if (
+        expanded.suffix.lower() in _GZ_SUFFIXES
+        or resolved.suffix.lower() in _GZ_SUFFIXES
+    ):
+        raise compressed_exc(compressed_msg)
+    target = resolved if resolve_path else expanded
+    if not target.is_file():
+        raise (missing_exc or compressed_exc)(missing_msg.format(path=target))
+    if _has_gzip_magic(target):
+        raise compressed_exc(compressed_msg)
+    return target
 
 
 def _bin_weighted_mean(
@@ -248,20 +274,13 @@ def _load_bigwig_intervals(
     full_bin_denominator: bool = False,
 ) -> NDArray[np.float64]:
     """Read per-bin overlap-weighted means from a BigWig file via `ccnv._core`."""
-    resolved = path.expanduser()
-    if (
-        resolved.suffix.lower() in _GZ_SUFFIXES
-        or resolved.resolve().suffix.lower() in _GZ_SUFFIXES
-    ):
-        raise CovariateError(
+    resolved = _ensure_uncompressed_file(
+        path,
+        compressed_msg=(
             f"compressed BigWig {label} track {path} is not supported; decompress first"
-        )
-    if not resolved.is_file():
-        raise CovariateError(f"{label} file not found: {resolved}")
-    if _has_gzip_magic(resolved):
-        raise CovariateError(
-            f"compressed BigWig {label} track {path} is not supported; decompress first"
-        )
+        ),
+        missing_msg=f"{label} file not found: {{path}}",
+    )
 
     specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
     core_vals = scan_bigwig_means(str(resolved), specs, bin_size, full_bin_denominator)
@@ -321,22 +340,14 @@ def _compute_fasta_gc(
     ends: NDArray[np.int64],
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float32]]:
     """Compute per-bin GC fraction, >50% N-base mask, and 8-bin GC quantiles in one FASTA pass."""
-    fasta = path.expanduser()
-    if (
-        fasta.suffix.lower() in _GZ_SUFFIXES
-        or fasta.resolve().suffix.lower() in _GZ_SUFFIXES
-    ):
-        raise CovariateError(
+    fasta = _ensure_uncompressed_file(
+        path,
+        compressed_msg=(
             f"compressed FASTA GC track {path} is not supported; "
             "decompress first or pass a BED.gz/BigWig track"
-        )
-    if not fasta.is_file():
-        raise CovariateError(f"FASTA not found: {fasta}")
-    if _has_gzip_magic(fasta):
-        raise CovariateError(
-            f"compressed FASTA GC track {path} is not supported; "
-            "decompress first or pass a BED.gz/BigWig track"
-        )
+        ),
+        missing_msg="FASTA not found: {path}",
+    )
 
     specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
     gc_core, n_frac_core, gc_q_core = scan_fasta_gc_quantiles(
@@ -387,19 +398,19 @@ def _load_bed_gc(
         return np.empty(0, dtype=np.float64)
 
     try:
-        csv_source: Path | bytes = (
-            gzip.decompress(resolved.read_bytes())
+        with (
+            gzip.open(resolved, "rb")
             if resolved.suffix.lower() in {".bgz", ".bgzf"}
-            else resolved
-        )
-        df = pl.read_csv(
-            csv_source,
-            has_header=False,
-            separator="\x00",
-            quote_char=None,
-            comment_prefix="#",
-            infer_schema=False,
-        )
+            else contextlib.nullcontext(resolved)
+        ) as csv_source:
+            df = pl.read_csv(
+                csv_source,
+                has_header=False,
+                separator="\x00",
+                quote_char=None,
+                comment_prefix="#",
+                infer_schema=False,
+            )
     except pl.exceptions.NoDataError:
         df = pl.DataFrame()
     except (OSError, EOFError, zlib.error, pl.exceptions.PolarsError) as error:
@@ -720,22 +731,15 @@ def read_fasta_contigs(
     all_contigs: bool = False,
 ) -> dict[str, int]:
     """Read contig names and lengths from a FASTA file and select canonical layout."""
-    raw_fasta = Path(fasta_path).expanduser()
-    if raw_fasta.suffix.lower() in _GZ_SUFFIXES:
-        raise CovariateError(
+    fasta = _ensure_uncompressed_file(
+        fasta_path,
+        compressed_msg=(
             f"compressed FASTA {fasta_path} is not supported; decompress first"
-        )
-    fasta = raw_fasta.resolve()
-    if fasta.suffix.lower() in _GZ_SUFFIXES:
-        raise CovariateError(
-            f"compressed FASTA {fasta} is not supported; decompress first"
-        )
-    if not fasta.is_file():
-        raise ReferenceError(f"FASTA not found: {fasta}")
-    if _has_gzip_magic(fasta):
-        raise CovariateError(
-            f"compressed FASTA {fasta_path} is not supported; decompress first"
-        )
+        ),
+        missing_msg="FASTA not found: {path}",
+        missing_exc=ReferenceError,
+        resolve_path=True,
+    )
     try:
         pairs = read_fasta_contigs_core(str(fasta))
     except (CovariateError, OSError) as error:

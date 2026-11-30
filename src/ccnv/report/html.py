@@ -55,8 +55,23 @@ def encode_b64(array: NDArray[np.generic]) -> str:
 @functools.lru_cache(maxsize=1)
 def _get_template() -> jinja2.Template:
     """Load and compile the genome plot Jinja2 template once per process."""
-    res = files("ccnv.report.templates").joinpath("genome_plot.html.j2")
+    res = files("ccnv.report").joinpath("templates", "genome_plot.html.j2")
     return _JINJA_ENV.from_string(res.read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=1)
+def _load_viewer_assets() -> tuple[str, str]:
+    """Load static CSS and combined viewer JS assets once per process."""
+    templates_dir = files("ccnv.report").joinpath("templates")
+    styles_css = templates_dir.joinpath("genome_plot.css").read_text(encoding="utf-8")
+    table_js = templates_dir.joinpath("aberrations_table.js").read_text(
+        encoding="utf-8"
+    )
+    viewer_js = templates_dir.joinpath("genome_plot_viewer.js").read_text(
+        encoding="utf-8"
+    )
+    combined_js = f'(() => {{\n"use strict";\n{table_js}\n{viewer_js}\n}})();\n'
+    return styles_css, combined_js
 
 
 @functools.lru_cache(maxsize=1)
@@ -344,7 +359,7 @@ def render_genome_plot(
     seg_rows: list[list[object]] = []
     segment_calls: list[str | None] = []
     segment_cns: list[int | None] = []
-    segment_qvals: list[float] = []
+    segment_qvals: list[float | None] = []
     segment_mosaic_fracs: list[float | None] = []
     for s in segments:
         if s.contig not in contig_to_idx or not np.isfinite(s.ratio):
@@ -358,47 +373,29 @@ def render_genome_plot(
             raise PredictError(
                 f"segment coordinates [{s.start}, {s.end}) exceed uint32 bounds [0, {MAX_SCHEMA_COORD}]"
             )
+        zf = float(s.zscore)
+        z_json = (
+            round(zf, 6)
+            if np.isfinite(zf)
+            else (None if np.isnan(zf) else (1e9 if zf > 0.0 else -1e9))
+        )
         row: list[object] = [
             contig_to_idx[s.contig],
             int(s.start),
             int(s.end),
-            round(float(s.ratio), 5),
-            round(float(s.zscore), 4) if np.isfinite(s.zscore) else 0.0,
+            round(float(s.ratio), 6),
+            z_json,
             int(s.bin_count),
         ]
         if prenatal_result is not None:
             row.extend(
                 [
                     bool(s.discordant),
-                    (
-                        round(float(s.implied_ff), 4)
-                        if s.implied_ff is not None and np.isfinite(s.implied_ff)
-                        else None
-                    ),
-                    (
-                        round(float(s.expected_ratio), 5)
-                        if (
-                            s.expected_ratio is not None
-                            and np.isfinite(s.expected_ratio)
-                        )
-                        else None
-                    ),
+                    _finite_or_none(s.implied_ff, 4),
+                    _finite_or_none(s.expected_ratio, 5),
                     s.discordance_reason,
-                    (
-                        round(float(s.frag_short_ratio), 4)
-                        if (
-                            s.frag_short_ratio is not None
-                            and np.isfinite(s.frag_short_ratio)
-                        )
-                        else None
-                    ),
-                    (
-                        round(float(s.frag_llr_size), 3)
-                        if (
-                            s.frag_llr_size is not None and np.isfinite(s.frag_llr_size)
-                        )
-                        else None
-                    ),
+                    _finite_or_none(s.frag_short_ratio, 4),
+                    _finite_or_none(s.frag_llr_size, 3),
                     s.origin_call,
                 ]
             )
@@ -408,7 +405,7 @@ def render_genome_plot(
         segment_cns.append(int(s.copy_number) if s.copy_number is not None else None)
         qv = float(s.q_value)
         segment_qvals.append(
-            float(f"{min(1.0, max(0.0, qv)):.6g}") if np.isfinite(qv) else 1.0
+            None if np.isnan(qv) else float(f"{min(1.0, max(0.0, qv)):.6g}")
         )
 
     band_rows = [
@@ -493,19 +490,23 @@ def render_genome_plot(
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
     )
+    styles_css, viewer_js = _load_viewer_assets()
     html = _get_template().render(
         title=title,
+        styles_css=styles_css,
         plotly_gz_b64=_load_plotly_gz_b64(),
         payload_json=payload_json,
+        viewer_js=viewer_js,
     )
     write_text_atomic(path, html)
-    logger.debug(
-        "wrote interactive genome HTML plot %s "
-        "(%.1f KB, %d/%d bins, %d segments, %d cytobands)",
-        path,
-        path.stat().st_size / 1024,
-        int(c_arr.size),
-        total_valid_bins,
-        len(seg_rows),
-        len(band_rows),
-    )
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "wrote interactive genome HTML plot %s "
+            "(%.1f KB, %d/%d bins, %d segments, %d cytobands)",
+            path,
+            path.stat().st_size / 1024,
+            int(c_arr.size),
+            total_valid_bins,
+            len(seg_rows),
+            len(band_rows),
+        )

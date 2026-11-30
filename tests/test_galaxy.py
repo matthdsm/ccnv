@@ -525,14 +525,27 @@ def _command_cases(
         calling=call_max,
         deliverables=deliv_max,
     )
+    p_no_plot_cyto = _AttrDict(
+        p0,
+        sample=dat_sample,
+        deliverables=_AttrDict(deliv_min, cytobands=deliv_max["cytobands"]),
+    )
+    r_dash = _AttrDict(
+        r0,
+        contigs=_ad(
+            "autosomal_contig=-ctg1,-ctg2;sex_contig=-sexX;sex_signal_contig=-h;sex_cutoff="
+        ),
+    )
     return [
         ("extract_min", "ccnv_extract.xml", "extract", e0, "input.bam.bai"),
         ("extract_max_csi", "ccnv_extract.xml", "extract", e1, "input.bam.csi"),
         ("reference_min", "ccnv_reference.xml", "reference", r0, None),
         ("reference_max", "ccnv_reference.xml", "reference", r1, None),
+        ("reference_dash_contigs", "ccnv_reference.xml", "reference", r_dash, None),
         ("ref_qc_min", "ccnv_ref_qc.xml", "ref-qc", q0, None),
         ("ref_qc_max", "ccnv_ref_qc.xml", "ref-qc", q1, None),
         ("predict_min", "ccnv_predict.xml", "predict", p0, "sample.bam.bai"),
+        ("predict_no_plot_cyto", "ccnv_predict.xml", "predict", p_no_plot_cyto, None),
         ("predict_max_csi", "ccnv_predict.xml", "predict", p1, "sample.bam.csi"),
     ]
 
@@ -578,6 +591,20 @@ class TestGalaxyToolSuite(unittest.TestCase):
             self.assertIn(
                 required_macro, xml_macros, f"Missing macro {required_macro!r}"
             )
+        citations_txt = ET.tostring(xml_macros["citations"], encoding="unicode")
+        self.assertIn("10.1093/nar/gky1263", citations_txt)
+        self.assertNotIn("10.1093/nar/gkz140", citations_txt)
+        pred_root = ET.parse(_GALAXY_DIR / "ccnv_predict.xml").getroot()
+        plot_p = next(
+            p for p in pred_root.iter("param") if p.get("argument") == "--plot"
+        )
+        for txt in (
+            plot_p.get("label", "") + " " + plot_p.get("help", ""),
+            pred_root.findtext("help") or "",
+        ):
+            self.assertIn("self-contained offline", txt.lower())
+            self.assertIn("aberrations table", txt.lower())
+            self.assertIn("<sample>_aberrations.tsv", txt)
 
     def test_all_tool_xmls_parse_expand_and_resolve_tokens(self) -> None:
         tokens, xml_macros = _load_macros()
@@ -686,23 +713,16 @@ class TestGalaxyToolSuite(unittest.TestCase):
             )
 
     def test_galaxy_dat_staging_and_declared_outputs_end_to_end(self) -> None:
-        extract_root = ET.parse(_GALAXY_DIR / "ccnv_extract.xml").getroot()
-        ref_root = ET.parse(_GALAXY_DIR / "ccnv_reference.xml").getroot()
-        ref_qc_root = ET.parse(_GALAXY_DIR / "ccnv_ref_qc.xml").getroot()
-        predict_root = ET.parse(_GALAXY_DIR / "ccnv_predict.xml").getroot()
+        def _outputs(xml_name: str) -> list[str]:
+            root_el = ET.parse(_GALAXY_DIR / xml_name).getroot()
+            return [
+                d.attrib["from_work_dir"] for d in root_el.findall("./outputs/data")
+            ]
 
-        extract_outputs = [
-            d.attrib["from_work_dir"] for d in extract_root.findall("./outputs/data")
-        ]
-        ref_outputs = [
-            d.attrib["from_work_dir"] for d in ref_root.findall("./outputs/data")
-        ]
-        ref_qc_outputs = [
-            d.attrib["from_work_dir"] for d in ref_qc_root.findall("./outputs/data")
-        ]
-        predict_outputs = [
-            d.attrib["from_work_dir"] for d in predict_root.findall("./outputs/data")
-        ]
+        extract_outputs = _outputs("ccnv_extract.xml")
+        ref_outputs = _outputs("ccnv_reference.xml")
+        ref_qc_outputs = _outputs("ccnv_ref_qc.xml")
+        predict_outputs = _outputs("ccnv_predict.xml")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -724,18 +744,14 @@ class TestGalaxyToolSuite(unittest.TestCase):
                 extract_work,
                 "extract",
                 "input.bam",
-                "--prefix",
-                "out_sample",
-                "--bin-size",
-                str(_BIN_SIZE),
-                "--threads",
-                "1",
+                "--prefix=out_sample",
+                f"--bin-size={_BIN_SIZE}",
+                "--threads=1",
             )
             self.assertEqual(proc_ext.returncode, 0, msg=proc_ext.stderr)
             for out_rel in extract_outputs:
                 self.assertTrue(
-                    (extract_work / out_rel).is_file(),
-                    f"Missing extract output {out_rel}",
+                    (extract_work / out_rel).is_file(), f"Missing {out_rel}"
                 )
 
             rng = np.random.default_rng(7)
@@ -747,17 +763,15 @@ class TestGalaxyToolSuite(unittest.TestCase):
                 starts: list[int] = []
                 ends: list[int] = []
                 is_male = idx >= 5
+                sex_bases = {
+                    "chr1": 100,
+                    "chr2": 100,
+                    "chrX": 50 if is_male else 100,
+                    "chrY": 50 if is_male else 0,
+                }
                 for cname, clen in _CONTIGS:
                     n_bins = clen // _BIN_SIZE
-                    base = (
-                        100
-                        if cname in {"chr1", "chr2"}
-                        else (
-                            50
-                            if (cname == "chrX" and is_male)
-                            else (100 if cname == "chrX" else (50 if is_male else 0))
-                        )
-                    )
+                    base = sex_bases[cname]
                     vals = np.maximum(
                         1 if base > 0 else 0, base + rng.integers(-6, 7, size=n_bins)
                     )
@@ -811,25 +825,16 @@ class TestGalaxyToolSuite(unittest.TestCase):
             proc_ref = _run_ccnv(
                 ref_work,
                 "reference",
-                "--samplesheet",
-                "samplesheet.json",
-                "--prefix",
-                "out_ref",
-                "--bin-size",
-                str(_BIN_SIZE),
-                "--min-cohort-size",
-                "10",
-                "--min-sex-group-size",
-                "2",
-                "--threads",
-                "1",
+                "--samplesheet=samplesheet.json",
+                "--prefix=out_ref",
+                f"--bin-size={_BIN_SIZE}",
+                "--min-cohort-size=10",
+                "--min-sex-group-size=2",
+                "--threads=1",
             )
             self.assertEqual(proc_ref.returncode, 0, msg=proc_ref.stderr)
             for out_rel in ref_outputs:
-                self.assertTrue(
-                    (ref_work / out_rel).is_file(),
-                    f"Missing reference output {out_rel}",
-                )
+                self.assertTrue((ref_work / out_rel).is_file(), f"Missing {out_rel}")
 
             dat_ref = galaxy_store / "dataset_ref.dat"
             shutil.copy2(ref_work / "out_ref.ccnv", dat_ref)
@@ -838,11 +843,7 @@ class TestGalaxyToolSuite(unittest.TestCase):
             ref_qc_work.mkdir()
             (ref_qc_work / "reference.ccnv").symlink_to(dat_ref)
             proc_qc = _run_ccnv(
-                ref_qc_work,
-                "ref-qc",
-                "reference.ccnv",
-                "--prefix",
-                "out_ref",
+                ref_qc_work, "ref-qc", "reference.ccnv", "--prefix=out_ref"
             )
             self.assertEqual(proc_qc.returncode, 0, msg=proc_qc.stderr)
             for out_rel in ref_qc_outputs:
@@ -863,17 +864,13 @@ class TestGalaxyToolSuite(unittest.TestCase):
                 "predict",
                 "sample.ccnv",
                 "reference.ccnv",
-                "--prefix",
-                "out_pred",
-                "--mode",
-                "germline",
-                "--sex",
-                "autosomal",
+                "--prefix=out_pred",
+                "--mode=germline",
+                "--sex=autosomal",
                 "--plot",
                 "--vcf",
                 "--bins-vcf",
-                "--threads",
-                "1",
+                "--threads=1",
             )
             self.assertEqual(proc_pred.returncode, 0, msg=proc_pred.stderr)
 
@@ -950,6 +947,25 @@ class TestGalaxyToolSuite(unittest.TestCase):
                     if xml_name == "ccnv_reference.xml":
                         self.assertGreaterEqual(
                             len(load_samplesheet(work_dir / "samplesheet.json")), 1
+                        )
+                    if label == "reference_dash_contigs":
+                        self.assertTrue(
+                            {
+                                "--autosomal-contig=-ctg1",
+                                "--autosomal-contig=-ctg2",
+                                "--sex-contig=-sexX",
+                                "--sex-signal-contig=-h",
+                            }.issubset(argv)
+                        )
+                        self.assertNotIn("-h", argv)
+                    if label == "predict_no_plot_cyto":
+                        self.assertEqual(
+                            (
+                                "--no-plot" in argv,
+                                "--cytobands" in argv,
+                                (work_dir / "cytobands.bed.gz").exists(),
+                            ),
+                            (True, False, False),
                         )
                     if expected_index_link is not None:
                         self.assertTrue((work_dir / expected_index_link).is_symlink())

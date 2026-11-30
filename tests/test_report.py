@@ -5,11 +5,14 @@ from __future__ import annotations
 import gzip
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+import polars as pl
 import pysam
-from helpers import make_bin_result
+from helpers import extract_plot_payload, make_bin_result, run_viewer_in_node
 
 from ccnv.models.results import (
     FetalFractionResult,
@@ -24,6 +27,7 @@ from ccnv.report import (
     SEGMENTS_BED_HEADER,
     build_vcf_header,
     natural_sort_key,
+    sort_segments_dataframe,
     write_bins_bed_streaming,
     write_bins_vcf,
     write_outputs,
@@ -704,6 +708,64 @@ class TestScalableReports(unittest.TestCase):
             with pysam.VariantFile(str(c_bins_vcf)) as vf:
                 expected_c = ["scaffold_1", "chrX", "chr1", "chr1", "chr1"]
                 self.assertEqual([r.chrom for r in vf], expected_c)
+
+    def test_build_vcf_header_rejects_tab_and_newline_in_sample_name(self) -> None:
+        for bad_name in ("", "S1\tINJECT", "S1\n##evil=1", "S1\r\nS2"):
+            with self.subTest(bad_name=bad_name), self.assertRaises(ValueError):
+                build_vcf_header({"chr1": 1_000}, bad_name, "segments")
+
+    def test_presorted_segments_dataframe_skips_polars_resort(self) -> None:
+        segs = sort_segments(
+            (
+                SegmentResult("chr10", 0, 5000, 0.4, 4.0, 20.0, 1, "gain"),
+                SegmentResult("chr2", 5000, 10000, 0.0, 0.1, 20.0, 1, None),
+                SegmentResult("chr2", 0, 5000, -0.4, -4.0, 20.0, 1, "loss"),
+            )
+        )
+        presorted_df = segments_to_dataframe(segs, is_prenatal=False)
+        with patch.object(
+            pl.DataFrame,
+            "sort",
+            side_effect=AssertionError("unexpected DataFrame.sort"),
+        ):
+            resolved = resolve_segments_dataframe(
+                (), presorted_df, calls_only=False, is_prenatal=False, sort_natural=True
+            )
+            self.assertIs(resolved, presorted_df)
+            ranked = sort_segments_dataframe(presorted_df, ["chr2", "chr10"])
+            self.assertIs(ranked, presorted_df)
+
+    def test_write_outputs_ratio_threshold_overrides_plot_z_threshold(self) -> None:
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [100_000], -0.6, -2.4),)
+        segs = (
+            replace(
+                SegmentResult("chr1", 0, 100_000, -0.6, -2.4, 1.0, 20, "loss"),
+                copy_number=1,
+                q_value=0.01,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = write_outputs(
+                Path(tmpdir) / "ratio_ovr",
+                bins,
+                segs,
+                {"chr1": 100_000},
+                plot=True,
+                vcf=False,
+                z_threshold=3.0,
+                ratio_threshold=0.5,
+            )
+            if out.plot_html is None:
+                self.fail("expected plot_html")
+            html = out.plot_html.read_text(encoding="utf-8")
+
+        payload = extract_plot_payload(html)
+        self.assertEqual(payload["z_thresh"], 0.0)
+        self.assertEqual(payload["r_thresh"], 0.5)
+        vm_out = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_r", "value": "0.45"}]
+        )
+        self.assertEqual(vm_out["rowSegIndices"], [0])
 
 
 if __name__ == "__main__":

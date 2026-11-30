@@ -32,7 +32,6 @@ from ccnv.models import (
     parquet_path,
     select_layout,
 )
-from ccnv.models.schemas import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
 from ccnv.qc.sample import build_sample_qc
 from ccnv.stats.fragmentomics import estimate_sample_landmarks
 
@@ -196,17 +195,6 @@ def extract_sample_table(config: ExtractConfig) -> pa.Table:
         )
     if len(dict(selected)) != len(selected):
         raise ExtractError(f"{resolved_alignment} header declares duplicate contigs")
-    if len(selected) > MAX_SCHEMA_CONTIGS:
-        raise ExtractError(
-            f"{resolved_alignment} selects {len(selected)} contigs, exceeding "
-            f"maximum supported {MAX_SCHEMA_CONTIGS}"
-        )
-    for contig_name, contig_len in selected:
-        if contig_len > MAX_SCHEMA_COORD:
-            raise ExtractError(
-                f"{resolved_alignment} contig {contig_name!r} length {contig_len} "
-                f"exceeds maximum supported {MAX_SCHEMA_COORD}"
-            )
 
     scan = scan_alignment_bins(
         resolved_alignment,

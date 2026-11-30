@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import re
-import shutil
-import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
-from html.parser import HTMLParser
 from pathlib import Path
 
-from helpers import make_bin_result
+from helpers import extract_plot_payload, make_bin_result, run_viewer_in_node
 
 from ccnv.models import Cytoband
 from ccnv.models.results import (
@@ -23,225 +18,69 @@ from ccnv.models.results import (
 from ccnv.report.html import render_genome_plot
 
 
-class _IdCollector(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.ids: list[str] = []
-
-    def handle_starttag(self, _tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        for key, val in attrs:
-            if key == "id" and val:
-                self.ids.append(val)
-
-
-def _extract_payload(html: str) -> dict[str, object]:
-    match = re.search(
-        r'<script id="ccnv-data" type="application/json">(.*?)</script>',
-        html,
-        re.DOTALL,
-    )
-    if match is None:
-        raise AssertionError("ccnv-data JSON payload not found in HTML")
-    loaded = json.loads(match.group(1))
-    if not isinstance(loaded, dict):
-        raise TypeError("ccnv-data JSON payload is not an object")
-    return loaded
-
-
-def _run_table_harness_in_node(
-    html: str,
-    *,
-    actions: list[dict[str, object]] | None = None,
-) -> dict[str, object] | None:
-    node_bin = shutil.which("node")
-    if node_bin is None:
-        return None
-    payload_match = re.search(
-        r'<script id="ccnv-data" type="application/json">(.*?)</script>',
-        html,
-        re.DOTALL,
-    )
-    script_matches = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
-    if payload_match is None or not script_matches:
-        raise AssertionError("Expected ccnv-data and main script in HTML")
-    collector = _IdCollector()
-    collector.feed(html)
-
-    harness = """
-const fs = require("fs"), vm = require("vm");
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const elements = new Map();
-const downloads = [];
-let resizeCalls = 0;
-
-const mkEl = (id, textContent = "") => ({
-  id, value: "", textContent, innerHTML: "", className: "", style: {},
-  disabled: false, attrs: {}, listeners: {}, dataset: {},
-  layout: { xaxis: { range: [0, 1] } },
-  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
-  setAttribute(k, v) { this.attrs[k] = String(v); },
-  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
-  click() {
-    if (this.download) downloads.push({ download: this.download, href: this.href });
-    for (const fn of this.listeners.click || []) fn({});
-  },
-  remove() {},
-  on() {},
-});
-
-for (const id of input.ids) elements.set(id, mkEl(id));
-if (elements.has("ccnv-data")) elements.get("ccnv-data").textContent = input.payload;
-const panel = elements.get("aberrations-panel");
-if (panel) panel.className = "ab-panel";
-
-const relayouts = [];
-let lastBlobText = "";
-
-class MockBlob {
-  constructor(parts, opts) {
-    this.textVal = parts.map(p => String(p)).join("");
-    this.type = opts && opts.type ? opts.type : "";
-    lastBlobText = this.textVal;
-  }
-}
-
-const ctx = {
-  Buffer, Uint8Array, Uint16Array, Uint32Array, Int8Array, Float32Array, Float64Array,
-  Math, Number, String, Boolean, Array, Map, Set, Object, JSON, RegExp,
-  parseFloat, parseInt, isNaN, isFinite,
-  Blob: MockBlob,
-  URL: {
-    createObjectURL: () => "blob:ccnv-tsv",
-    revokeObjectURL: () => {},
-  },
-  atob: s => Buffer.from(s, "base64").toString("binary"),
-  setTimeout: fn => { fn(); return 1; },
-  clearTimeout: () => {},
-  document: {
-    getElementById: id => elements.get(id) || null,
-    createElement: tag => {
-      const el = mkEl("");
-      el.tagName = String(tag).toUpperCase();
-      return el;
-    },
-    body: { appendChild: el => el, removeChild: el => el },
-    head: { appendChild: el => el },
-  },
-  Plotly: {
-    newPlot(el, _tr, lay) { el.layout = lay; return { then: f => f && f() }; },
-    react() {},
-    relayout(_el, upd) { relayouts.push(upd); },
-    Plots: { resize() { resizeCalls += 1; } },
-  },
-};
-ctx.window = ctx;
-vm.runInNewContext(input.script, ctx);
-
-for (const act of input.actions || []) {
-  if (act.kind === "set_z") {
-    elements.get("z-input").value = String(act.value);
-    for (const fn of elements.get("z-input").listeners.input || []) fn({});
-  } else if (act.kind === "set_r") {
-    elements.get("r-input").value = String(act.value);
-    for (const fn of elements.get("r-input").listeners.input || []) fn({});
-  } else if (act.kind === "click_id") {
-    const el = elements.get(act.id);
-    if (el) for (const fn of el.listeners.click || []) fn({});
-  } else if (act.kind === "sort") {
-    const thead = elements.get("ab-thead");
-    for (const fn of thead.listeners.click || []) {
-      fn({ target: { dataset: { sort: act.key } } });
-    }
-  } else if (act.kind === "click_row") {
-    const tbody = elements.get("ab-tbody");
-    for (const fn of tbody.listeners.click || []) {
-      fn({ target: { dataset: { segIdx: String(act.segIdx) } } });
-    }
-  }
-}
-
-const rowIds = [];
-const tbodyHtml = elements.has("ab-tbody") ? elements.get("ab-tbody").innerHTML : "";
-const rowRe = /<tr[^>]*data-seg-idx="(\\d+)"[^>]*>/g;
-let m;
-while ((m = rowRe.exec(tbodyHtml)) !== null) rowIds.push(Number(m[1]));
-
-process.stdout.write(JSON.stringify({
-  panelClass: panel ? panel.className : "",
-  toggleText: elements.has("ab-toggle-btn") ? elements.get("ab-toggle-btn").textContent : "",
-  toggleExpanded: elements.has("ab-toggle-btn") ? elements.get("ab-toggle-btn").getAttribute("aria-expanded") : null,
-  customBadgeDisplay: elements.has("ab-custom-badge") ? (elements.get("ab-custom-badge").style.display || "") : "",
-  exportDisabled: elements.has("ab-export-btn") ? Boolean(elements.get("ab-export-btn").disabled) : null,
-  theadHtml: elements.has("ab-thead") ? elements.get("ab-thead").innerHTML : "",
-  tbodyHtml,
-  rowSegIndices: rowIds,
-  filterAllText: elements.has("ab-filter-all") ? elements.get("ab-filter-all").textContent : "",
-  filterGainText: elements.has("ab-filter-gain") ? elements.get("ab-filter-gain").textContent : "",
-  filterLossText: elements.has("ab-filter-loss") ? elements.get("ab-filter-loss").textContent : "",
-  filterDiscDisplay: elements.has("ab-filter-disc") ? (elements.get("ab-filter-disc").style.display || "") : "",
-  filterDiscText: elements.has("ab-filter-disc") ? elements.get("ab-filter-disc").textContent : "",
-  relayouts,
-  resizeCalls,
-  downloads,
-  tsvText: lastBlobText,
-}));
-"""
-    proc = subprocess.run(
-        [node_bin, "-e", harness],
-        input=json.dumps(
-            {
-                "ids": collector.ids,
-                "payload": payload_match.group(1),
-                "script": script_matches[-1],
-                "actions": actions or [],
-            }
-        ),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    loaded = json.loads(proc.stdout)
-    if not isinstance(loaded, dict):
-        raise TypeError("Expected JSON object from Node table harness")
-    return loaded
-
-
 class TestHtmlAberrationsTable(unittest.TestCase):
-    def test_zero_calls_auto_collapses_panel_and_disables_export(self) -> None:
+    def test_zero_calls_auto_collapses_then_auto_expands_before_plotly_react(
+        self,
+    ) -> None:
         bins = (
             make_bin_result(
-                "autosomal", ("chr1", "chr1"), [0, 50_000], [50_000, 100_000], 0.0, 0.2
+                "autosomal", ("chr1", "chr1"), [0, 50_000], [50_000, 100_000], 0.3, 2.2
             ),
         )
         segs = (
             replace(
-                SegmentResult("chr1", 0, 100_000, 0.01, 0.2, 1.0, 2, None),
+                SegmentResult("chr1", 0, 50_000, 0.01, 0.2, 1.0, 10, None),
                 copy_number=2,
                 q_value=float("nan"),
+            ),
+            replace(
+                SegmentResult("chr1", 50_000, 100_000, 0.35, 2.4, 1.0, 10, None),
+                copy_number=2,
+                q_value=0.01,
             ),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             html_path = Path(tmpdir) / "empty_calls_plot.html"
-            render_genome_plot(html_path, bins, segs, {"chr1": 100_000})
+            render_genome_plot(
+                html_path, bins, segs, {"chr1": 100_000}, z_threshold=3.0
+            )
             html = html_path.read_text(encoding="utf-8")
 
-        payload = _extract_payload(html)
-        self.assertEqual(payload["segment_cns"], [2])
-        self.assertEqual(payload["segment_qvals"], [1.0])
+        payload = extract_plot_payload(html)
+        self.assertEqual(payload["segment_cns"], [2, 2])
+        self.assertEqual(payload["segment_qvals"], [None, 0.01])
         self.assertNotIn("segment_mosaic_fracs", payload)
 
-        out = _run_table_harness_in_node(html)
-        if out is None:
-            self.assertIn('id="aberrations-panel"', html)
-            return
-        self.assertIn("collapsed", str(out["panelClass"]))
-        self.assertEqual(out["toggleExpanded"], "false")
-        self.assertIn("Aberrations (0)", str(out["toggleText"]))
-        self.assertTrue(out["exportDisabled"])
-        self.assertEqual(out["rowSegIndices"], [])
-        self.assertNotIn("Cytoband", str(out["theadHtml"]))
+        out0 = run_viewer_in_node(self, html)
+        self.assertIn("collapsed", str(out0["panelClass"]))
+        self.assertEqual(out0["toggleExpanded"], "false")
+        self.assertIn("Aberrations (0)", str(out0["toggleText"]))
+        self.assertTrue(out0["exportDisabled"])
+        self.assertEqual(out0["rowSegIndices"], [])
+        self.assertEqual(out0["resizeCalls"], 0)
+        self.assertNotIn("Cytoband", str(out0["theadHtml"]))
 
-    def test_germline_table_cytoband_spans_sorting_zoom_toggle_and_tsv_export(
+        expanded = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "set_z", "value": 2.0},
+                {"kind": "click_id", "id": "ab-toggle-btn"},
+                {"kind": "set_r", "value": 0.05},
+            ],
+        )
+        calls = expanded["calls"]
+        if not isinstance(calls, list):
+            self.fail("expected calls list")
+        # On 0 -> >0 auto-expand, panel must expand and resize BEFORE Plotly.react
+        self.assertEqual(calls[1]["panelClassAtCall"], "ab-panel")
+        self.assertEqual(calls[1]["resizeCallsAtCall"], 1)
+        # After manual user collapse (resize #2), editing r-input respects abUserToggled
+        self.assertEqual(expanded["resizeCalls"], 2)
+        self.assertIn("collapsed", str(expanded["panelClass"]))
+        self.assertEqual(expanded["rowSegIndices"], [1])
+
+    def test_germline_table_cytoband_spans_text_delegation_inplace_active_and_tsv(
         self,
     ) -> None:
         contig_lengths = {"chr1": 2_000_000, "chr17": 5_000_000}
@@ -271,13 +110,13 @@ class TestHtmlAberrationsTable(unittest.TestCase):
                     "chr17", 1_000_000, 3_000_000, 1.12, 9.8, 1.0, 400, "gain"
                 ),
                 copy_number=4,
-                q_value=1.2e-7,
+                q_value=0.0,
             ),
         )
         cytobands = (
             Cytoband("chr1", 0, 1_000_000, "p36.33", "gneg"),
-            Cytoband("chr17", 500_000, 1_800_000, "p12", "gpos50"),
-            Cytoband("chr17", 1_800_000, 3_500_000, "p11.2", "gneg"),
+            Cytoband("chr17", 500_000, 1_800_000, "chr17p12", "gpos50"),
+            Cytoband("chr17", 1_800_000, 3_500_000, "P11.2", "gneg"),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             html_path = Path(tmpdir) / "germline_table_plot.html"
@@ -291,37 +130,52 @@ class TestHtmlAberrationsTable(unittest.TestCase):
             )
             html = html_path.read_text(encoding="utf-8")
 
-        payload = _extract_payload(html)
-        self.assertEqual(payload["segment_cns"], [2, 1, 4])
-
-        out = _run_table_harness_in_node(
+        before_click = run_viewer_in_node(
+            self,
             html,
             actions=[
-                {"kind": "sort", "key": "size"},
-                {"kind": "sort", "key": "size"},
-                {"kind": "click_row", "segIdx": 2},
+                {"kind": "sort", "key": "size", "targetKind": "text"},
+                {"kind": "sort", "key": "size", "targetKind": "text"},
+            ],
+        )
+        renders_before = before_click["tbodyRenderCount"]
+
+        out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "sort", "key": "size", "targetKind": "text"},
+                {"kind": "sort", "key": "size", "targetKind": "text"},
+                {"kind": "click_row", "segIdx": 2, "targetKind": "text"},
+                {"kind": "click_row", "segIdx": 1, "targetKind": "span"},
                 {"kind": "click_id", "id": "ab-export-btn"},
                 {"kind": "click_id", "id": "ab-toggle-btn"},
             ],
         )
-        if out is None:
-            return
         self.assertIn("collapsed", str(out["panelClass"]))
         self.assertEqual(out["resizeCalls"], 1)
+        self.assertEqual(out["tbodyRenderCount"], renders_before)
+        self.assertEqual(out["activeRowSegIndices"], [1])
+        self.assertEqual(out["revokeDelays"], [1000])
         self.assertEqual(out["customBadgeDisplay"], "none")
         self.assertFalse(out["exportDisabled"])
         self.assertEqual(out["filterAllText"], "All (2)")
         self.assertEqual(out["filterGainText"], "Gain (1)")
         self.assertEqual(out["filterLossText"], "Loss (1)")
         self.assertEqual(out["filterDiscDisplay"], "none")
-        self.assertIn("Cytoband", str(out["theadHtml"]))
         tbody = str(out["tbodyHtml"])
         self.assertIn("1p36.33", tbody)
-        self.assertIn("17p12-p11.2", tbody)
+        self.assertIn("17p12-P11.2", tbody)
+        self.assertIn("&lt;1e-300", tbody)
         self.assertIn("4+", tbody)
         self.assertEqual(out["rowSegIndices"], [2, 1])
-        # Segment 2 on chr17 [1_000_000, 3_000_000] (span 2 Mb -> pad 1 Mb -> [0, 4_000_000] + chr1 offset 2_000_000)
-        self.assertEqual(out["relayouts"], [{"xaxis.range": [2_000_000, 6_000_000]}])
+        self.assertEqual(
+            out["relayouts"],
+            [
+                {"xaxis.range": [2_000_000, 6_000_000]},
+                {"xaxis.range": [350_000, 1_050_000]},
+            ],
+        )
         self.assertEqual(
             out["downloads"],
             [{"download": "GERM_01_aberrations.tsv", "href": "blob:ccnv-tsv"}],
@@ -331,28 +185,79 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         self.assertIn("cytoband", tsv_lines[0])
         self.assertTrue(
             tsv_lines[1].startswith(
-                "chr17\t1000000\t3000000\t2000000\t17p12-p11.2\tgain\t4+"
+                "chr17\t1000000\t3000000\t2000000\t17p12-P11.2\tgain\t4+"
             )
         )
 
-    def test_threshold_coupling_cn_safeguard_prenatal_columns_filters_and_xss(
+    def test_threshold_monotonicity_and_fdr_promotion_gate(self) -> None:
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [400_000], 0.0, 0.0),)
+        segs = (
+            # Seg 0: failed germline BF at default z=3.0 (origCall=None, z=3.2, q=0.01)
+            replace(
+                SegmentResult("chr1", 0, 100_000, 0.25, 3.2, 1.0, 20, None),
+                copy_number=2,
+                q_value=0.01,
+            ),
+            # Seg 1: noisy uncalled segment failing FDR (origCall=None, z=2.5, q=0.42)
+            replace(
+                SegmentResult("chr1", 100_000, 200_000, 0.22, 2.5, 1.0, 5, None),
+                copy_number=2,
+                q_value=0.42,
+            ),
+            # Seg 2: NaN q_value uncalled segment (origCall=None, z=2.6, q=NaN)
+            replace(
+                SegmentResult("chr1", 200_000, 300_000, 0.22, 2.6, 1.0, 5, None),
+                copy_number=2,
+                q_value=float("nan"),
+            ),
+            # Seg 3: genuine sub-threshold candidate passing FDR (origCall=None, z=2.5, q=0.02)
+            replace(
+                SegmentResult("chr1", 300_000, 400_000, 0.22, 2.5, 1.0, 30, None),
+                copy_number=2,
+                q_value=0.02,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "monotonic_plot.html"
+            render_genome_plot(
+                html_path, bins, segs, {"chr1": 400_000}, z_threshold=3.0
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        # Tightening z to 3.1 or r to 0.1 must NEVER promote origCall === null segments
+        tightened = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_z", "value": 3.1}]
+        )
+        self.assertEqual(tightened["rowSegIndices"], [])
+        tightened_r = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_r", "value": 0.1}]
+        )
+        self.assertEqual(tightened_r["rowSegIndices"], [])
+
+        # Relaxing z to 2.0 promotes ONLY q <= 0.05 candidates (Seg 0 and Seg 3), NOT Seg 1 or Seg 2
+        relaxed = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_z", "value": 2.0}]
+        )
+        self.assertEqual(relaxed["rowSegIndices"], [0, 3])
+
+    def test_prenatal_discordant_plot_and_table_sync_and_tsv_fragmentomics(
         self,
     ) -> None:
         bins = (
             make_bin_result(
                 "autosomal",
-                ("chr1", "chr1"),
-                [0, 100_000],
-                [100_000, 200_000],
-                0.0,
-                0.0,
+                ("chr1", "chrX"),
+                [0, 0],
+                [200_000, 200_000],
+                [0.0, 0.0],
+                [0.0, 0.0],
             ),
         )
         segs = (
             replace(
                 SegmentResult("chr1", 0, 100_000, 0.18, 2.4, 1.0, 20, None),
                 copy_number=2,
-                q_value=0.12,
+                q_value=0.012,
             ),
             replace(
                 SegmentResult("chr1", 100_000, 200_000, -0.35, -4.8, 1.0, 2, "loss"),
@@ -362,22 +267,37 @@ class TestHtmlAberrationsTable(unittest.TestCase):
                 implied_ff=0.38,
                 discordant=True,
                 discordance_reason="SUPER_FETAL_<script>alert(1)</script>",
+                frag_short_ratio=0.1825,
+                frag_llr_size=-2.75,
                 origin_call="PLACENTAL_MOSAIC<img src=x>",
                 mosaic_fraction=0.425,
             ),
+            # SCA_DISCORDANT segment with origCall=None (e.g. 47,XXY chrX)
+            replace(
+                SegmentResult("chrX", 0, 200_000, 0.01, 0.2, 1.0, 40, None),
+                copy_number=2,
+                q_value=0.80,
+                expected_ratio=-0.09,
+                implied_ff=0.0,
+                discordant=True,
+                discordance_reason="SCA_DISCORDANT",
+            ),
         )
-        cytobands = (Cytoband("chr1", 0, 200_000, "q21<b>evil</b>", "gpos25"),)
+        cytobands = (
+            Cytoband("chr1", 0, 200_000, "q21<b>evil</b>", "gpos25"),
+            Cytoband("chrX", 0, 200_000, "xp22.33", "gneg"),
+        )
         prenatal = FetalFractionResult(
-            "F",
+            "M",
             0.12,
-            "FFA",
-            None,
+            "FFY",
             0.12,
+            0.0,
             0.12,
             1.0,
-            0.0,
+            0.005,
             0.004,
-            SCAResult("XX", False, 0.99, 0.0),
+            SCAResult("XXY", True, 0.99, 0.0),
             effective_ff=0.12,
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -386,41 +306,160 @@ class TestHtmlAberrationsTable(unittest.TestCase):
                 html_path,
                 bins,
                 segs,
-                {"chr1": 500_000},
+                {"chr1": 500_000, "chrX": 500_000},
                 cytobands=cytobands,
                 z_threshold=3.0,
                 prenatal_result=prenatal,
             )
             html = html_path.read_text(encoding="utf-8")
 
-        payload = _extract_payload(html)
-        self.assertEqual(payload["segment_mosaic_fracs"], [None, 0.425])
+        payload = extract_plot_payload(html)
+        self.assertEqual(payload["segment_mosaic_fracs"], [None, 0.425, None])
 
-        initial = _run_table_harness_in_node(html)
-        if initial is None:
-            return
+        initial = run_viewer_in_node(
+            self, html, actions=[{"kind": "click_id", "id": "ab-export-btn"}]
+        )
         self.assertNotIn("collapsed", str(initial["panelClass"]))
-        self.assertEqual(initial["rowSegIndices"], [1])
-        self.assertEqual(initial["filterDiscText"], "Discordant (1)")
+        # Both Seg 1 (loss + disc) and Seg 2 (SCA_DISCORDANT) appear in plot AND table (2 segments * 3 pts = 6)
+        self.assertEqual(initial["rowSegIndices"], [1, 2])
+        self.assertEqual(initial["filterDiscText"], "Discordant (2)")
+        self.assertEqual(initial["calls"][0]["traces"][6]["nPts"], 6)
         tbody0 = str(initial["tbodyHtml"])
         self.assertNotIn("<script>alert(1)</script>", tbody0)
         self.assertNotIn("<img src=x>", tbody0)
         self.assertNotIn("<b>evil</b>", tbody0)
+        self.assertIn("Xp22.33", tbody0)
         self.assertIn("42.5%", tbody0)
         self.assertIn("38.0%", tbody0)
+        tsv_lines = str(initial["tsvText"]).strip().splitlines()
+        self.assertTrue(tsv_lines[0].endswith("\tfrag_short_ratio\tfrag_llr_size"))
+        self.assertTrue(tsv_lines[1].endswith("\t0.1825\t-2.750"))
 
-        lowered = _run_table_harness_in_node(
+        # Raising threshold to z=6.0 demotes BOTH discordant segments out of plot AND table
+        raised = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_z", "value": 6.0}]
+        )
+        self.assertEqual(raised["filterDiscText"], "Discordant (0)")
+        self.assertEqual(raised["rowSegIndices"], [])
+        self.assertEqual(raised["calls"][1]["traces"][6]["nPts"], 0)
+
+        # Lowering threshold to z=2.0 promotes Seg 0 (with CN masked to em-dash) while keeping Discordant (2) synced
+        lowered = run_viewer_in_node(
+            self,
             html,
             actions=[
                 {"kind": "set_z", "value": 2.0},
                 {"kind": "click_id", "id": "ab-filter-gain"},
             ],
         )
-        if lowered is None:
-            return
         self.assertEqual(lowered["customBadgeDisplay"], "inline-flex")
-        self.assertEqual(lowered["filterAllText"], "All (2)")
+        self.assertEqual(lowered["filterAllText"], "All (3)")
+        self.assertEqual(lowered["filterDiscText"], "Discordant (2)")
+        self.assertEqual(lowered["calls"][1]["traces"][6]["nPts"], 6)
         self.assertEqual(lowered["rowSegIndices"], [0])
-        # Promoted neutral segment 0 must display em-dash '—' rather than stale CN=2
         self.assertIn('<td class="ab-cn">\u2014</td>', str(lowered["tbodyHtml"]))
         self.assertNotIn('<td class="ab-cn">2</td>', str(lowered["tbodyHtml"]))
+
+    def test_numeric_cyto_sort_and_missing_values_sort_last_in_both_directions(
+        self,
+    ) -> None:
+        contig_lengths = {"chr1": 100_000, "chr2": 100_000, "chr10": 100_000}
+        bins = (
+            make_bin_result(
+                "autosomal",
+                ("chr1", "chr2", "chr10"),
+                [0, 0, 0],
+                [100_000, 100_000, 100_000],
+            ),
+        )
+        segs = (
+            # Seg 0 on chr1: promoted candidate when lowered -> missing CN, missing qval? No, give called w/ NaN qval & None CN
+            replace(
+                SegmentResult("chr1", 0, 50_000, -1.5, -5.0, 1.0, 10, "loss"),
+                copy_number=None,
+                q_value=float("nan"),
+                implied_ff=None,
+                discordant=False,
+                origin_call=None,
+            ),
+            # Seg 1 on chr2: CN=0, q=0.01, implied_ff=0.05, origin=FETAL_CONSTITUTIONAL, discordant=True
+            replace(
+                SegmentResult("chr2", 0, 50_000, -2.0, -8.0, 1.0, 10, "loss"),
+                copy_number=0,
+                q_value=0.01,
+                implied_ff=0.05,
+                discordant=True,
+                discordance_reason="SUB_FETAL_RATIO",
+                origin_call="FETAL_CONSTITUTIONAL",
+            ),
+            # Seg 2 on chr10: CN=3, q=0.001, implied_ff=0.25, origin=PLACENTAL_MOSAIC, discordant=False
+            replace(
+                SegmentResult("chr10", 0, 50_000, 0.6, 6.0, 1.0, 10, "gain"),
+                copy_number=3,
+                q_value=0.001,
+                implied_ff=0.25,
+                discordant=False,
+                origin_call="PLACENTAL_MOSAIC",
+            ),
+        )
+        cytobands = (
+            Cytoband("chr1", 0, 50_000, "10A", "gneg"),
+            Cytoband("chr2", 0, 50_000, "p11.2", "gneg"),
+            Cytoband("chr10", 0, 50_000, "p11.2", "gneg"),
+        )
+        prenatal = FetalFractionResult(
+            "F",
+            0.10,
+            "FFA",
+            None,
+            0.10,
+            0.10,
+            1.0,
+            0.0,
+            0.004,
+            SCAResult("XX", False, 0.99, 0.0),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "sort_plot.html"
+            render_genome_plot(
+                html_path,
+                bins,
+                segs,
+                contig_lengths,
+                cytobands=cytobands,
+                prenatal_result=prenatal,
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        cyto_asc = run_viewer_in_node(
+            self, html, actions=[{"kind": "sort", "key": "cyto"}]
+        )
+        self.assertIn("110A", str(cyto_asc["tbodyHtml"]))
+        # Natural contig+numeric cyto sort: chr1 (0), chr2 (1), chr10 (2) — NOT chr10 before chr2!
+        self.assertEqual(cyto_asc["rowSegIndices"], [0, 1, 2])
+
+        for col_key, expected_asc, expected_desc in (
+            ("cn", [1, 2, 0], [2, 1, 0]),
+            ("qval", [2, 1, 0], [1, 2, 0]),
+            ("implied_ff", [1, 2, 0], [2, 1, 0]),
+            ("origin", [1, 2, 0], [2, 1, 0]),
+            ("discordance", [1, 0, 2], [1, 0, 2]),
+        ):
+            with self.subTest(col=col_key):
+                asc_out = run_viewer_in_node(
+                    self, html, actions=[{"kind": "sort", "key": col_key}]
+                )
+                desc_out = run_viewer_in_node(
+                    self,
+                    html,
+                    actions=[
+                        {"kind": "sort", "key": col_key},
+                        {"kind": "sort", "key": col_key},
+                    ],
+                )
+                self.assertEqual(asc_out["rowSegIndices"], expected_asc)
+                self.assertEqual(desc_out["rowSegIndices"], expected_desc)
+
+
+if __name__ == "__main__":
+    unittest.main()

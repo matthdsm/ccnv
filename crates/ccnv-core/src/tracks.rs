@@ -355,7 +355,10 @@ fn scan_indexed_fasta_contig(
 
     let full_lines = seq_len / line_bases;
     let rem_bases = seq_len % line_bases;
-    let total_file_bytes = full_lines * line_width + rem_bases;
+    let total_file_bytes = full_lines
+        .checked_mul(line_width)
+        .and_then(|v| v.checked_add(rem_bases))
+        .ok_or_else(|| "FASTA .fai byte span overflow".to_owned())?;
 
     file.seek(SeekFrom::Start(fai_rec.position()))
         .map_err(|e| format!("FASTA seek error: {e}"))?;
@@ -829,5 +832,46 @@ mod tests {
         assert_eq!(gc[0], 1.0);
         assert!(gc[1].is_nan());
         assert_eq!(nf, vec![0.0, 1.0]);
+    }
+
+    #[test]
+    fn indexed_scanner_rejects_fai_byte_span_overflow() {
+        use std::num::NonZeroU64;
+
+        use noodles::fasta::fai;
+
+        use super::scan_indexed_fasta_contig;
+
+        let tmp = std::env::temp_dir().join(format!("ccnv_overflow_fai_{}.fa", std::process::id()));
+        std::fs::File::create(&tmp)
+            .unwrap()
+            .write_all(b">chr1\nGGGGCCCC\n")
+            .unwrap();
+        let mut f = std::fs::File::open(&tmp).unwrap();
+        let mut buf = vec![0u8; 64];
+
+        let mul_overflow_rec = fai::Record::new(
+            "chr1",
+            8,
+            6,
+            NonZeroU64::try_from(4).unwrap(),
+            NonZeroU64::try_from(u64::MAX).unwrap(),
+        );
+        let err_mul = scan_indexed_fasta_contig(&mut f, &mul_overflow_rec, 8, 4, &mut buf)
+            .expect_err("expected checked_mul overflow error");
+        assert!(err_mul.contains("overflow"), "unexpected error: {err_mul}");
+
+        let add_overflow_rec = fai::Record::new(
+            "chr1",
+            5,
+            6,
+            NonZeroU64::try_from(4).unwrap(),
+            NonZeroU64::try_from(u64::MAX).unwrap(),
+        );
+        let err_add = scan_indexed_fasta_contig(&mut f, &add_overflow_rec, 5, 4, &mut buf)
+            .expect_err("expected checked_add overflow error");
+        assert!(err_add.contains("overflow"), "unexpected error: {err_add}");
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

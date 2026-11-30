@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import base64
 import gzip
-import json
-import re
-import shutil
-import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
-from html.parser import HTMLParser
 from pathlib import Path
 
 import numpy as np
 from helpers import (
+    extract_plot_payload as _extract_payload,
+)
+from helpers import (
     make_bin_result,
     make_reference_table,
+    run_viewer_in_node,
     write_synthetic_reference,
     write_synthetic_sample,
 )
@@ -32,7 +31,6 @@ from ccnv.models import (
     PredictError,
 )
 from ccnv.models.results import (
-    BinResult,
     FetalFractionResult,
     SCAResult,
     SegmentResult,
@@ -48,110 +46,6 @@ from ccnv.report.html import (
     encode_b64,
     render_genome_plot,
 )
-
-
-def _extract_payload(html: str) -> dict[str, object]:
-    match = re.search(
-        r'<script id="ccnv-data" type="application/json">(.*?)</script>',
-        html,
-        re.DOTALL,
-    )
-    if match is None:
-        raise AssertionError("ccnv-data JSON payload not found in HTML")
-    loaded = json.loads(match.group(1))
-    if not isinstance(loaded, dict):
-        raise TypeError("ccnv-data JSON payload is not an object")
-    return loaded
-
-
-class _LiveIdParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.ids: list[str] = []
-
-    def handle_starttag(self, _tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        for k, v in attrs:
-            if k == "id" and v:
-                self.ids.append(v)
-
-
-def _run_plot_script_in_node(
-    html: str, *, search: str | None = None
-) -> dict[str, object] | None:
-    node_bin = shutil.which("node")
-    if node_bin is None:
-        return None
-    payload_match = re.search(
-        r'<script id="ccnv-data" type="application/json">(.*?)</script>',
-        html,
-        re.DOTALL,
-    )
-    script_matches = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
-    if payload_match is None or not script_matches:
-        raise AssertionError("Expected payload and inline script in rendered HTML")
-    parser = _LiveIdParser()
-    parser.feed(html)
-    harness = """
-const fs = require("fs"), vm = require("vm");
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const elements = new Map();
-const mkEl = (id, textContent = "") => ({
-  id, value: "", textContent, innerHTML: "", className: "", style: {},
-  layout: { xaxis: { range: [0, 1] } }, listeners: {},
-  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }, on() {},
-});
-for (const id of input.ids) elements.set(id, mkEl(id));
-if (elements.has("ccnv-data")) elements.get("ccnv-data").textContent = input.payload;
-const calls = [], relayouts = [];
-const snap = traces => traces.map(t => ({
-  name: t.name || null, type: t.type, yaxis: t.yaxis || "y",
-  hasClip: Object.prototype.hasOwnProperty.call(t, "cliponaxis"),
-  nPts: t.x ? t.x.length : 0,
-  xVals: t.x && t.x.length <= 8 ? Array.from(t.x) : null,
-  xCtor: t.x && t.x.constructor ? t.x.constructor.name : null,
-}));
-vm.runInNewContext(input.script, {
-  Buffer, Uint8Array, Uint16Array, Uint32Array, Int8Array, Float32Array, Float64Array,
-  Math, Number, String, Boolean, Array, Map, Object, JSON, parseFloat, isNaN,
-  atob: s => Buffer.from(s, "base64").toString("binary"),
-  setTimeout: fn => { fn(); return 1; }, clearTimeout: () => {},
-  document: { getElementById: id => elements.get(id) || null },
-  Plotly: {
-    newPlot(el, tr, lay) { el.layout = lay; calls.push(snap(tr)); return { then: f => f && f() }; },
-    react(_el, tr) { calls.push(snap(tr)); },
-    relayout(_el, upd) { relayouts.push(upd); },
-  },
-});
-elements.get("z-input").value = "4.0";
-for (const fn of elements.get("z-input").listeners.input || []) fn();
-if (input.search !== null && input.search !== undefined) {
-  elements.get("coord-input").value = input.search;
-  for (const fn of elements.get("search-form").listeners.submit || []) fn();
-}
-const badge = elements.get("prenatal-badge");
-process.stdout.write(JSON.stringify({
-  calls, relayouts, badgeDisplay: badge ? (badge.style.display || "") : "",
-  badgeHtml: badge ? (badge.innerHTML || "") : "",
-}));
-"""
-    proc = subprocess.run(
-        [node_bin, "-e", harness],
-        input=json.dumps(
-            {
-                "ids": parser.ids,
-                "payload": payload_match.group(1),
-                "script": script_matches[-1],
-                "search": search,
-            }
-        ),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    loaded = json.loads(proc.stdout)
-    if not isinstance(loaded, dict):
-        raise TypeError("Expected Node harness JSON object")
-    return loaded
 
 
 class TestHtmlReport(unittest.TestCase):
@@ -431,15 +325,11 @@ class TestHtmlReport(unittest.TestCase):
             )
             content = html_path.read_text(encoding="utf-8")
 
-        node_out = _run_plot_script_in_node(content)
-        if node_out is not None:
-            self.assertEqual(node_out["badgeDisplay"], "inline-flex")
-            badge_html = str(node_out["badgeHtml"])
-            self.assertIn("Twins (F/M)", badge_html)
-            self.assertIn("<strong>Twin FF (M/F):</strong> 14.3% / 7.5%", badge_html)
-        else:
-            self.assertIn('Twins (${p.fetal_sexes.join("/")})', content)
-            self.assertIn("Twin FF (M/F):", content)
+        node_out = run_viewer_in_node(self, content)
+        self.assertEqual(node_out["badgeDisplay"], "inline-flex")
+        badge_html = str(node_out["badgeHtml"])
+        self.assertIn("Twins (F/M)", badge_html)
+        self.assertIn("<strong>Twin FF (M/F):</strong> 14.3% / 7.5%", badge_html)
         payload = _extract_payload(content)
         p_dict = payload["prenatal"]
         if not isinstance(p_dict, dict):
@@ -554,22 +444,9 @@ class TestHtmlReport(unittest.TestCase):
         self.assertNotIn("const binHover = new Array", content)
 
     def test_html_effective_ff_and_xss_escaping(self) -> None:
-        bins = (
-            BinResult(
-                "autosomal",
-                ("chr1",),
-                np.array([0], dtype=np.int64),
-                np.array([50_000], dtype=np.int64),
-                np.array([0.12], dtype=np.float64),
-                np.array([4.0], dtype=np.float64),
-                np.array([1.0], dtype=np.float64),
-                np.array([10], dtype=np.int64),
-                np.array([False], dtype=np.bool_),
-            ),
-        )
-        base_seg = SegmentResult("chr1", 0, 50_000, 0.12, 4.0, 1.0, 1, "gain")
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [50_000], 0.12, 4.0),)
         seg = replace(
-            base_seg,
+            SegmentResult("chr1", 0, 50_000, 0.12, 4.0, 1.0, 1, "gain"),
             expected_ratio=0.08,
             implied_ff=0.18,
             discordant=True,
@@ -609,59 +486,39 @@ class TestHtmlReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             html_path = Path(tmpdir) / "test_plot.html"
             bins = (
-                BinResult(
-                    branch=BRANCH_AUTOSOMAL,
-                    contigs=("chr1", "chr1"),
-                    starts=np.array([0, 5000], dtype=np.int64),
-                    ends=np.array([5000, 10_000], dtype=np.int64),
-                    counts=np.array([50.0, 52.0]),
-                    masked=np.array([False, False]),
-                    ratios=np.array([0.0, 0.02]),
-                    zscores=np.array([0.0, 0.2]),
-                    weights=np.array([25.0, 25.0]),
-                    reference_sizes=np.array([10, 10], dtype=np.int64),
-                    expected_counts=np.array([50.0, 50.0]),
+                make_bin_result(
+                    BRANCH_AUTOSOMAL,
+                    ("chr1", "chr1"),
+                    [0, 5000],
+                    [5000, 10_000],
+                    [0.0, 0.02],
+                    [0.0, 0.2],
                 ),
             )
             ff_res = FetalFractionResult(
-                fetal_sex="F",
-                active_ff=float("nan"),
-                active_ff_source="FFA",
-                ffy=None,
-                ffx=float("inf"),
-                ffa=0.08,
-                chrx_ratio=1.0,
-                chry_score=0.0,
-                yfrac_threshold=0.001,
-                sca=SCAResult(
-                    call="XX", is_aneuploid=False, confidence=0.99, chrx_zscore=0.0
-                ),
+                "F",
+                float("nan"),
+                "FFA",
+                None,
+                float("inf"),
+                0.08,
+                1.0,
+                0.0,
+                0.001,
+                SCAResult("XX", False, 0.99, 0.0),
                 low_ff_warning=True,
-                warnings=(),
                 ff_size=float("-inf"),
             )
             render_genome_plot(
-                html_path,
-                bins,
-                (),
-                {"chr1": 10_000},
-                prenatal_result=ff_res,
+                html_path, bins, (), {"chr1": 10_000}, prenatal_result=ff_res
             )
-            rendered = html_path.read_text(encoding="utf-8")
-            match = re.search(
-                r'<script id="ccnv-data" type="application/json">(.*?)</script>',
-                rendered,
-                re.DOTALL,
-            )
-            if match is None:
-                self.fail("missing ccnv-data script tag in rendered HTML")
-            parsed = json.loads(
-                match.group(1),
-                parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(tok)),
-            )
-            self.assertIsNone(parsed["prenatal"]["active_ff"])
-            self.assertIsNone(parsed["prenatal"]["ffx"])
-            self.assertIsNone(parsed["prenatal"]["ff_size"])
+            parsed = _extract_payload(html_path.read_text(encoding="utf-8"))
+            prenatal_out = parsed["prenatal"]
+            if not isinstance(prenatal_out, dict):
+                self.fail("Expected prenatal payload dict")
+            self.assertIsNone(prenatal_out["active_ff"])
+            self.assertIsNone(prenatal_out["ffx"])
+            self.assertIsNone(prenatal_out["ff_size"])
 
     def test_segment_traces_render_on_scattergl_top_layer_above_bin_dots(self) -> None:
         bins = (
@@ -723,39 +580,15 @@ class TestHtmlReport(unittest.TestCase):
             "Segments (Loss)",
             "Segments (Discordant)",
         ]
-        node_out = _run_plot_script_in_node(html)
-        if node_out is None:
-            mk_lines_match = re.search(
-                r"const mkLines\s*=\s*\([^)]*\)\s*=>\s*\(\{(.*?)\}\);",
-                html,
-                re.DOTALL,
-            )
-            if mk_lines_match is None:
-                self.fail("mkLines trace factory not found in rendered HTML")
-            self.assertIn('type: "scattergl"', mk_lines_match.group(1))
-            self.assertNotIn("cliponaxis", mk_lines_match.group(1))
-
-            disc_match = re.search(
-                r"\{[^{}]*name:\s*\"Segments \(Discordant\)\"[^{}]*\}",
-                html,
-                re.DOTALL,
-            )
-            if disc_match is None:
-                self.fail(
-                    "Segments (Discordant) trace literal not found in rendered HTML"
-                )
-            self.assertIn('type: "scattergl"', disc_match.group(0))
-            self.assertNotIn("cliponaxis", disc_match.group(0))
-
-            positions = [html.index(f'"{name}"') for name in expected_order]
-            self.assertEqual(positions, sorted(positions))
-            return
-
+        node_out = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_z", "value": "4.0"}]
+        )
         recorded_calls = node_out["calls"]
         if not isinstance(recorded_calls, list):
             self.fail("Expected recorded_calls list")
         self.assertEqual(len(recorded_calls), 2)
-        for call_traces in recorded_calls:
+        for call_entry in recorded_calls:
+            call_traces = call_entry["traces"]
             xy_traces = [t for t in call_traces if t["yaxis"] == "y"]
             self.assertEqual([t["name"] for t in xy_traces], expected_order)
             for trace in xy_traces:
@@ -763,7 +596,7 @@ class TestHtmlReport(unittest.TestCase):
                 self.assertFalse(trace["hasClip"])
             cyto_traces = [t for t in call_traces if t["yaxis"] == "y2"]
             self.assertEqual(len(cyto_traces), 1)
-        for trace in recorded_calls[0][:7]:
+        for trace in recorded_calls[0]["traces"][:7]:
             self.assertGreater(trace["nPts"], 0)
 
     def test_cytobands_do_not_leak_unmodeled_contigs_unless_empty(self) -> None:
@@ -942,21 +775,137 @@ class TestHtmlReport(unittest.TestCase):
             render_genome_plot(chrx_html, (bins,), (), c_lens)
             html = chrx_html.read_text(encoding="utf-8")
             self.assertIn("new Float64Array(N)", html)
-            node_out = _run_plot_script_in_node(html, search="X")
-            if node_out is not None:
-                c0 = node_out["calls"][0]
-                self.assertEqual(c0[0]["xCtor"], "Float64Array")
-                self.assertEqual(
-                    (c0[0]["xVals"][1], c0[1]["xVals"], c0[2]["xVals"]),
-                    (2_880_000_050.0, [2_880_000_150.0], [2_880_000_250.0]),
-                )
-                self.assertEqual(
-                    node_out["relayouts"],
-                    [{"xaxis.range": [2_880_001_000, 2_880_051_000]}],
-                )
+            node_out = run_viewer_in_node(self, html, search="X")
+            c0 = node_out["calls"][0]["traces"]
+            self.assertEqual(c0[0]["xCtor"], "Float64Array")
+            self.assertEqual(
+                (c0[0]["xVals"][1], c0[1]["xVals"], c0[2]["xVals"]),
+                (2_880_000_050.0, [2_880_000_150.0], [2_880_000_250.0]),
+            )
+            self.assertEqual(
+                node_out["relayouts"],
+                [{"xaxis.range": [2_880_001_000, 2_880_051_000]}],
+            )
             for bad in ({"chr1": 4_294_967_296}, {f"c{i}": 100 for i in range(32_769)}):
                 with self.assertRaises(PredictError):
                     render_genome_plot(root / "bad.html", (), (), bad)
+
+    def test_segment_precision_inf_zscore_and_nan_qval(self) -> None:
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [400_000], 0.0, 0.0),)
+        segs = (
+            replace(
+                SegmentResult("chr1", 0, 100_000, 0.1234564, 2.99996, 1.0, 10, None),
+                q_value=0.01,
+            ),
+            replace(
+                SegmentResult(
+                    "chr1", 100_000, 200_000, 0.85, float("inf"), 1.0, 10, "gain"
+                ),
+                q_value=0.0,
+            ),
+            replace(
+                SegmentResult(
+                    "chr1", 200_000, 300_000, -0.85, float("-inf"), 1.0, 10, "loss"
+                ),
+                q_value=0.0,
+            ),
+            replace(
+                SegmentResult(
+                    "chr1", 300_000, 400_000, 0.02, float("nan"), 1.0, 10, None
+                ),
+                q_value=float("nan"),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "precision_plot.html"
+            render_genome_plot(
+                html_path, bins, segs, {"chr1": 400_000}, z_threshold=3.0
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        payload = _extract_payload(html)
+        rows = payload["segments"]
+        if not isinstance(rows, list):
+            self.fail("Expected segment rows list")
+        self.assertEqual(rows[0][3], 0.123456)
+        self.assertEqual(rows[0][4], 2.99996)
+        self.assertGreaterEqual(float(rows[1][4]), 1e9)
+        self.assertLessEqual(float(rows[2][4]), -1e9)
+        self.assertIsNone(rows[3][4])
+        self.assertEqual(payload["segment_qvals"], [0.01, 0.0, 0.0, None])
+
+        # Raising z_threshold to 50.0 preserves +/-inf called segments rather than collapsing them to z=0
+        vm_out = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_z", "value": "50.0"}]
+        )
+        self.assertEqual(vm_out["rowSegIndices"], [1, 2])
+
+    def test_sync_newplot_rejection_layout_fallback_and_ticktext_escaping(self) -> None:
+        evil_contig = 'chr1<a xlink:href="javascript:alert(1)">x</a>'
+        bins = (make_bin_result("autosomal", (evil_contig,), [0], [50_000], 0.4, 4.0),)
+        segs = (SegmentResult(evil_contig, 0, 50_000, 0.4, 4.0, 1.0, 10, "gain"),)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "sync_err_plot.html"
+            render_genome_plot(html_path, bins, segs, {evil_contig: 50_000})
+            html = html_path.read_text(encoding="utf-8")
+
+        ok_out = run_viewer_in_node(self, html)
+        self.assertEqual(
+            ok_out["tickText"],
+            ["chr1&lt;a xlink:href=&quot;javascript:alert(1)&quot;&gt;x&lt;/a&gt;"],
+        )
+
+        for mode_err in ("reject", "throw"):
+            with self.subTest(mode_err=mode_err):
+                err_out = run_viewer_in_node(
+                    self,
+                    html,
+                    newplot_behavior=mode_err,
+                    actions=[{"kind": "set_z", "value": "2.0"}],
+                )
+                self.assertEqual(err_out["unhandled"], [])
+                self.assertIn("Failed to initialize", str(err_out["plotHtml"]))
+                self.assertNotIn("<script>", str(err_out["plotHtml"]))
+
+    def test_cytoband_search_single_chrom_scoping_and_span_queries(self) -> None:
+        contig_lengths = {"chr1": 5_000_000, "chr17": 35_000_000}
+        bins = (
+            make_bin_result(
+                "autosomal", ("chr1", "chr17"), [0, 0], [5_000_000, 35_000_000]
+            ),
+        )
+        cytobands = (
+            Cytoband("chr1", 100_000, 300_000, "p11.2", "gneg"),
+            Cytoband("chr17", 12_000_000, 18_000_000, "p12", "gpos50"),
+            Cytoband("chr17", 18_000_000, 21_000_000, "p11.2", "gneg"),
+            Cytoband("chr17", 21_000_000, 25_000_000, "p11.1", "acen"),
+            Cytoband("chr17", 25_000_000, 30_000_000, "q11.2", "gpos25"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "cyto_search_plot.html"
+            render_genome_plot(html_path, bins, (), contig_lengths, cytobands=cytobands)
+            html = html_path.read_text(encoding="utf-8")
+
+        vm_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "search", "query": "p11.2"},
+                {"kind": "search", "query": "17p12-p11.2"},
+                {"kind": "search", "query": "chr17p11.2-q11.2"},
+                {"kind": "search", "query": "17p12-1p11.2"},
+            ],
+        )
+        # chr1 offset = 0, chr17 offset = 5_000_000
+        self.assertEqual(
+            vm_out["relayouts"],
+            [
+                {"xaxis.range": [100_000, 300_000]},
+                {"xaxis.range": [17_000_000, 26_000_000]},
+                {"xaxis.range": [23_000_000, 35_000_000]},
+            ],
+        )
+        self.assertEqual(vm_out["errText"], "Region not found")
 
 
 if __name__ == "__main__":

@@ -208,7 +208,7 @@ def write_outputs(
             segments,
             contig_lengths,
             cytobands=cytobands,
-            z_threshold=z_threshold,
+            z_threshold=0.0 if ratio_threshold is not None else z_threshold,
             ratio_threshold=ratio_threshold,
             sample_name=sample_name,
             prenatal_result=prenatal_result if is_prenatal else None,

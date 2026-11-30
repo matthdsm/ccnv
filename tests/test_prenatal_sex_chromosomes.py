@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import unittest
 
@@ -321,6 +322,68 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
                     is_gain=False,
                     fetal_baseline_cn=bad_cn,
                 )
+
+    def test_implied_ff_clamps_extreme_ratios_caps_at_one_and_eliminates_fisher_jump(
+        self,
+    ) -> None:
+        bands = np.tile(np.round(200.0 * self.p_m).astype(np.uint32), (3, 1))
+        ps = BandPrefixSums(
+            bands,
+            np.zeros(3, dtype=np.int16),
+            ("chr1",),
+            np.array([0, 1_000_000, 2_000_000], dtype=np.int64),
+            np.array([1_000_000, 2_000_000, 3_000_000], dtype=np.int64),
+        )
+        seg_pos_huge = SegmentResult(
+            "chr1", 0, 1_000_000, 1500.0, 25.0, 400.0, 200, "gain"
+        )
+        seg_neg_huge = SegmentResult(
+            "chr1", 1_000_000, 2_000_000, -1500.0, -25.0, 400.0, 200, "loss"
+        )
+        seg_mat_amp = SegmentResult(
+            "chr1", 2_000_000, 3_000_000, 1.0, 18.0, 400.0, 200, "gain"
+        )
+        ann_ext, _ = annotate_prenatal_origin_and_lod(
+            (seg_pos_huge, seg_neg_huge, seg_mat_amp),
+            prefix_sums=ps,
+            p_fetal_density=self.p_f,
+            p_maternal_density=self.p_m,
+            active_ff=0.45,
+            sca_call="XX",
+        )
+        for seg in ann_ext:
+            self.assertAlmostEqual(seg.implied_ff or 0.0, 1.0, places=6)
+            self.assertTrue(seg.discordant)
+            self.assertEqual(seg.discordance_reason, "SUPER_FETAL_RATIO")
+
+        # Verify smooth monotonic Fisher-weighted transition across 0.9999 up to 1.0 cap
+        eff_grid = (0.9980, 0.9995, 0.99985, 0.99995, 1.0000, 1.2500)
+        segs_grid = tuple(
+            SegmentResult(
+                "chr1",
+                idx * 10_000,
+                (idx + 1) * 10_000,
+                math.log2(1.0 + 0.5 * eff),
+                8.0,
+                100.0,
+                2,
+                "gain",
+            )
+            for idx, eff in enumerate(eff_grid)
+        )
+        ann_grid, _ = annotate_prenatal_origin_and_lod(
+            segs_grid,
+            mu_fetal_w=2.0,
+            mu_maternal_w=0.8,
+            active_ff=0.10,
+            sca_call="XX",
+        )
+        imp_vals = [float(s.implied_ff or 0.0) for s in ann_grid]
+        for prev, curr in itertools.pairwise(imp_vals):
+            self.assertLessEqual(prev, curr + 1e-12)
+        self.assertLess(abs(imp_vals[3] - imp_vals[2]), 0.002)
+        self.assertAlmostEqual(imp_vals[-2], 1.0, places=6)
+        self.assertAlmostEqual(imp_vals[-1], 1.0, places=6)
 
 
 class TestMsyBioDispersionCalibration(unittest.TestCase):
