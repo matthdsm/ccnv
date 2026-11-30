@@ -35,6 +35,10 @@ from ccnv.features.prenatal_grid import PreparedMSYSample
 from ccnv.features.prenatal_origin import annotate_sample_prenatal_segments
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.features.sex import infer_single_sample_sex
+from ccnv.io.genes import (
+    load_default_genes_track,
+    load_genes_track,
+)
 from ccnv.io.parquet import (
     filter_reference_branches,
     read_reference_parquet,
@@ -61,6 +65,7 @@ from ccnv.models import (
     CovariateError,
     Cytoband,
     FetalFractionResult,
+    GeneInterval,
     InvalidInputError,
     PredictConfig,
     PredictError,
@@ -264,6 +269,8 @@ def run(config: PredictConfig) -> PredictionOutputs:
     _validate_config(config)
     if config.cytobands is not None and not config.plot:
         logger.warning("--cytobands is ignored when --no-plot is set")
+    if config.genes is not None and not config.plot:
+        logger.warning("--genes is ignored when --no-plot is set")
     logger.debug("loading sample %s and reference %s", config.sample, config.reference)
     inputs = load_inputs(
         config.sample,
@@ -274,12 +281,18 @@ def run(config: PredictConfig) -> PredictionOutputs:
         threads=config.threads,
     )
     cytobands_track: tuple[Cytoband, ...] | None = None
+    genes_track: tuple[GeneInterval, ...] | None = None
     if config.plot:
         try:
             cytobands_track = (
                 load_cytobands_track(config.cytobands, inputs.contig_lengths)
                 if config.cytobands is not None
                 else load_default_cytobands_track(inputs.contig_lengths)
+            )
+            genes_track = (
+                load_genes_track(config.genes, inputs.contig_lengths)
+                if config.genes is not None
+                else load_default_genes_track(inputs.contig_lengths)
             )
         except CovariateError as err:
             raise PredictError(str(err)) from err
@@ -408,6 +421,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
             bins_vcf=config.bins_vcf,
             threads=config.threads,
             cytobands=cytobands_track,
+            genes=genes_track,
             z_threshold=config.z_threshold,
             ratio_threshold=config.ratio_threshold,
             prenatal_result=prenatal_result,

@@ -21,6 +21,7 @@ from ccnv.models import (
     BinResult,
     Cytoband,
     FetalFractionResult,
+    GeneInterval,
     PredictError,
     SegmentResult,
     natural_sort_key,
@@ -64,13 +65,16 @@ def _load_viewer_assets() -> tuple[str, str]:
     """Load static CSS and combined viewer JS assets once per process."""
     templates_dir = files("ccnv.report").joinpath("templates")
     styles_css = templates_dir.joinpath("genome_plot.css").read_text(encoding="utf-8")
+    gene_js = templates_dir.joinpath("gene_track.js").read_text(encoding="utf-8")
     table_js = templates_dir.joinpath("aberrations_table.js").read_text(
         encoding="utf-8"
     )
     viewer_js = templates_dir.joinpath("genome_plot_viewer.js").read_text(
         encoding="utf-8"
     )
-    combined_js = f'(() => {{\n"use strict";\n{table_js}\n{viewer_js}\n}})();\n'
+    combined_js = (
+        f'(() => {{\n"use strict";\n{gene_js}\n{table_js}\n{viewer_js}\n}})();\n'
+    )
     return styles_css, combined_js
 
 
@@ -255,6 +259,7 @@ def render_genome_plot(
     contig_lengths: dict[str, int],
     *,
     cytobands: Sequence[Cytoband] | None = None,
+    genes: Sequence[GeneInterval] | None = None,
     z_threshold: float = 3.0,
     ratio_threshold: float | None = None,
     sample_name: str | None = None,
@@ -265,6 +270,7 @@ def render_genome_plot(
     parsed_bands: tuple[Cytoband, ...] = (
         tuple(cytobands) if cytobands is not None else ()
     )
+    parsed_genes: tuple[GeneInterval, ...] = tuple(genes) if genes is not None else ()
 
     raw_contigs: dict[str, None] = {}
     for result in bins:
@@ -275,6 +281,9 @@ def render_genome_plot(
     if not raw_contigs:
         for band in parsed_bands:
             raw_contigs[band.contig] = None
+    if not raw_contigs:
+        for gene in parsed_genes:
+            raw_contigs[gene.contig] = None
 
     if len(contig_lengths) > MAX_SCHEMA_CONTIGS:
         raise PredictError(
@@ -412,6 +421,36 @@ def render_genome_plot(
         if b.contig in contig_to_idx
     ]
 
+    gene_c_vals: list[int] = []
+    gene_s_vals: list[int] = []
+    gene_e_vals: list[int] = []
+    gene_strands: list[str] = []
+    gene_names: list[str] = []
+    for g in parsed_genes:
+        if g.contig not in contig_to_idx or g.end <= g.start:
+            continue
+        if (
+            g.start < 0
+            or g.end < 0
+            or g.start > MAX_SCHEMA_COORD
+            or g.end > MAX_SCHEMA_COORD
+        ):
+            raise PredictError(
+                f"gene coordinates [{g.start}, {g.end}) exceed uint32 bounds [0, {MAX_SCHEMA_COORD}]"
+            )
+        clean_name = " ".join(str(g.name).splitlines()).replace("\t", " ").strip()
+        if not clean_name:
+            continue
+        gene_c_vals.append(contig_to_idx[g.contig])
+        gene_s_vals.append(int(g.start))
+        gene_e_vals.append(int(g.end))
+        gene_strands.append(g.strand if g.strand in {"+", "-"} else ".")
+        gene_names.append(clean_name)
+
+    gene_c_arr = np.asarray(gene_c_vals, dtype="<u2")
+    gene_s_arr = np.asarray(gene_s_vals, dtype="<u4")
+    gene_e_arr = np.asarray(gene_e_vals, dtype="<u4")
+
     title = sample_name or path.stem.removesuffix("_plot")
     payload: dict[str, object] = {
         "sample": title,
@@ -433,6 +472,14 @@ def render_genome_plot(
         "segment_cns": segment_cns,
         "segment_qvals": segment_qvals,
         "cytobands": band_rows,
+        "genes": {
+            "n": int(gene_c_arr.size),
+            "c": encode_b64(gene_c_arr),
+            "s": encode_b64(gene_s_arr),
+            "e": encode_b64(gene_e_arr),
+            "st": "".join(gene_strands),
+            "names": "\n".join(gene_names),
+        },
     }
     if prenatal_result is not None:
         payload["segment_mosaic_fracs"] = segment_mosaic_fracs
@@ -500,11 +547,12 @@ def render_genome_plot(
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(
             "wrote interactive genome HTML plot %s "
-            "(%.1f KB, %d/%d bins, %d segments, %d cytobands)",
+            "(%.1f KB, %d/%d bins, %d segments, %d cytobands, %d genes)",
             path,
             path.stat().st_size / 1024,
             int(c_arr.size),
             total_valid_bins,
             len(seg_rows),
             len(band_rows),
+            int(gene_c_arr.size),
         )

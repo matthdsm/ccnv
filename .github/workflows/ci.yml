@@ -121,12 +121,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Verify release tag matches project.version
+      - name: Verify release tag and bundled gene provenance
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python - <<'PY'
-          import os, pathlib, sys, tomllib
+          import hashlib, json, os, pathlib, sys, tomllib
 
           tag = os.environ["RELEASE_TAG"]
           with pathlib.Path("pyproject.toml").open("rb") as fh:
@@ -134,6 +134,31 @@ jobs:
           if not tag or tag.removeprefix("v") != version:
               print(
                   f"::error::Release tag {tag!r} does not match pyproject.toml project.version {version!r}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          gz_path = pathlib.Path("src/ccnv/io/genes_hg38.tsv.gz")
+          prov_path = pathlib.Path("src/ccnv/io/genes_hg38_provenance.json")
+          if not gz_path.is_file() or not prov_path.is_file():
+              print(
+                  "::error::Missing bundled GRCh38 gene catalog or provenance report",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          prov = json.loads(prov_path.read_text(encoding="utf-8"))
+          actual_sha = hashlib.sha256(gz_path.read_bytes()).hexdigest()
+          if actual_sha != prov.get("bundle_sha256"):
+              print(
+                  "::error::Bundled GRCh38 genes SHA-256 does not match provenance report",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          if prov.get("release_version") != version:
+              print(
+                  f"::error::Bundled GRCh38 genes were not refreshed for release {version!r} "
+                  f"(found release_version={prov.get('release_version')!r}); "
+                  f"run 'pixi run update-genes' and 'pixi run bump-version {version}'",
                   file=sys.stderr,
               )
               sys.exit(1)

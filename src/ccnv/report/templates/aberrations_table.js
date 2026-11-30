@@ -3,6 +3,7 @@ const initAberrationsTable = ({
   SEGMENTS,
   offsets,
   hasCyto,
+  hasGenes,
   isPrenatal,
   escHtml,
   isDefaultThresholds,
@@ -51,6 +52,7 @@ const initAberrationsTable = ({
   const abColumns = [
     ["region", "Region"],
     ...(hasCyto ? [["cyto", "Cytoband"]] : []),
+    ...(hasGenes ? [["genes", "Genes"]] : []),
     ["size", "Size"],
     ["type", "Type"],
     ["cn", "CN"],
@@ -121,6 +123,11 @@ const initAberrationsTable = ({
       const bMiss = !b.cyto || b.cyto === "\u2014";
       if (aMiss || bMiss) return missOrder(aMiss, bMiss);
       d = (a.ci - b.ci) || a.cyto.localeCompare(b.cyto, undefined, { numeric: true });
+    } else if (abSortKey === "genes") {
+      const aMiss = a.geneCount === 0;
+      const bMiss = b.geneCount === 0;
+      if (aMiss || bMiss) return missOrder(aMiss, bMiss);
+      d = (a.geneCount - b.geneCount) || a.genesDisp.localeCompare(b.genesDisp, undefined, { numeric: true });
     } else if (abSortKey === "size") {
       d = a.size - b.size;
     } else if (abSortKey === "type") {
@@ -207,6 +214,10 @@ const initAberrationsTable = ({
       rowsHtml += `<tr data-seg-idx="${rec.idx}"${activeCls}>`;
       rowsHtml += `<td><button type="button" class="ab-region-btn" data-seg-idx="${rec.idx}">${regionLabel}</button></td>`;
       if (hasCyto) rowsHtml += `<td>${escHtml(rec.cyto)}</td>`;
+      if (hasGenes) {
+        const gTitle = rec.genesTitle ? ` title="${escHtml(rec.genesTitle)}"` : "";
+        rowsHtml += `<td class="ab-genes"${gTitle}>${escHtml(rec.genesDisp)}</td>`;
+      }
       rowsHtml += `<td>${fmtSize(rec.size)}</td>`;
       rowsHtml += `<td>${typeCellHtml}</td>`;
       rowsHtml += `<td class="ab-cn">${escHtml(rec.cnDisp)}</td>`;
@@ -253,6 +264,17 @@ const initAberrationsTable = ({
         ? `${(Number(seg.impliedFF) * 100).toFixed(1)}%`
         : "\u2014";
       const discDisp = isDisc ? String(seg.discReason || "DISCORDANT") : "\u2014";
+      const gList = seg.genes || [];
+      const geneCount = gList.length;
+      const genesDisp = geneCount === 0
+        ? "\u2014"
+        : (geneCount <= 4 ? gList.join(", ") : `${gList.slice(0, 4).join(", ")} (+${geneCount - 4})`);
+      const genesTitle = geneCount <= 4
+        ? ""
+        : (geneCount <= 80
+            ? `${geneCount} genes: ${gList.join(", ")}`
+            : `${geneCount} genes: ${gList.slice(0, 80).join(", ")} (+${geneCount - 80} more)`);
+      const genesTsv = geneCount > 0 ? gList.join(",") : "";
       calls.push({
         idx: seg.idx,
         ci: seg.ci,
@@ -260,6 +282,10 @@ const initAberrationsTable = ({
         e: seg.e,
         size: seg.size,
         cyto: seg.cyto,
+        geneCount,
+        genesDisp,
+        genesTitle,
+        genesTsv,
         type: rowType,
         isDisc,
         cnDisp,
@@ -361,6 +387,7 @@ const initAberrationsTable = ({
       const hdr = [
         "contig", "start", "end", "size_bp",
         ...(hasCyto ? ["cytoband"] : []),
+        ...(hasGenes ? ["gene_count", "genes"] : []),
         "type", "copy_number", "log2_ratio", "zscore", "q_value", "bins",
         ...(isPrenatal
           ? [
@@ -378,6 +405,7 @@ const initAberrationsTable = ({
           rec.e,
           rec.size,
           ...(hasCyto ? [cleanTsv(rec.cyto)] : []),
+          ...(hasGenes ? [rec.geneCount, cleanTsv(rec.genesTsv)] : []),
           rec.type,
           rec.cnDisp === "\u2014" ? "" : rec.cnDisp,
           rec.r.toFixed(6),

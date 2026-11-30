@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
+import importlib.util
+import json
 import os
 import re
 import stat
 import sys
 import tomllib
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 DEFAULT_REPO_URL: Final[str] = "https://github.com/matthdsm/ccnv"
+MAX_GENES_RELEASE_AGE_DAYS: Final[int] = 14
 
 _PEP_TO_SEMVER_TAG: Final[dict[str, str]] = {
     "a": "alpha",
@@ -126,11 +130,84 @@ def _write_text_atomic(path: Path, content: str) -> None:
 def _commit_planned_writes(writes: dict[Path, str]) -> list[Path]:
     changed: list[Path] = []
     for path, new_text in writes.items():
-        old_text = path.read_text(encoding="utf-8")
+        old_text = path.read_text(encoding="utf-8") if path.is_file() else ""
         if new_text != old_text:
+            path.parent.mkdir(parents=True, exist_ok=True)
             _write_text_atomic(path, new_text)
             changed.append(path)
     return changed
+
+
+def _load_provenance_upserter() -> Callable[[str, Mapping[str, object]], str]:
+    helper_path = Path(__file__).resolve().parent / "update_genes.py"
+    spec = importlib.util.spec_from_file_location("_ccnv_update_genes_md", helper_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"failed to load {helper_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    upserter: Callable[[str, Mapping[str, object]], str] = (
+        mod.upsert_visualization_gene_provenance
+    )
+    return upserter
+
+
+def _verify_and_stamp_gene_provenance(
+    repo_root: Path,
+    parsed: ParsedAppVersion,
+    resolved_date: str,
+    writes: dict[Path, str],
+) -> None:
+    bundle_path = repo_root / "src" / "ccnv" / "io" / "genes_hg38.tsv.gz"
+    prov_json_path = repo_root / "src" / "ccnv" / "io" / "genes_hg38_provenance.json"
+    vis_doc_path = repo_root / "docs" / "visualization.md"
+    for req in (bundle_path, prov_json_path):
+        if not req.is_file():
+            raise FileNotFoundError(
+                f"bundled GRCh38 gene catalog artifact missing ({req}); "
+                "run 'pixi run update-genes'"
+            )
+    prov_raw = json.loads(prov_json_path.read_text(encoding="utf-8"))
+    if not isinstance(prov_raw, dict):
+        raise TypeError("genes_hg38_provenance.json root must be an object")
+
+    actual_sha = hashlib.sha256(bundle_path.read_bytes()).hexdigest()
+    if actual_sha != prov_raw.get("bundle_sha256"):
+        raise ValueError(
+            "bundled GRCh38 gene catalog SHA-256 mismatch with provenance; "
+            "run 'pixi run update-genes'"
+        )
+
+    prev_rel = prov_raw.get("release_version")
+    if prev_rel is not None:
+        raise ValueError(
+            f"bundled GRCh38 gene catalog was already consumed by release {prev_rel!r}; "
+            "run 'pixi run update-genes' before cutting a new release"
+        )
+
+    updated_raw = prov_raw.get("updated_date")
+    if not isinstance(updated_raw, str):
+        raise TypeError(
+            "genes_hg38_provenance.json missing updated_date; run 'pixi run update-genes'"
+        )
+    age_days = (
+        dt.date.fromisoformat(resolved_date) - dt.date.fromisoformat(updated_raw)
+    ).days
+    if age_days > MAX_GENES_RELEASE_AGE_DAYS or age_days < -1:
+        raise ValueError(
+            f"bundled GRCh38 gene catalog updated_date {updated_raw!r} is stale relative "
+            f"to release date {resolved_date!r} ({age_days} days); "
+            "run 'pixi run update-genes' before cutting a new release"
+        )
+
+    stamped = dict(prov_raw)
+    stamped["release_version"] = parsed.raw
+    writes[prov_json_path] = json.dumps(stamped, indent=2) + "\n"
+    if vis_doc_path.is_file():
+        upsert_md = _load_provenance_upserter()
+        writes[vis_doc_path] = upsert_md(
+            vis_doc_path.read_text(encoding="utf-8"), stamped
+        )
 
 
 def _replace_section_key(
@@ -357,6 +434,8 @@ def bump_version(
         repo_url=repo_url,
         allow_empty=allow_empty,
     )
+    if not parsed.is_dev:
+        _verify_and_stamp_gene_provenance(repo_root, parsed, resolved_date, writes)
 
     return parsed.raw, _commit_planned_writes(writes)
 
@@ -617,7 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"({len(changed)} files updated: {rel_list})\n"
         )
         return 0
-    except (FileNotFoundError, ValueError, OSError) as err:
+    except (FileNotFoundError, TypeError, ValueError, OSError) as err:
         sys.stderr.write(f"error: {err}\n")
         return 1
 

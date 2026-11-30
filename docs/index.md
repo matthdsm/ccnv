@@ -57,7 +57,7 @@ flowchart LR
 
 - [Pipeline Architecture](pipeline.md): Data flow, coordinate contracts, and pipeline stages.
 - [CLI Reference](cli.md): Command-line options, defaults, input requirements, outputs, and exit codes.
-- [Visualization Overview](visualization.md): Self-contained offline HTML genome viewer tracks, aberrations table, TSV export, controls, and color legends.
+- [Visualization Overview](visualization.md): Self-contained offline HTML genome viewer tracks, clinical gene annotations and bundled catalog provenance, aberrations table, TSV export, controls, and color legends.
 - [API Reference](api.md): Module-by-module function reference and call-graph DAGs.
 - [Mathematical Methodology](methodology.md): Statistical models, assumptions, model selections, and constant provenance.
 

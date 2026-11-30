@@ -21,6 +21,7 @@ from ccnv.models.config import (
 from ccnv.models.domain import (
     ContigLookup,
     Cytoband,
+    GeneInterval,
     SamplesheetEntry,
     is_autosome_name,
     is_canonical_contig,
@@ -219,6 +220,7 @@ __all__ = [
     "FetalFractionResult",
     "FetalSex",
     "FragmentomicsMetadata",
+    "GeneInterval",
     "GestationType",
     "InvalidInputError",
     "PredictConfig",

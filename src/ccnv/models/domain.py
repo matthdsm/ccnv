@@ -46,6 +46,17 @@ class Cytoband:
     stain: str
 
 
+@dataclass(frozen=True, slots=True)
+class GeneInterval:
+    """A canonical gene span in 0-based half-open coordinates."""
+
+    contig: str
+    start: int
+    end: int
+    name: str
+    strand: Literal["+", "-", "."] = "."
+
+
 def normalize_chr(name: str) -> str:
     """Normalize a contig name by stripping any leading 'chr' prefix."""
 
@@ -150,6 +161,7 @@ __all__ = [
     "MAX_SCHEMA_COORD",
     "ContigLookup",
     "Cytoband",
+    "GeneInterval",
     "SamplesheetEntry",
     "is_autosome_name",
     "is_canonical_contig",

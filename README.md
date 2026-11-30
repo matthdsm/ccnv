@@ -127,7 +127,7 @@ Visit the [documentation site](https://matthdsm.github.io/ccnv/) for detailed gu
 
 - [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 4-stage execution model and storage contracts.
 - [CLI Reference](https://matthdsm.github.io/ccnv/cli/): Flag specification, inputs, outputs, and exit codes.
-- [Visualization Overview](https://matthdsm.github.io/ccnv/visualization/): Self-contained offline HTML genome viewer tracks, aberrations table, TSV export, controls, and color legends.
+- [Visualization Overview](https://matthdsm.github.io/ccnv/visualization/): Self-contained offline HTML genome viewer tracks, clinical gene annotations and bundled catalog provenance, aberrations table, TSV export, controls, and color legends.
 - [API Reference](https://matthdsm.github.io/ccnv/api/): Module-by-module function reference and call-graph DAGs.
 - [Mathematical Methodology](https://matthdsm.github.io/ccnv/methodology/): Statistical models, assumptions, and citations.
 

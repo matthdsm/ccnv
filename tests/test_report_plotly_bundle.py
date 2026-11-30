@@ -52,12 +52,15 @@ class TestVendoredPlotlyBundle(unittest.TestCase):
 
     def test_require_node_binary_skips_when_node_or_web_streams_missing(self) -> None:
         with (
-            patch("helpers._probe_node_capabilities", return_value=(None, False)),
+            patch(
+                "viewer_harness._probe_node_capabilities", return_value=(None, False)
+            ),
             self.assertRaises(unittest.SkipTest),
         ):
             require_node_binary(self)
         with patch(
-            "helpers._probe_node_capabilities", return_value=("/usr/bin/node", False)
+            "viewer_harness._probe_node_capabilities",
+            return_value=("/usr/bin/node", False),
         ):
             self.assertEqual(
                 require_node_binary(self, require_web_streams=False), "/usr/bin/node"
@@ -268,6 +271,7 @@ const b64 = fs.readFileSync(0, "utf8");
 
         for asset_name in (
             "genome_plot.css",
+            "gene_track.js",
             "genome_plot_viewer.js",
             "aberrations_table.js",
         ):
@@ -277,7 +281,11 @@ const b64 = fs.readFileSync(0, "utf8");
             self.assertLess(len(lines), 600)
 
         node_bin = require_node_binary(self)
-        for js_name in ("genome_plot_viewer.js", "aberrations_table.js"):
+        for js_name in (
+            "gene_track.js",
+            "genome_plot_viewer.js",
+            "aberrations_table.js",
+        ):
             js_src = templates_dir.joinpath(js_name).read_text(encoding="utf-8")
             with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as fh:
                 fh.write(js_src)
