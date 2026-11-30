@@ -677,3 +677,32 @@ class WeightedL2Cost:
             total += self.error(start, end)
             start = end
         return total
+
+
+def make_bin_result(
+    branch: str,
+    contigs: tuple[str, ...],
+    starts: ArrayLike,
+    ends: ArrayLike,
+    ratios: ArrayLike = 0.2,
+    zscores: ArrayLike = 2.0,
+    *,
+    weights: ArrayLike = 1.0,
+    ref_size: ArrayLike = 12,
+    masked: ArrayLike = False,
+) -> M.BinResult:
+    """Construct a synthetic BinResult with broadcast scalar or array channels."""
+    n = len(contigs)
+    return M.BinResult(
+        branch=branch,
+        contigs=contigs,
+        starts=np.asarray(starts, dtype=np.int64),
+        ends=np.asarray(ends, dtype=np.int64),
+        ratios=np.broadcast_to(np.asarray(ratios, dtype=np.float64), (n,)).copy(),
+        zscores=np.broadcast_to(np.asarray(zscores, dtype=np.float64), (n,)).copy(),
+        weights=np.broadcast_to(np.asarray(weights, dtype=np.float64), (n,)).copy(),
+        reference_sizes=np.broadcast_to(
+            np.asarray(ref_size, dtype=np.int64), (n,)
+        ).copy(),
+        masked=np.broadcast_to(np.asarray(masked, dtype=np.bool_), (n,)).copy(),
+    )

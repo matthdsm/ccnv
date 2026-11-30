@@ -761,9 +761,9 @@ VCFv4.2 header generation and streaming variant record serialization (`<DEL>`, `
 
 ### `ccnv.report.html` (`src/ccnv/report/html.py`, `src/ccnv/report/templates/genome_plot.html.j2`)
 
-Interactive Plotly genome browser generation with M4 viewport-faithful bin decimation and optional UCSC cytoband ideogram tracks.
+Self-contained offline Plotly genome browser generation (embedding bundled `plotly-gl2d-2.35.2.min.js.gz` inflated client-side via `DecompressionStream`) with M4 viewport-faithful bin decimation and optional UCSC cytoband ideogram tracks.
 
 - **`encode_b64(array)`** — Compacts typed numeric arrays as base64-encoded binary buffers for compact HTML embedding.
 - **`decimate_bins_m4(x, y, z, *, max_points, z_preserve)`** — Applies M4 (min, max, first, last per pixel bucket) decimation per contig so full-genome interactive traces stay fast while preserving extreme peaks and troughs.
-- **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, high-contrast prenatal discordant highlights, optional cytoband tracks, and prenatal/QC header cards, then renders `genome_plot.html.j2` atomically to `<prefix>_plot.html`.
-- **Internal HTML helpers** — `_get_template`, `_first_per_bucket`, `_map_contigs_to_indices`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 caching, M4 bucket indexing, and JSON-safe float sanitization.
+- **`render_genome_plot(path, bins, segments, contig_lengths, *, cytobands, z_threshold, ratio_threshold, sample_name, prenatal_result, max_plot_bins)`** — Prepares genome tracks, segment overlays, high-contrast prenatal discordant highlights, optional cytoband tracks, and prenatal/QC header cards, then renders `genome_plot.html.j2` (with cached base64 `PLOTLY_BUNDLE_RESOURCE`) atomically to `<prefix>_plot.html`.
+- **Internal HTML helpers** — `_get_template`, `_load_plotly_gz_b64`, `_first_per_bucket`, `_map_contigs_to_indices`, `_finite_or_none`, and `_finite_or_zero` handle Jinja2 and gzipped Plotly bundle caching, M4 bucket indexing, and JSON-safe float sanitization.

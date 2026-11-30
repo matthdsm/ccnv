@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }} - CCNV Genome Profile</title>
-<script src="{{ plotly_cdn_url }}" charset="utf-8"></script>
 <style>
   * {
     box-sizing: border-box;
@@ -159,6 +158,7 @@
 </div>
 <div id="plot"></div>
 <div id="bin-tooltip"></div>
+<script id="plotly-bundle-gz" type="application/octet-stream">{{ plotly_gz_b64 }}</script>
 <script id="ccnv-data" type="application/json">{{ payload_json | safe }}</script>
 <script>
 (() => {
@@ -608,93 +608,127 @@
     });
   };
 
-  Plotly.newPlot(plotEl, buildTraces(D.z_thresh, D.r_thresh), layout, config).then(attachHoverHandlers);
-
-  const updateThresholds = () => {
-    const zT = Math.max(0, parseFloat(zInput.value) || 0);
-    const rT = Math.max(0, parseFloat(rInput.value) || 0);
-    layout.xaxis.range = plotEl.layout.xaxis.range;
-    tooltipEl.style.display = "none";
-    Plotly.react(plotEl, buildTraces(zT, rT), layout, config);
+  const renderPlotError = detail => {
+    if (!plotEl) return;
+    plotEl.innerHTML = `<div class="err" style="padding:18px 20px">Failed to initialize interactive Plotly viewer: ${escHtml(detail)}</div>`;
   };
 
-  let thresholdTimer = null;
-  const scheduleThresholdUpdate = () => {
-    if (thresholdTimer !== null) clearTimeout(thresholdTimer);
-    thresholdTimer = setTimeout(() => {
-      thresholdTimer = null;
-      updateThresholds();
-    }, 100);
-  };
-  zInput.addEventListener("input", scheduleThresholdUpdate);
-  rInput.addEventListener("input", scheduleThresholdUpdate);
+  const mountPlot = () => {
+    Plotly.newPlot(plotEl, buildTraces(D.z_thresh, D.r_thresh), layout, config).then(attachHoverHandlers);
 
-  const parseBp = s => {
-    const clean = s.replace(/,/g, "").trim().toLowerCase();
-    const m = clean.match(/^(\d+(?:\.\d+)?)(k|kb|m|mb)?$/);
-    if (!m) return NaN;
-    const v = parseFloat(m[1]);
-    const u = m[2] || "";
-    if (u.startsWith("k")) return v * 1e3;
-    if (u.startsWith("m")) return v * 1e6;
-    return v;
-  };
+    const updateThresholds = () => {
+      const zT = Math.max(0, parseFloat(zInput.value) || 0);
+      const rT = Math.max(0, parseFloat(rInput.value) || 0);
+      layout.xaxis.range = plotEl.layout.xaxis.range;
+      tooltipEl.style.display = "none";
+      Plotly.react(plotEl, buildTraces(zT, rT), layout, config);
+    };
 
-  const errEl = document.getElementById("search-err");
-  const zoomRange = (x0, x1) => {
-    errEl.textContent = "";
-    Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
-  };
+    let thresholdTimer = null;
+    const scheduleThresholdUpdate = () => {
+      if (thresholdTimer !== null) clearTimeout(thresholdTimer);
+      thresholdTimer = setTimeout(() => {
+        thresholdTimer = null;
+        updateThresholds();
+      }, 100);
+    };
+    zInput.addEventListener("input", scheduleThresholdUpdate);
+    rInput.addEventListener("input", scheduleThresholdUpdate);
 
-  document.getElementById("search-form").addEventListener("submit", () => {
-    const q = document.getElementById("coord-input").value.trim();
-    if (!q) {
-      zoomRange(0, totalLen);
-      return;
-    }
-    const regionMatch = q.match(/^([^:\s]+)(?:[:\s]+([^-\s]+)(?:[-\s]+(\S+))?)?$/);
-    if (regionMatch) {
-      const cKey = regionMatch[1].toLowerCase();
-      const ci = contigMap.has(cKey)
-        ? contigMap.get(cKey)
-        : contigMap.get(stripChr(cKey));
-      if (ci !== undefined) {
-        const cStart = offsets[ci];
-        const cLen = D.lengths[ci];
-        if (!regionMatch[2]) {
-          zoomRange(cStart, cStart + cLen);
-          return;
-        }
-        const s = parseBp(regionMatch[2]);
-        const e = regionMatch[3] ? parseBp(regionMatch[3]) : s + 100000;
-        if (!Number.isNaN(s) && !Number.isNaN(e) && e > s) {
-          zoomRange(cStart + Math.max(0, s), cStart + Math.min(cLen, e));
-          return;
-        }
-      }
-    }
-    if (hasCyto) {
-      const qLow = stripChr(q);
-      const matches = D.cytobands.filter(([ci, s, e, name]) => {
-        const full = stripChr(D.contigs[ci]) + name.toLowerCase();
-        return full.startsWith(qLow) || name.toLowerCase() === qLow;
-      });
-      if (matches.length > 0) {
-        const ci = matches[0][0];
-        const minS = Math.min(...matches.map(m => m[1]));
-        const maxE = Math.max(...matches.map(m => m[2]));
-        zoomRange(offsets[ci] + minS, offsets[ci] + maxE);
+    const parseBp = s => {
+      const clean = s.replace(/,/g, "").trim().toLowerCase();
+      const m = clean.match(/^(\d+(?:\.\d+)?)(k|kb|m|mb)?$/);
+      if (!m) return NaN;
+      const v = parseFloat(m[1]);
+      const u = m[2] || "";
+      if (u.startsWith("k")) return v * 1e3;
+      if (u.startsWith("m")) return v * 1e6;
+      return v;
+    };
+
+    const errEl = document.getElementById("search-err");
+    const zoomRange = (x0, x1) => {
+      errEl.textContent = "";
+      Plotly.relayout(plotEl, { "xaxis.range": [x0, x1] });
+    };
+
+    document.getElementById("search-form").addEventListener("submit", () => {
+      const q = document.getElementById("coord-input").value.trim();
+      if (!q) {
+        zoomRange(0, totalLen);
         return;
       }
-    }
-    errEl.textContent = "Region not found";
-  });
+      const regionMatch = q.match(/^([^:\s]+)(?:[:\s]+([^-\s]+)(?:[-\s]+(\S+))?)?$/);
+      if (regionMatch) {
+        const cKey = regionMatch[1].toLowerCase();
+        const ci = contigMap.has(cKey)
+          ? contigMap.get(cKey)
+          : contigMap.get(stripChr(cKey));
+        if (ci !== undefined) {
+          const cStart = offsets[ci];
+          const cLen = D.lengths[ci];
+          if (!regionMatch[2]) {
+            zoomRange(cStart, cStart + cLen);
+            return;
+          }
+          const s = parseBp(regionMatch[2]);
+          const e = regionMatch[3] ? parseBp(regionMatch[3]) : s + 100000;
+          if (!Number.isNaN(s) && !Number.isNaN(e) && e > s) {
+            zoomRange(cStart + Math.max(0, s), cStart + Math.min(cLen, e));
+            return;
+          }
+        }
+      }
+      if (hasCyto) {
+        const qLow = stripChr(q);
+        const matches = D.cytobands.filter(([ci, s, e, name]) => {
+          const full = stripChr(D.contigs[ci]) + name.toLowerCase();
+          return full.startsWith(qLow) || name.toLowerCase() === qLow;
+        });
+        if (matches.length > 0) {
+          const ci = matches[0][0];
+          const minS = Math.min(...matches.map(m => m[1]));
+          const maxE = Math.max(...matches.map(m => m[2]));
+          zoomRange(offsets[ci] + minS, offsets[ci] + maxE);
+          return;
+        }
+      }
+      errEl.textContent = "Region not found";
+    });
 
-  document.getElementById("reset-btn").addEventListener("click", () => {
-    document.getElementById("coord-input").value = "";
-    Plotly.relayout(plotEl, { "xaxis.range": [0, totalLen] });
-    errEl.textContent = "";
-  });
+    document.getElementById("reset-btn").addEventListener("click", () => {
+      document.getElementById("coord-input").value = "";
+      Plotly.relayout(plotEl, { "xaxis.range": [0, totalLen] });
+      errEl.textContent = "";
+    });
+  };
+
+  if (typeof Plotly !== "undefined") {
+    mountPlot();
+  } else if (typeof DecompressionStream === "undefined") {
+    renderPlotError("browser does not support DecompressionStream('gzip'); open in Chrome 80+, Edge 80+, Safari 16.4+, or Firefox 113+.");
+  } else {
+    (async () => {
+      const gzEl = document.getElementById("plotly-bundle-gz");
+      const gzB64 = gzEl ? gzEl.textContent.trim() : "";
+      if (gzEl) gzEl.remove();
+      if (!gzB64) throw new Error("missing embedded Plotly bundle");
+      const gzBytes = b64(gzB64, Uint8Array);
+      const jsText = await new Response(
+        new Blob([gzBytes]).stream().pipeThrough(new DecompressionStream("gzip"))
+      ).text();
+      const scriptEl = document.createElement("script");
+      scriptEl.textContent = jsText;
+      document.head.appendChild(scriptEl);
+      scriptEl.remove();
+      if (typeof Plotly === "undefined") {
+        throw new Error("Plotly global was not registered after script evaluation");
+      }
+      mountPlot();
+    })().catch(err => {
+      renderPlotError(err && err.message ? err.message : String(err));
+    });
+  }
 })();
 </script>
 </body>

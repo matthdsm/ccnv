@@ -9,10 +9,9 @@ from pathlib import Path
 
 import numpy as np
 import pysam
-from numpy.typing import ArrayLike
+from helpers import make_bin_result
 
 from ccnv.models.results import (
-    BinResult,
     FetalFractionResult,
     SCAResult,
     SegmentResult,
@@ -35,34 +34,6 @@ from ccnv.report._common import resolve_segments_dataframe, segments_to_datafram
 from ccnv.report.bed import sort_bin_result, sort_segments
 
 
-def _make_bin_result(
-    branch: str,
-    contigs: tuple[str, ...],
-    starts: ArrayLike,
-    ends: ArrayLike,
-    ratios: ArrayLike = 0.2,
-    zscores: ArrayLike = 2.0,
-    *,
-    weights: ArrayLike = 1.0,
-    ref_size: ArrayLike = 12,
-    masked: ArrayLike = False,
-) -> BinResult:
-    n = len(contigs)
-    return BinResult(
-        branch=branch,
-        contigs=contigs,
-        starts=np.asarray(starts, dtype=np.int64),
-        ends=np.asarray(ends, dtype=np.int64),
-        ratios=np.broadcast_to(np.asarray(ratios, dtype=np.float64), (n,)).copy(),
-        zscores=np.broadcast_to(np.asarray(zscores, dtype=np.float64), (n,)).copy(),
-        weights=np.broadcast_to(np.asarray(weights, dtype=np.float64), (n,)).copy(),
-        reference_sizes=np.broadcast_to(
-            np.asarray(ref_size, dtype=np.int64), (n,)
-        ).copy(),
-        masked=np.broadcast_to(np.asarray(masked, dtype=np.bool_), (n,)).copy(),
-    )
-
-
 class TestBedReport(unittest.TestCase):
     def test_natural_sort_key(self) -> None:
         contigs = ["chr10", "chr2", "chr1", "chrX", "chrY", "chr21"]
@@ -72,7 +43,7 @@ class TestBedReport(unittest.TestCase):
         )
 
     def test_sort_bin_result_order(self) -> None:
-        bin_res = _make_bin_result(
+        bin_res = make_bin_result(
             "autosomal",
             ("chr2", "chr1"),
             [0, 0],
@@ -102,7 +73,7 @@ class TestBedReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             bed_path = Path(tmpdir) / "test_bins.bed.gz"
             bins = (
-                _make_bin_result(
+                make_bin_result(
                     "autosomal",
                     ("chr1", "chr1"),
                     [0, 100],
@@ -169,7 +140,7 @@ class TestVcfReport(unittest.TestCase):
             vcf_path = Path(tmpdir) / "test_bins.vcf.gz"
             header = build_vcf_header({"chr1": 1000}, "SAMPLE1", "bins")
             bins = (
-                _make_bin_result(
+                make_bin_result(
                     "autosomal", ("chr1",), [0], [100], 0.1, 1.0, ref_size=5
                 ),
             )
@@ -184,7 +155,7 @@ class TestWriteOutputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             prefix = Path(tmpdir) / "deliverable"
             bins = (
-                _make_bin_result(
+                make_bin_result(
                     "autosomal", ("chr1",), [0], [100], 0.1, 1.0, ref_size=5
                 ),
             )
@@ -225,7 +196,7 @@ class TestReport(unittest.TestCase):
     def test_write_outputs_creates_all_artifacts(self) -> None:
         contig_lengths = {"chr1": 100_000}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal", ("chr1",), [0], [100_000], 0.0, 0.0, ref_size=10
             ),
         )
@@ -318,7 +289,7 @@ class TestReport(unittest.TestCase):
 
     def test_write_outputs_vcf_disabled(self) -> None:
         contig_lengths = {"chr1": 100_000}
-        bins = (_make_bin_result("autosomal", ("chr1",), [0], [100_000], 0.0, 0.0),)
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [100_000], 0.0, 0.0),)
         segments = (SegmentResult("chr1", 0, 100_000, 0.0, 0.0, 1.0, 1, None),)
         with tempfile.TemporaryDirectory() as tmpdir:
             prefix = Path(tmpdir) / "no_vcf"
@@ -336,7 +307,7 @@ class TestReport(unittest.TestCase):
     def test_write_outputs_prenatal_mode_beds_and_vcfs(self) -> None:
         contig_lengths = {"chr1": 200_000}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr1", "chr1"),
                 [0, 100_000],
@@ -475,7 +446,7 @@ class TestReport(unittest.TestCase):
     def test_write_outputs_naturally_sorts_all_artifacts(self) -> None:
         contig_lengths = {c: 50_000 for c in ("chr10", "chr2", "chr1", "chrY", "chrX")}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr10", "chr2", "chr1", "chrY", "chrX"),
                 [0] * 5,
@@ -555,7 +526,7 @@ class TestScalableReports(unittest.TestCase):
     def test_default_skips_bins_vcf_and_segments_calls_vcf_parse_in_pysam(self) -> None:
         contig_lengths = {"chr1": 200_000, "chr2": 150_000}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr1", "chr1", "chr2"),
                 [0, 100_000, 0],
@@ -628,7 +599,7 @@ class TestScalableReports(unittest.TestCase):
         ratios[65_536] = np.nan
         masked = np.zeros(n, dtype=np.bool_)
         masked[65_536] = True
-        bin_res = _make_bin_result(
+        bin_res = make_bin_result(
             "autosomal",
             ("chr1",) * n,
             starts,
@@ -679,9 +650,9 @@ class TestScalableReports(unittest.TestCase):
         cl = {"chr1": 700_000_000, "chrX": 156_000_000, "scaffold_1": 50_000}
         auto_c = ("chr1", "chr1", "scaffold_1")
         bins = (
-            _make_bin_result("autosomal", auto_c, [0, 5000, 0], [2500, 10000, 5000]),
-            _make_bin_result("female_sex", ("chrX",), [0], [5000], 0.4, 3.5),
-            _make_bin_result("par_shared", ("chr1",), [2500], [5000], 0.15, 1.5),
+            make_bin_result("autosomal", auto_c, [0, 5000, 0], [2500, 10000, 5000]),
+            make_bin_result("female_sex", ("chrX",), [0], [5000], 0.4, 3.5),
+            make_bin_result("par_shared", ("chr1",), [2500], [5000], 0.15, 1.5),
         )
         segments = (
             SegmentResult("scaffold_1", 0, 5_000, -0.1, -1.0, 1.0, 1, None),

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import gzip
+import hashlib
 import importlib.resources
 import io
 import os
@@ -22,6 +24,8 @@ import ccnv._core as core_mod
 import ccnv.features.fragmentomics as ff_mod
 import ccnv.models as models_mod
 import ccnv.predict as pred_mod
+import ccnv.report as report_mod
+import ccnv.report.html as html_mod
 from ccnv import stats
 from ccnv._core import FRAG_BAND_EDGES, GC_QUANTILE_EDGES
 from ccnv.io.tracks import _load_bundled_hg38_cytobands
@@ -145,6 +149,48 @@ class TestPackagingContracts(unittest.TestCase):
         if git_bin is not None and (self.repo_root / ".git").exists():
             proc = subprocess.run(
                 [git_bin, "check-ignore", "-q", "src/ccnv/io/cytoBand_hg38.gz"],
+                cwd=self.repo_root,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+
+    def test_bundled_plotly_gz_resource_packaged_inside_ccnv_report(self) -> None:
+        for mod in (report_mod, html_mod):
+            self.assertNotIn("PLOTLY_CDN_URL", mod.__all__)
+            self.assertFalse(hasattr(mod, "PLOTLY_CDN_URL"))
+            self.assertIn("PLOTLY_VERSION", mod.__all__)
+            self.assertIn("PLOTLY_BUNDLE_RESOURCE", mod.__all__)
+        self.assertEqual(report_mod.PLOTLY_VERSION, "2.35.2")
+        self.assertEqual(
+            report_mod.PLOTLY_BUNDLE_RESOURCE, "plotly-gl2d-2.35.2.min.js.gz"
+        )
+        resource = importlib.resources.files("ccnv.report").joinpath(
+            report_mod.PLOTLY_BUNDLE_RESOURCE
+        )
+        self.assertTrue(resource.is_file())
+        raw_gz = resource.read_bytes()
+        self.assertEqual(len(raw_gz), 633_533)
+        self.assertEqual(
+            hashlib.sha256(raw_gz).hexdigest(),
+            "4f607ada986c8a6655d14ac5344c917b14418650ce7713e97338ffbb0f6ac9ea",
+        )
+        js_text = gzip.decompress(raw_gz).decode("utf-8")
+        self.assertTrue(
+            js_text.startswith(
+                "/*!\n * plotly.js (gl2d - minified) v2.35.2\n"
+                " * Copyright 2012-2024, Plotly, Inc."
+            )
+        )
+        self.assertIn("Permission is hereby granted, free of charge", js_text)
+        git_bin = shutil.which("git")
+        if git_bin is not None and (self.repo_root / ".git").exists():
+            proc = subprocess.run(
+                [
+                    git_bin,
+                    "check-ignore",
+                    "-q",
+                    "src/ccnv/report/plotly-gl2d-2.35.2.min.js.gz",
+                ],
                 cwd=self.repo_root,
                 check=False,
             )

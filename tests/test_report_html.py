@@ -16,11 +16,11 @@ from pathlib import Path
 
 import numpy as np
 from helpers import (
+    make_bin_result,
     make_reference_table,
     write_synthetic_reference,
     write_synthetic_sample,
 )
-from numpy.typing import ArrayLike
 
 from ccnv.io.tracks import load_cytobands_track
 from ccnv.models import (
@@ -40,7 +40,8 @@ from ccnv.models.results import (
 )
 from ccnv.predict import run as run_predict
 from ccnv.report import (
-    PLOTLY_CDN_URL,
+    PLOTLY_BUNDLE_RESOURCE,
+    PLOTLY_VERSION,
     decimate_bins_m4,
 )
 from ccnv.report.html import (
@@ -153,34 +154,6 @@ process.stdout.write(JSON.stringify({
     return loaded
 
 
-def _make_bin_result(
-    branch: str,
-    contigs: tuple[str, ...],
-    starts: ArrayLike,
-    ends: ArrayLike,
-    ratios: ArrayLike = 0.2,
-    zscores: ArrayLike = 2.0,
-    *,
-    weights: ArrayLike = 1.0,
-    ref_size: ArrayLike = 12,
-    masked: ArrayLike = False,
-) -> BinResult:
-    n = len(contigs)
-    return BinResult(
-        branch=branch,
-        contigs=contigs,
-        starts=np.asarray(starts, dtype=np.int64),
-        ends=np.asarray(ends, dtype=np.int64),
-        ratios=np.broadcast_to(np.asarray(ratios, dtype=np.float64), (n,)).copy(),
-        zscores=np.broadcast_to(np.asarray(zscores, dtype=np.float64), (n,)).copy(),
-        weights=np.broadcast_to(np.asarray(weights, dtype=np.float64), (n,)).copy(),
-        reference_sizes=np.broadcast_to(
-            np.asarray(ref_size, dtype=np.int64), (n,)
-        ).copy(),
-        masked=np.broadcast_to(np.asarray(masked, dtype=np.bool_), (n,)).copy(),
-    )
-
-
 class TestHtmlReport(unittest.TestCase):
     def test_encode_b64(self) -> None:
         arr = np.array([1, 2, 3], dtype="<i4")
@@ -192,7 +165,7 @@ class TestHtmlReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             html_path = Path(tmpdir) / "test_plot.html"
             bins = (
-                _make_bin_result(
+                make_bin_result(
                     "autosomal",
                     ("chr1", "chr1"),
                     [0, 100],
@@ -214,7 +187,11 @@ class TestHtmlReport(unittest.TestCase):
             self.assertTrue(html_path.is_file())
             content = html_path.read_text(encoding="utf-8")
             self.assertIn("TEST_SAMPLE", content)
-            self.assertIn(PLOTLY_CDN_URL, content)
+            self.assertIn('id="plotly-bundle-gz"', content)
+            self.assertNotIn("cdn.plot.ly", content)
+            self.assertEqual(
+                PLOTLY_BUNDLE_RESOURCE, f"plotly-gl2d-{PLOTLY_VERSION}.min.js.gz"
+            )
             payload = _extract_payload(content)
             self.assertEqual(payload["sample"], "TEST_SAMPLE")
             self.assertEqual(payload["contigs"], ["chr1"])
@@ -224,7 +201,7 @@ class TestHtmlReport(unittest.TestCase):
     def test_render_genome_plot_html_and_binary_payload(self) -> None:
         contig_lengths = {"chr1": 100_000, "chr2": 80_000, "chr3": 60_000}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr1", "chr1", "chr2", "chr3"),
                 [0, 50_000, 0, 0],
@@ -256,7 +233,7 @@ class TestHtmlReport(unittest.TestCase):
             content = html_path.read_text(encoding="utf-8")
 
         for token in (
-            PLOTLY_CDN_URL,
+            'id="plotly-bundle-gz"',
             'id="coord-input"',
             'id="z-input"',
             'id="r-input"',
@@ -266,6 +243,7 @@ class TestHtmlReport(unittest.TestCase):
             "fixedrange: true",
         ):
             self.assertIn(token, content)
+        self.assertNotIn("cdn.plot.ly", content)
 
         payload = _extract_payload(content)
         self.assertEqual(payload["sample"], "sample_alpha")
@@ -310,7 +288,7 @@ class TestHtmlReport(unittest.TestCase):
             "chrUn_1\t0\t1000\tp1\tgneg\n"
         )
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal", ("1", "chr2"), [0, 0], [100_000, 80_000], 0.0, 0.0
             ),
         )
@@ -348,7 +326,7 @@ class TestHtmlReport(unittest.TestCase):
 
     def test_render_genome_plot_with_prenatal_badge_and_discordant_traces(self) -> None:
         contig_lengths = {"chr1": 200_000}
-        bins = (_make_bin_result("autosomal", ("chr1",), [0], [200_000], 0.0, 0.0),)
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [200_000], 0.0, 0.0),)
         segments = (
             SegmentResult(
                 "chr1",
@@ -416,7 +394,7 @@ class TestHtmlReport(unittest.TestCase):
 
     def test_render_genome_plot_with_prenatal_twin_metadata_and_banner(self) -> None:
         contig_lengths = {"chr1": 200_000}
-        bins = (_make_bin_result("autosomal", ("chr1",), [0], [200_000], 0.0, 0.0),)
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [200_000], 0.0, 0.0),)
         sca = SCAResult("XY", False, 0.99, -6.5)
         twin = TwinResult(
             call="FM",
@@ -488,7 +466,7 @@ class TestHtmlReport(unittest.TestCase):
     def test_render_genome_plot_natural_chrom_sort_order(self) -> None:
         contig_lengths = {c: 50_000 for c in ("chr10", "chr2", "chr1", "chrY", "chrX")}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr10", "chr2", "chr1", "chrY", "chrX"),
                 [0] * 5,
@@ -551,7 +529,7 @@ class TestHtmlReport(unittest.TestCase):
         ratios[250_000] = 0.95
         zscores[250_000] = 7.2
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal", ("chr1",) * n, starts, starts + 100, ratios, zscores
             ),
         )
@@ -687,7 +665,7 @@ class TestHtmlReport(unittest.TestCase):
 
     def test_segment_traces_render_on_scattergl_top_layer_above_bin_dots(self) -> None:
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr1", "chr1", "chr1"),
                 [0, 50_000, 100_000],
@@ -791,7 +769,7 @@ class TestHtmlReport(unittest.TestCase):
     def test_cytobands_do_not_leak_unmodeled_contigs_unless_empty(self) -> None:
         contig_lengths = {"chr1": 100_000, "chrX": 80_000, "chrY": 50_000}
         bins = (
-            _make_bin_result(
+            make_bin_result(
                 "autosomal",
                 ("chr1", "chrX"),
                 [0, 0],
@@ -952,7 +930,7 @@ class TestHtmlReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             chrx_html = root / "chrx_f64.html"
-            bins = _make_bin_result(
+            bins = make_bin_result(
                 "autosomal",
                 ("chr1", "chrX", "chrX", "chrX", "X"),
                 [0, 0, 100, 200, 0],

@@ -29,7 +29,8 @@ from ccnv.models.schemas import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
 
 logger = logging.getLogger(__name__)
 
-PLOTLY_CDN_URL: Final[str] = "https://cdn.plot.ly/plotly-2.35.2.min.js"
+PLOTLY_VERSION: Final[str] = "2.35.2"
+PLOTLY_BUNDLE_RESOURCE: Final[str] = f"plotly-gl2d-{PLOTLY_VERSION}.min.js.gz"
 DEFAULT_MAX_PLOT_BINS: Final[int] = 48_000
 _JINJA_ENV: Final[jinja2.Environment] = jinja2.Environment(
     autoescape=True,
@@ -38,7 +39,8 @@ _JINJA_ENV: Final[jinja2.Environment] = jinja2.Environment(
 
 __all__ = [
     "DEFAULT_MAX_PLOT_BINS",
-    "PLOTLY_CDN_URL",
+    "PLOTLY_BUNDLE_RESOURCE",
+    "PLOTLY_VERSION",
     "decimate_bins_m4",
     "encode_b64",
     "render_genome_plot",
@@ -55,6 +57,13 @@ def _get_template() -> jinja2.Template:
     """Load and compile the genome plot Jinja2 template once per process."""
     res = files("ccnv.report.templates").joinpath("genome_plot.html.j2")
     return _JINJA_ENV.from_string(res.read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=1)
+def _load_plotly_gz_b64() -> str:
+    """Load the bundled gzipped Plotly JS archive as base64 once per process."""
+    raw_gz = files("ccnv.report").joinpath(PLOTLY_BUNDLE_RESOURCE).read_bytes()
+    return base64.b64encode(raw_gz).decode("ascii")
 
 
 def _first_per_bucket(
@@ -474,7 +483,7 @@ def render_genome_plot(
     )
     html = _get_template().render(
         title=title,
-        plotly_cdn_url=PLOTLY_CDN_URL,
+        plotly_gz_b64=_load_plotly_gz_b64(),
         payload_json=payload_json,
     )
     write_text_atomic(path, html)

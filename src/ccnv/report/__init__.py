@@ -37,7 +37,8 @@ from ccnv.report.bed import (
 )
 from ccnv.report.html import (
     DEFAULT_MAX_PLOT_BINS,
-    PLOTLY_CDN_URL,
+    PLOTLY_BUNDLE_RESOURCE,
+    PLOTLY_VERSION,
     decimate_bins_m4,
     encode_b64,
     render_genome_plot,
@@ -55,7 +56,8 @@ __all__ = [
     "BINS_BED_HEADER",
     "CALLS_BED_HEADER",
     "DEFAULT_MAX_PLOT_BINS",
-    "PLOTLY_CDN_URL",
+    "PLOTLY_BUNDLE_RESOURCE",
+    "PLOTLY_VERSION",
     "PRENATAL_CALLS_BED_HEADER",
     "PRENATAL_SEGMENTS_BED_HEADER",
     "SEGMENTS_BED_HEADER",

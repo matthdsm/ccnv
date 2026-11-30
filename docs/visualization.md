@@ -1,10 +1,11 @@
 # Visualization Overview
 
-`ccnv predict` generates an interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched with cytogenetic bands automatically on GRCh38/`hg38` samples or via `--cytobands`). Rendered by `render_genome_plot` ([API Reference](api.md)) using Plotly.js (`2.35.2` loaded from CDN), the viewer embeds sample coordinates, copy-number signals, segment calls, and optional prenatal metrics as base64-encoded binary arrays inside a single HTML file without a backend server (browser access to the cached or hosted Plotly.js CDN script is required).
+`ccnv predict` generates a self-contained, offline interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched with cytogenetic bands automatically on GRCh38/`hg38` samples or via `--cytobands`). Rendered by `render_genome_plot` ([API Reference](api.md)), the viewer embeds a vendored, gzip-compressed Plotly.js (`2.35.2` `gl2d`) bundle inflated client-side via `DecompressionStream("gzip")` alongside base64-encoded sample coordinates, copy-number signals, segment calls, and optional prenatal metrics inside a single HTML file—requiring neither a backend server nor internet/CDN access.
 
 ```mermaid
 flowchart LR
-    BINS["BinResult arrays (unmasked, M4-decimated)"] -->|Scattergl + base64| HTML["<prefix>_plot.html"]
+    PLOTLY["Bundled plotly-gl2d (2.35.2, gzip)"] -->|"Base64 + DecompressionStream"| HTML["<prefix>_plot.html"]
+    BINS["BinResult arrays (unmasked, M4-decimated)"] -->|Scattergl + base64| HTML
     SEGS["SegmentResult calls & Z-scores"] -->|"Scattergl step lines & discordant overlays"| HTML
     CYTO["Cytoband track (bundled hg38 or --cytobands)"] -->|"Top Giemsa ideogram (yaxis2)"| HTML
     PRE["FetalFractionResult (--mode prenatal, optional)"] -->|"Banner badge & FF reference lines"| HTML
