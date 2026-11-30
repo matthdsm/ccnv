@@ -44,6 +44,7 @@ from ccnv.report.html import (
     render_genome_plot,
 )
 from ccnv.report.vcf import (
+    _validate_vcf_sample_name,
     build_vcf_header,
     write_bins_vcf,
     write_segments_vcf,
@@ -101,6 +102,9 @@ def write_outputs(
     qc_json_path: Path | None = None,
 ) -> PredictionOutputs:
     """Write compressed BED evidence, optional VCFs, and an interactive HTML plot."""
+    sample_name = prefix.name if prefix.name else "SAMPLE"
+    if vcf:
+        _validate_vcf_sample_name(sample_name)
     prefix.parent.mkdir(parents=True, exist_ok=True)
     bins = sort_bin_results(bins)
     segments = sort_segments(segments)
@@ -108,7 +112,6 @@ def write_outputs(
     segments_bed = Path(f"{prefix}_segments.bed.gz")
     calls_bed = Path(f"{prefix}_calls.bed.gz")
     plot_path = Path(f"{prefix}_plot.html") if plot else None
-    sample_name = prefix.name if prefix.name else "SAMPLE"
     total_bins = sum(b.starts.size for b in bins)
     is_prenatal = mode == "prenatal"
 

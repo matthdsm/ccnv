@@ -810,10 +810,18 @@ const mkClassList = el => ({
   toggle(c, f) { const on = f !== undefined ? Boolean(f) : !this.contains(c); if (on) this.add(c); else this.remove(c); return on; }
 });
 const parseStyle = raw => Object.fromEntries(String(raw || "").split(";").map(p => p.split(":")).filter(a => a.length >= 2).map(([k, ...v]) => [k.trim(), v.join(":").trim()]));
-const matchesSel = (n, s) => Boolean(n && n.nodeType === 1 && ((s === "[data-sort]" && "data-sort" in n.attrs) || (s === "tr[data-seg-idx]" && n.tagName === "TR" && "data-seg-idx" in n.attrs)));
+const matchesSel = (n, s) => {
+  if (!n || n.nodeType !== 1) return false;
+  if (s === "[data-sort]") return "data-sort" in n.attrs;
+  if (s === "tr[data-seg-idx]") return n.tagName === "TR" && "data-seg-idx" in n.attrs;
+  const m = /^button\\[data-sort-btn="([^"]+)"\\]$/.exec(s);
+  return Boolean(m && n.tagName === "BUTTON" && n.attrs["data-sort-btn"] === m[1]);
+};
+let activeElement = null;
 const mkDomNode = (tagName, rawAttrs = "", parent = null) => {
   const { attrs, dataset } = parseAttrs(rawAttrs);
   const node = { nodeType: 1, tagName, parentElement: parent, attrs, dataset, className: attrs.class || "", children: [],
+    focus() { activeElement = this; }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     closest(s) { for (let c = this; c; c = c.parentElement) if (matchesSel(c, s)) return c; return null; } };
   node.classList = mkClassList(node); node.textNode = { nodeType: 3, parentElement: node }; return node;
 };
@@ -822,8 +830,8 @@ const parseTableRows = (htmlStr, parent) => {
   for (let tm; (tm = trRe.exec(htmlStr)) !== null; ) {
     const tr = mkDomNode("TR", tm[1], parent), cellRe = /<(th|td)([^>]*)>([\\s\\S]*?)<\\/\\1>/gi;
     for (let cm; (cm = cellRe.exec(tm[2])) !== null; ) {
-      const cell = mkDomNode(cm[1].toUpperCase(), cm[2], tr), sm = /<span([^>]*)>([\\s\\S]*?)<\\/span>/i.exec(cm[3]);
-      if (sm) cell.children.push(mkDomNode("SPAN", sm[1], cell));
+      const cell = mkDomNode(cm[1].toUpperCase(), cm[2], tr), childRe = /<(span|button)([^>]*)>([\\s\\S]*?)<\\/\\1>/gi;
+      for (let km; (km = childRe.exec(cm[3])) !== null; ) cell.children.push(mkDomNode(km[1].toUpperCase(), km[2], cell));
       tr.children.push(cell);
     }
     rows.push(tr);
@@ -832,18 +840,18 @@ const parseTableRows = (htmlStr, parent) => {
 };
 const elements = new Map(), downloads = [], appendedScripts = [], removedScripts = [], revokeDelays = [], calls = [], relayouts = [];
 let resizeCalls = 0, lastBlobText = "", pendingRevoke = false;
+const findDesc = (rows, sel) => {
+  for (const r of rows) { if (matchesSel(r, sel)) return r; for (const c of r.children) { if (matchesSel(c, sel)) return c; for (const k of c.children) if (matchesSel(k, sel)) return k; } }
+  return null;
+};
 const mkEl = (id, meta = {}) => {
   let rawHtml = "";
-  const el = { id, nodeType: 1, tagName: meta.tag || "DIV", value: "", textContent: "", className: meta.className || "",
-    style: parseStyle(meta.style), disabled: Boolean(meta.disabled), removed: false, renderCount: 0,
-    attrs: Object.assign({}, meta.attrs || {}), dataset: {}, listeners: {}, rows: [],
-    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
-    setAttribute(k, v) { this.attrs[k] = String(v); },
-    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
-    querySelectorAll(s) { return s === "tr[data-seg-idx]" ? this.rows.filter(r => matchesSel(r, s)) : []; },
+  const el = { id, nodeType: 1, tagName: meta.tag || "DIV", value: "", textContent: "", className: meta.className || "", style: parseStyle(meta.style), disabled: Boolean(meta.disabled),
+    removed: false, renderCount: 0, attrs: Object.assign({}, meta.attrs || {}), dataset: {}, listeners: {}, rows: [], focus() { activeElement = this; },
+    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+    querySelector(s) { return findDesc(this.rows, s); }, querySelectorAll(s) { return s === "tr[data-seg-idx]" ? this.rows.filter(r => matchesSel(r, s)) : []; },
     click() { if (this.download) downloads.push({ download: this.download, href: this.href }); for (const fn of this.listeners.click || []) fn({ target: this }); },
-    remove() { this.removed = true; this.textContent = ""; if (this.tagName === "SCRIPT" && !this.id) removedScripts.push(this.tagName); if (this.id) elements.delete(this.id); },
-    on() {} };
+    remove() { this.removed = true; this.textContent = ""; if (this.tagName === "SCRIPT" && !this.id) removedScripts.push(this.tagName); if (this.id) elements.delete(this.id); }, on() {} };
   el.classList = mkClassList(el);
   Object.defineProperty(el, "innerHTML", { get: () => rawHtml, set(v) { rawHtml = String(v); this.renderCount += 1; if (this.id === "ab-thead" || this.id === "ab-tbody") this.rows = parseTableRows(rawHtml, this); } });
   return el;
@@ -867,43 +875,54 @@ const mockPlotly = {
   relayout(el, upd) { relayouts.push(upd); if (el && el.layout && el.layout.xaxis && upd["xaxis.range"]) el.layout.xaxis.range = upd["xaxis.range"]; return Promise.resolve(el); },
   Plots: { resize() { resizeCalls += 1; } }
 };
-const ctx = { Buffer, Uint8Array, Uint16Array, Uint32Array, Int8Array, Float32Array, Float64Array, Math, Number, String, Boolean, Array, Map, Set, Object, JSON, RegExp, Promise, Error, parseFloat, parseInt, isNaN, isFinite, Response, Blob: input.mode === "async" ? Blob : MockBlob, DecompressionStream: input.disableDS ? undefined : DecompressionStream,
+const syncOmitWS = input.mode === "sync" && Boolean(input.omitSyncWebStreams);
+const ctx = { Buffer, Uint8Array, Uint16Array, Uint32Array, Int8Array, Float32Array, Float64Array, Math, Number, String, Boolean, Array, Map, Set, Object, JSON, RegExp, Promise, Error, parseFloat, parseInt, isNaN, isFinite,
+  Response: syncOmitWS ? undefined : (input.mode === "async" ? Response : (typeof Response !== "undefined" ? Response : undefined)), Blob: input.mode === "async" ? Blob : MockBlob,
+  DecompressionStream: (input.disableDS || syncOmitWS) ? undefined : (input.mode === "async" ? DecompressionStream : (typeof DecompressionStream !== "undefined" ? DecompressionStream : undefined)),
   URL: { createObjectURL: () => { pendingRevoke = true; return "blob:ccnv-tsv"; }, revokeObjectURL: () => { if (pendingRevoke) { revokeDelays.push(0); pendingRevoke = false; } } },
-  atob: s => Buffer.from(s, "base64").toString("binary"),
-  setTimeout: (fn, ms) => { if (pendingRevoke) { revokeDelays.push(Number(ms || 0)); pendingRevoke = false; } fn(); return 1; }, clearTimeout: () => {},
+  atob: s => Buffer.from(s, "base64").toString("binary"), setTimeout: (fn, ms) => { if (pendingRevoke) { revokeDelays.push(Number(ms || 0)); pendingRevoke = false; } fn(); return 1; }, clearTimeout: () => {},
   __recordCall: (k, p) => { if (k === "relayout") relayouts.push(p); else recordCall(k, p, null); },
-  document: { getElementById: id => elements.get(id) || null, createElement: tag => mkEl("", { tag: String(tag).toUpperCase() }), body: { appendChild: el => el, removeChild: el => el }, head: { appendChild: el => { appendedScripts.push(el.tagName); if (el.tagName === "SCRIPT" && el.textContent) vm.runInContext(el.textContent, ctx); return el; } } } };
+  document: { get activeElement() { return activeElement; }, getElementById: id => elements.get(id) || null, createElement: tag => mkEl("", { tag: String(tag).toUpperCase() }), body: { appendChild: el => el, removeChild: el => el }, head: { appendChild: el => { appendedScripts.push(el.tagName); if (el.tagName === "SCRIPT" && el.textContent) vm.runInContext(el.textContent, ctx); return el; } } } };
 if (input.mode === "sync") ctx.Plotly = mockPlotly;
 ctx.window = ctx; ctx.globalThis = ctx; vm.createContext(ctx); vm.runInContext(input.script, ctx);
 if (input.preMountZ !== null) elements.get("z-input").value = String(input.preMountZ);
 if (input.preMountR !== null) elements.get("r-input").value = String(input.preMountR);
+for (const act of input.preMountActions || []) { if (act.kind === "click_id") elements.get(act.id)?.click(); }
 (async () => {
   await Promise.resolve();
-  if (input.mode === "async") { await new Promise(r => setImmediate(r)); await new Promise(r => realSetTimeout(r, 25)); }
+  if (input.mode === "async") {
+    const plotWait = elements.get("plot"), deadline = Date.now() + 5000;
+    while (calls.length === 0 && !(plotWait && plotWait.innerHTML.includes('class="err"')) && unhandled.length === 0) {
+      if (Date.now() >= deadline) throw new Error("Viewer async bootstrap timed out before mount or error state");
+      await new Promise(r => realSetTimeout(r, 5));
+    }
+  }
   for (const act of input.actions || []) {
     if (act.kind === "set_z" || act.kind === "set_r") { const el = elements.get(act.kind === "set_z" ? "z-input" : "r-input"); el.value = String(act.value); for (const fn of el.listeners.input || []) fn({}); }
-    else if (act.kind === "click_id") { const el = elements.get(act.id); if (el) el.click(); }
-    else if (act.kind === "sort") { const th = (elements.get("ab-thead").rows[0]?.children || []).find(c => c.dataset.sort === act.key); if (!th) throw new Error("Missing th[data-sort=" + act.key + "]"); for (const fn of elements.get("ab-thead").listeners.click || []) fn({ target: act.targetKind === "text" ? th.textNode : th }); }
-    else if (act.kind === "click_row") { const tr = elements.get("ab-tbody").rows.find(r => r.dataset.segIdx === String(act.segIdx)); if (!tr) throw new Error("Missing tr[data-seg-idx=" + act.segIdx + "]"); const cell = tr.children[0] || tr, span = tr.children.map(c => c.children[0]).find(Boolean) || cell; const tgt = act.targetKind === "text" ? span.textNode : (act.targetKind === "span" ? span : (act.targetKind === "td" ? cell : tr)); for (const fn of elements.get("ab-tbody").listeners.click || []) fn({ target: tgt }); }
+    else if (act.kind === "click_id") { elements.get(act.id)?.click(); }
+    else if (act.kind === "sort") { const th = (elements.get("ab-thead").rows[0]?.children || []).find(c => c.dataset.sort === act.key); if (!th) throw new Error("Missing th[data-sort=" + act.key + "]"); const btn = th.children.find(k => k.tagName === "BUTTON"); if (act.targetKind === "button") { if (!btn) throw new Error("Missing sort button in th[data-sort=" + act.key + "]"); btn.focus(); } const tgt = act.targetKind === "button" ? btn : (act.targetKind === "text" ? th.textNode : th); for (const fn of elements.get("ab-thead").listeners.click || []) fn({ target: tgt }); }
+    else if (act.kind === "click_row") { const tr = elements.get("ab-tbody").rows.find(r => r.dataset.segIdx === String(act.segIdx)); if (!tr) throw new Error("Missing tr[data-seg-idx=" + act.segIdx + "]"); const cell = tr.children[0] || tr, btn = cell.children.find(k => k.tagName === "BUTTON"), span = tr.children.map(c => c.children[0]).find(Boolean) || cell; if (act.targetKind === "region_btn" && !btn) throw new Error("Missing button.ab-region-btn in Region cell"); const tgt = act.targetKind === "region_btn" ? btn : (act.targetKind === "text" ? span.textNode : (act.targetKind === "span" ? span : (act.targetKind === "td" ? cell : tr))); for (const fn of elements.get("ab-tbody").listeners.click || []) fn({ target: tgt }); }
     else if (act.kind === "search") { elements.get("coord-input").value = String(act.query); for (const fn of elements.get("search-form").listeners.submit || []) fn({}); }
     else if (act.kind === "reset") { elements.get("reset-btn").click(); }
+    else if (act.kind === "unhandled_reject") { Promise.reject(new Error("synthetic unhandled rejection")); }
+    else if (act.kind === "handled_reject") { Promise.reject(new Error("synthetic handled rejection")).catch(() => {}); }
     await Promise.resolve();
   }
-  const tbody = elements.get("ab-tbody"), badge = elements.get("prenatal-badge"), plotEl = elements.get("plot"), errEl = elements.get("search-err");
+  await new Promise(r => realSetTimeout(r, 0)); await new Promise(r => setImmediate(r));
+  const tbody = elements.get("ab-tbody"), badge = elements.get("prenatal-badge"), plotEl = elements.get("plot"), errEl = elements.get("search-err"), thCells = elements.get("ab-thead")?.rows[0]?.children || [];
   process.stdout.write(JSON.stringify({
     calls, relayouts, resizeCalls, downloads, tsvText: lastBlobText, revokeDelays, unhandled, appendedScripts, removedScripts,
-    bundleRemoved: bundleRef ? Boolean(bundleRef.removed || bundleRef.textContent === "") : false,
-    plotHtml: plotEl ? plotEl.innerHTML : "", errText: errEl ? errEl.textContent : "",
-    badgeDisplay: badge ? (badge.style.display || "") : "", badgeHtml: badge ? (badge.innerHTML || "") : "",
-    tickText: calls.length > 0 ? calls[0].tickText : null, panelClass: panel ? panel.className : "",
+    bundleRemoved: bundleRef ? Boolean(bundleRef.removed || bundleRef.textContent === "") : false, plotHtml: plotEl ? plotEl.innerHTML : "", errText: errEl ? errEl.textContent : "",
+    badgeDisplay: badge ? (badge.style.display || "") : "", badgeHtml: badge ? (badge.innerHTML || "") : "", tickText: calls.length > 0 ? calls[0].tickText : null, panelClass: panel ? panel.className : "",
     toggleText: elements.get("ab-toggle-btn")?.textContent || "", toggleExpanded: elements.get("ab-toggle-btn")?.getAttribute("aria-expanded") ?? null,
     customBadgeDisplay: elements.get("ab-custom-badge")?.style.display || "", exportDisabled: elements.has("ab-export-btn") ? Boolean(elements.get("ab-export-btn").disabled) : null,
     theadHtml: elements.get("ab-thead")?.innerHTML || "", tbodyHtml: tbody ? tbody.innerHTML : "", tbodyRenderCount: tbody ? tbody.renderCount : 0,
+    thAriaSorts: Object.fromEntries(thCells.map(c => [c.dataset.sort, c.getAttribute("aria-sort")])), focusedSortBtn: activeElement?.attrs?.["data-sort-btn"] || null,
+    disabledIds: ["coord-input", "go-btn", "reset-btn", "z-input", "r-input"].filter(id => Boolean(elements.get(id)?.disabled)),
     rowSegIndices: tbody ? tbody.rows.filter(r => r.dataset.segIdx !== undefined).map(r => Number(r.dataset.segIdx)) : [],
     activeRowSegIndices: tbody ? tbody.rows.filter(r => r.classList.contains("ab-row-active")).map(r => Number(r.dataset.segIdx)) : [],
     filterAllText: elements.get("ab-filter-all")?.textContent || "", filterGainText: elements.get("ab-filter-gain")?.textContent || "",
-    filterLossText: elements.get("ab-filter-loss")?.textContent || "", filterDiscDisplay: elements.get("ab-filter-disc")?.style.display || "",
-    filterDiscText: elements.get("ab-filter-disc")?.textContent || ""
+    filterLossText: elements.get("ab-filter-loss")?.textContent || "", filterDiscDisplay: elements.get("ab-filter-disc")?.style.display || "", filterDiscText: elements.get("ab-filter-disc")?.textContent || ""
   }));
 })();
 """
@@ -915,9 +934,11 @@ def run_viewer_in_node(
     *,
     mode: Literal["sync", "async"] = "sync",
     actions: Sequence[Mapping[str, object]] = (),
+    pre_mount_actions: Sequence[Mapping[str, object]] = (),
     search: str | None = None,
     bundle_override_b64: str | None = None,
     disable_decompression_stream: bool = False,
+    omit_sync_web_streams: bool = False,
     newplot_behavior: Literal["resolve", "reject", "throw"] = "resolve",
     pre_mount_z: str | None = None,
     pre_mount_r: str | None = None,
@@ -949,7 +970,9 @@ def run_viewer_in_node(
                 "bundleB64": bundle_b64,
                 "script": script_matches[-1],
                 "actions": act_list,
+                "preMountActions": list(pre_mount_actions),
                 "disableDS": disable_decompression_stream,
+                "omitSyncWebStreams": omit_sync_web_streams,
                 "newPlotBehavior": newplot_behavior,
                 "preMountZ": pre_mount_z,
                 "preMountR": pre_mount_r,

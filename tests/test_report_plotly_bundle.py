@@ -306,6 +306,65 @@ const b64 = fs.readFileSync(0, "utf8");
         finally:
             html_logger.setLevel(prev_level)
 
+    def test_degraded_no_decompression_stream_keeps_table_thresholds_live_and_harness_invariants(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        from ccnv.models.results import SegmentResult
+
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [100_000], 0.6, 2.5),)
+        segs = (
+            replace(
+                SegmentResult("chr1", 0, 100_000, 0.6, 2.5, 1.0, 20, None),
+                copy_number=2,
+                q_value=0.01,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "degraded_plot.html"
+            render_genome_plot(
+                html_path, bins, segs, {"chr1": 100_000}, z_threshold=3.0
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        # Unsupported DecompressionStream: plot-only zoom controls disabled, threshold inputs still update table!
+        no_ds = run_viewer_in_node(
+            self,
+            html,
+            mode="async",
+            disable_decompression_stream=True,
+            actions=[{"kind": "set_z", "value": "2.0"}],
+        )
+        self.assertIn("DecompressionStream", str(no_ds["plotHtml"]))
+        self.assertEqual(no_ds["rowSegIndices"], [0])
+        for ctrl_id in ("coord-input", "go-btn", "reset-btn"):
+            self.assertIn(ctrl_id, no_ds["disabledIds"])
+        self.assertNotIn("z-input", no_ds["disabledIds"])
+        self.assertNotIn("r-input", no_ds["disabledIds"])
+
+        # Sync mode without Response/DecompressionStream globals succeeds without ReferenceError
+        sync_no_ws = run_viewer_in_node(
+            self,
+            html,
+            mode="sync",
+            omit_sync_web_streams=True,
+            actions=[{"kind": "handled_reject"}],
+        )
+        self.assertEqual(sync_no_ws["unhandled"], [])
+
+        # Unhandled rejection is captured after macrotask turn before stdout serialization
+        sync_unhandled = run_viewer_in_node(
+            self,
+            html,
+            mode="sync",
+            actions=[{"kind": "unhandled_reject"}],
+        )
+        self.assertEqual(len(sync_unhandled["unhandled"]), 1)
+        self.assertIn(
+            "synthetic unhandled rejection", str(sync_unhandled["unhandled"][0])
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

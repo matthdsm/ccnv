@@ -181,7 +181,7 @@ button:hover {
   background: #f1f5f9;
   color: #334155;
   font-weight: 600;
-  padding: 6px 10px;
+  padding: 0;
   border-bottom: 1px solid #cbd5e1;
   cursor: pointer;
   user-select: none;
@@ -189,6 +189,53 @@ button:hover {
 }
 .ab-table th:hover {
   background: #e2e8f0;
+}
+.ab-sort-btn {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ab-sort-btn:hover,
+.ab-region-btn:hover {
+  background: transparent;
+}
+.ab-sort-btn:focus-visible,
+.ab-region-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
+.ab-region-btn {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+@media (max-height: 520px) {
+  body {
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+  #plot {
+    min-height: 160px;
+  }
+  .ab-panel {
+    height: 180px;
+    min-height: 120px;
+    max-height: none;
+  }
 }
 .ab-table td {
   padding: 5px 10px;

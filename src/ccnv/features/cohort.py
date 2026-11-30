@@ -25,7 +25,10 @@ from ccnv.features.binning import (
     rebin_counts_matrix,
 )
 from ccnv.features.fragmentomics import has_paired_fragmentomics
-from ccnv.features.rebinning import rebin_sample_buffers
+from ccnv.features.rebinning import (
+    _rebin_sample_buffers_wide,
+    rebin_sample_buffers,
+)
 from ccnv.models import (
     NUM_FRAG_BANDS,
     BinCompatibilityError,
@@ -488,9 +491,9 @@ type _FisherMoments = tuple[
 
 
 def _weighted_channel_moments(
-    raw_cnt: NDArray[np.uint32] | NDArray[np.float64],
-    paired_arr: NDArray[np.uint32] | NDArray[np.float64],
-    ep_arr: NDArray[np.uint32] | NDArray[np.float64],
+    raw_cnt: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
+    paired_arr: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
+    ep_arr: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
     bands_arr: NDArray[np.uint32] | NDArray[np.uint64] | None,
     w_24: NDArray[np.float64],
     w_sq_24: NDArray[np.float64],
@@ -549,7 +552,7 @@ def _weighted_sample_summary(
     source_path: Path | None = None,
 ) -> _FisherMoments:
     if bufs.meta.bin_size != target_bin_size:
-        bufs = rebin_sample_buffers(bufs, target_bin_size)
+        bufs = _rebin_sample_buffers_wide(bufs, target_bin_size)
     if expected_bins is not None and bufs.num_rows != expected_bins:
         raise ReferenceError(f"{source_path}: bin coordinates do not match the cohort")
     return _weighted_channel_moments(

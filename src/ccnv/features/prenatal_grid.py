@@ -609,6 +609,15 @@ class PreparedMSYSample:
     roles: tuple[tuple[str, ...] | None, tuple[str, ...] | None, str | None]
     chry_exposure: NDArray[np.float64] | None = None
     n_auto_usable: int = 0
+    exposure_inputs: (
+        tuple[
+            float,
+            NDArray[np.floating] | None,
+            NDArray[np.floating] | None,
+            NDArray[np.bool_] | None,
+        ]
+        | None
+    ) = None
 
 
 def prepare_5k_msy_sample(

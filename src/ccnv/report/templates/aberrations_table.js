@@ -21,7 +21,15 @@ const initAberrationsTable = ({
     if (q <= 0) return "<1e-300";
     return q < 1e-3 ? q.toExponential(2) : q.toFixed(4);
   };
-  const cleanTsv = v => String(v === null || v === undefined ? "" : v).replace(/[\t\r\n]+/g, " ");
+  const fmtZCell = z => (
+    z === null || Number.isNaN(z)
+      ? "\u2014"
+      : (Number.isFinite(z) ? z.toFixed(2) : (z > 0 ? "+Inf" : "-Inf"))
+  );
+  const cleanTsv = v => {
+    const s = String(v === null || v === undefined ? "" : v).replace(/[\t\r\n]+/g, " ");
+    return /^[ \f\v]*[=+\-@]/.test(s) ? `'${s}` : s;
+  };
   const eventElement = ev => {
     const t = ev ? ev.target : null;
     if (!t) return null;
@@ -82,16 +90,22 @@ const initAberrationsTable = ({
     }
   };
 
-  const renderAberrationsHeader = () => {
+  const renderAberrationsHeader = restoreFocusKey => {
     if (!abThead) return;
     let html = "<tr>";
     for (let i = 0; i < abColumns.length; i++) {
       const [key, label] = abColumns[i];
-      const arrow = abSortKey === key ? (abSortAsc ? " \u2191" : " \u2193") : "";
-      html += `<th data-sort="${key}">${label}${arrow}</th>`;
+      const isSorted = abSortKey === key;
+      const arrow = isSorted ? (abSortAsc ? " \u2191" : " \u2193") : "";
+      const ariaSort = isSorted ? (abSortAsc ? "ascending" : "descending") : "none";
+      html += `<th data-sort="${key}" aria-sort="${ariaSort}"><button type="button" class="ab-sort-btn" data-sort-btn="${key}">${label}${arrow}</button></th>`;
     }
     html += "</tr>";
     abThead.innerHTML = html;
+    if (restoreFocusKey && typeof abThead.querySelector === "function") {
+      const btn = abThead.querySelector(`button[data-sort-btn="${restoreFocusKey}"]`);
+      if (btn && typeof btn.focus === "function") btn.focus();
+    }
   };
 
   const cmpAbRows = (a, b) => {
@@ -119,10 +133,10 @@ const initAberrationsTable = ({
     } else if (abSortKey === "ratio") {
       d = a.r - b.r;
     } else if (abSortKey === "zscore") {
-      const aMiss = a.z === null || !Number.isFinite(a.z);
-      const bMiss = b.z === null || !Number.isFinite(b.z);
+      const aMiss = a.z === null || Number.isNaN(a.z);
+      const bMiss = b.z === null || Number.isNaN(b.z);
       if (aMiss || bMiss) return missOrder(aMiss, bMiss);
-      d = a.z - b.z;
+      d = a.z === b.z ? 0 : (a.z < b.z ? -1 : 1);
     } else if (abSortKey === "qval") {
       const aMiss = a.qval === null || !Number.isFinite(a.qval);
       const bMiss = b.qval === null || !Number.isFinite(b.qval);
@@ -188,9 +202,10 @@ const initAberrationsTable = ({
         const discBadge = rec.isDisc ? '<span class="ab-type ab-disc">DISCORDANT</span>' : "";
         typeCellHtml = `<span class="${typeCls}">${rec.type.toUpperCase()}</span>${discBadge}`;
       }
-      const zCell = rec.z !== null && Number.isFinite(rec.z) ? rec.z.toFixed(2) : "\u2014";
+      const zCell = fmtZCell(rec.z);
+      const regionLabel = `${escHtml(D.contigs[rec.ci])}:${rec.s.toLocaleString()}-${rec.e.toLocaleString()}`;
       rowsHtml += `<tr data-seg-idx="${rec.idx}"${activeCls}>`;
-      rowsHtml += `<td>${escHtml(D.contigs[rec.ci])}:${rec.s.toLocaleString()}-${rec.e.toLocaleString()}</td>`;
+      rowsHtml += `<td><button type="button" class="ab-region-btn" data-seg-idx="${rec.idx}">${regionLabel}</button></td>`;
       if (hasCyto) rowsHtml += `<td>${escHtml(rec.cyto)}</td>`;
       rowsHtml += `<td>${fmtSize(rec.size)}</td>`;
       rowsHtml += `<td>${typeCellHtml}</td>`;
@@ -270,14 +285,12 @@ const initAberrationsTable = ({
     if (abFilterGain) abFilterGain.textContent = `Gain (${nGain})`;
     if (abFilterLoss) abFilterLoss.textContent = `Loss (${nLoss})`;
     if (abFilterDisc) abFilterDisc.textContent = `Discordant (${nDisc})`;
-    if (isInitial) {
+    if (!abUserToggled) {
       setPanelExpanded(calls.length > 0);
-    } else if (!abUserToggled && calls.length > 0 && !abExpanded) {
-      setPanelExpanded(true);
     } else {
       setPanelExpanded(abExpanded);
     }
-    renderAberrationsHeader();
+    renderAberrationsHeader(null);
     renderAberrationsRows();
   };
 
@@ -311,7 +324,11 @@ const initAberrationsTable = ({
         abSortKey = key;
         abSortAsc = true;
       }
-      renderAberrationsHeader();
+      const activeBefore = document.activeElement;
+      const shouldRestoreFocus = Boolean(
+        activeBefore && activeBefore.getAttribute && activeBefore.getAttribute("data-sort-btn")
+      );
+      renderAberrationsHeader(shouldRestoreFocus ? key : null);
       renderAberrationsRows();
     });
   }
@@ -364,7 +381,9 @@ const initAberrationsTable = ({
           rec.type,
           rec.cnDisp === "\u2014" ? "" : rec.cnDisp,
           rec.r.toFixed(6),
-          rec.z !== null && Number.isFinite(rec.z) ? rec.z.toFixed(6) : "",
+          rec.z === null || Number.isNaN(rec.z)
+            ? ""
+            : (Number.isFinite(rec.z) ? rec.z.toFixed(6) : (rec.z > 0 ? "Inf" : "-Inf")),
           rec.qval !== null && Number.isFinite(rec.qval) ? rec.qval : "",
           rec.bc,
           ...(isPrenatal

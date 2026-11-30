@@ -662,23 +662,18 @@ def annotate_prenatal_origin_and_lod(
                 if fetal_baseline_cn == 1
                 else 2.0 * delta_r
             )
-            capped_eff = min(1.0, max(0.0, raw_imp_eff))
-            if abs(mu_f - mu_m) > 1e-9:
-                imp_val = min(
-                    1.0,
-                    max(
-                        0.0,
-                        float(
-                            (capped_eff * mu_m)
-                            / max(
-                                (1.0 - capped_eff) * mu_f + capped_eff * mu_m,
-                                1e-12,
-                            )
-                        ),
-                    ),
+            if raw_imp_eff <= 0.0:
+                raw_imp_bio = 0.0
+            elif abs(mu_f - mu_m) > 1e-9:
+                denom_bio = (1.0 - raw_imp_eff) * mu_f + raw_imp_eff * mu_m
+                raw_imp_bio = (
+                    float((raw_imp_eff * mu_m) / denom_bio)
+                    if denom_bio > 1e-12
+                    else float("inf")
                 )
             else:
-                imp_val = float(capped_eff)
+                raw_imp_bio = float(raw_imp_eff)
+            imp_val = min(1.0, max(0.0, raw_imp_bio))
             implied_ff = imp_val
 
             if is_gonosome and is_aneuploid:
@@ -689,7 +684,7 @@ def annotate_prenatal_origin_and_lod(
                     sca_call == "XY"
                     and seg.call == "loss"
                     and abs(seg.ratio) >= 0.5 * abs(exp_val)
-                    and max(imp_val, raw_imp_eff) <= max(2.5 * f_act, f_act + 0.15)
+                    and raw_imp_bio <= max(2.5 * f_act, f_act + 0.15)
                 ):
                     concordant_xy_whole_x = True
                 else:
@@ -698,9 +693,7 @@ def annotate_prenatal_origin_and_lod(
             elif has_call and abs(ratio_rel) < 0.5 * abs(exp_rel):
                 discordant = True
                 reason = "SUB_FETAL_RATIO"
-            elif has_call and max(imp_val, raw_imp_eff) > max(
-                2.5 * f_act, f_act + 0.15
-            ):
+            elif has_call and raw_imp_bio > max(2.5 * f_act, f_act + 0.15):
                 discordant = True
                 reason = "SUPER_FETAL_RATIO"
 

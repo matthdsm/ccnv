@@ -386,6 +386,165 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         self.assertEqual(fm_lo.twin.call, "FM")
         self.assertGreater(fm_lo.twin.posteriors["FM"], 0.98)
 
+    def test_fisher_weighted_super_fetal_ratio_uses_biological_coordinate_system(
+        self,
+    ) -> None:
+        from ccnv.features.prenatal_origin import annotate_prenatal_origin_and_lod
+        from ccnv.models.results import SegmentResult
+
+        p_f = np.ones(571, dtype=np.float64) / 571.0
+        p_m = np.ones(571, dtype=np.float64) / 571.0
+        # active_ff=0.10, mu_f=4, mu_m=1 => f_eff = 4/13; fetal autosomal gain is log2(1 + 2/13)
+        gain_ratio = float(np.log2(1.0 + 2.0 / 13.0))
+        whole_x_loss_ratio = float(np.log2(1.0 - 2.0 / 13.0))
+        extreme_ratio = float(np.log2(2.5))
+        segs = (
+            SegmentResult("chr21", 0, 10_000_000, gain_ratio, 6.0, 1.0, 100, "gain"),
+            SegmentResult(
+                "chrX", 0, 10_000_000, whole_x_loss_ratio, -6.0, 1.0, 100, "loss"
+            ),
+            SegmentResult(
+                "chr18", 0, 10_000_000, extreme_ratio, 15.0, 1.0, 100, "gain"
+            ),
+        )
+        annotated, _ = annotate_prenatal_origin_and_lod(
+            segs,
+            prefix_sums=None,
+            sample_bands=None,
+            bin_usable=None,
+            p_fetal_density=p_f,
+            p_maternal_density=p_m,
+            mu_fetal_w=4.0,
+            mu_maternal_w=1.0,
+            active_ff=0.10,
+            active_ff_se=0.01,
+            sca_call="XY",
+            sample_depth_per_mb=1000.0,
+            sys_var_per_mb=1e-4,
+            z_threshold=3.0,
+        )
+        self.assertAlmostEqual(annotated[0].implied_ff or 0.0, 0.10, places=5)
+        self.assertFalse(annotated[0].discordant)
+        self.assertIsNone(annotated[0].discordance_reason)
+        self.assertFalse(annotated[1].discordant)
+        self.assertIsNone(annotated[1].discordance_reason)
+        self.assertTrue(annotated[2].discordant)
+        self.assertEqual(annotated[2].discordance_reason, "SUPER_FETAL_RATIO")
+        self.assertAlmostEqual(annotated[2].implied_ff or 0.0, 1.0, places=5)
+
+    def test_nested_summary_coarsening_preserves_uint64_sums_without_wraparound(
+        self,
+    ) -> None:
+        from ccnv._core import FRAG_BAND_EDGES
+        from ccnv.features.cohort import (
+            _read_pruned_fisher_summary,
+            _weighted_sample_summary,
+        )
+
+        num_bands = len(FRAG_BAND_EDGES) - 1
+        base_bufs = _make_sample_buffers(
+            {"chr1": 20_000}, 5_000, np.zeros(4, dtype=np.uint32)
+        )
+        half_u32 = 2_147_483_648
+        bands = np.zeros((4, num_bands), dtype=np.uint32)
+        bands[0, 0] = half_u32
+        bands[1, 0] = half_u32
+        bands[2, 0] = 10
+        bands[3, 0] = 20
+        bufs = SampleBuffers(
+            meta=base_bufs.meta,
+            count=np.array([half_u32, half_u32, 10, 20], dtype=np.uint32),
+            paired_count=np.array([half_u32, half_u32, 10, 20], dtype=np.uint32),
+            frag_len_sum=np.array(
+                [half_u32 * 150, half_u32 * 150, 1500, 3000], dtype=np.uint64
+            ),
+            short_frag_count=np.array([half_u32, half_u32, 10, 20], dtype=np.uint32),
+            endpoint_count=np.array([half_u32, half_u32, 10, 20], dtype=np.uint32),
+            frag_gc_sum=np.zeros(4, dtype=np.float32),
+            frag_bands=bands,
+        )
+        w_24 = np.ones(num_bands, dtype=np.float64)
+        w_sq_24 = np.ones(num_bands, dtype=np.float64)
+        w_mid_24 = np.full(num_bands, 150.0, dtype=np.float64)
+        inmem_mom = _weighted_sample_summary(bufs, 10_000, w_24, w_sq_24, w_mid_24)
+        expected_big = float(2 * half_u32)
+        self.assertEqual(float(inmem_mom[1][0]), expected_big)
+        self.assertEqual(float(inmem_mom[1][1]), 30.0)
+        self.assertEqual(float(inmem_mom[3][0]), expected_big)
+        self.assertEqual(float(inmem_mom[3][1]), 30.0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pq_path = Path(tmpdir) / "big_sample.ccnv"
+            write_sample_parquet(bufs.to_table(), pq_path)
+            disk_mom = _read_pruned_fisher_summary(
+                pq_path,
+                10_000,
+                2,
+                {"chr1": 20_000},
+                w_24,
+                w_sq_24,
+                w_mid_24,
+            )
+        self.assertEqual(float(disk_mom[1][0]), expected_big)
+        self.assertEqual(float(disk_mom[1][1]), 30.0)
+        self.assertEqual(float(disk_mom[3][0]), expected_big)
+        self.assertEqual(float(disk_mom[3][1]), 30.0)
+
+    def test_prepared_msy_recomputes_exposure_when_overrides_or_min_map_change(
+        self,
+    ) -> None:
+        rng = np.random.default_rng(77)
+        counts = np.concatenate(
+            [
+                rng.poisson(240.0, 200),
+                rng.poisson(240.0, 200),
+                rng.poisson(240.0 * 0.95, 200),
+                rng.poisson(240.0 * 0.051, 1000),
+            ]
+        ).astype(np.uint32)
+        s_xy = _make_sample_buffers(self.contig_lengths, 5000, counts)
+        msy_ctx = prenatal_mod._prepare_prenatal_msy(s_xy, self.ref_tbl, self.pm)
+        if msy_ctx is None:
+            self.fail("expected PreparedMSYSample")
+        ff_res = predict_prenatal(
+            s_xy,
+            self.ref_tbl,
+            self.pm,
+            min_mappability=0.5,
+            prepared_msy=msy_ctx,
+        )
+        cached_first = msy_ctx.chry_exposure
+        self.assertIsNotNone(cached_first)
+
+        # Identical inputs reuse cached array
+        chry_same = normalize_prenatal_chry(
+            s_xy,
+            self.ref_tbl,
+            self.pm,
+            ff_res,
+            min_mappability=0.5,
+            prepared_msy=msy_ctx,
+        )
+        self.assertIs(msy_ctx.chry_exposure, cached_first)
+        self.assertIsNotNone(chry_same)
+
+        # Masking all bins via sample_n_mask_override must invalidate cache and zero exposures
+        all_masked = np.ones(s_xy.num_rows, dtype=np.bool_)
+        chry_masked = normalize_prenatal_chry(
+            s_xy,
+            self.ref_tbl,
+            self.pm,
+            ff_res,
+            sample_n_mask_override=all_masked,
+            min_mappability=0.5,
+            prepared_msy=msy_ctx,
+        )
+        self.assertIsNot(msy_ctx.chry_exposure, cached_first)
+        if msy_ctx.chry_exposure is None or chry_masked is None:
+            self.fail("expected recomputed chry_exposure and BinResult")
+        self.assertTrue(bool(np.all(msy_ctx.chry_exposure == 0.0)))
+        self.assertTrue(bool(np.all(chry_masked.masked)))
+
 
 if __name__ == "__main__":
     unittest.main()

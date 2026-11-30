@@ -71,7 +71,7 @@ if (D.prenatal && badgeEl) {
 
 const classify = (r, z, zT, rT) => {
   if (!Number.isFinite(r)) return 0;
-  if (z === null || !Number.isFinite(z)) return (zT > 0 || Math.abs(r) < rT) ? 0 : (r > 0 ? 1 : (r < 0 ? -1 : 0));
+  if (z === null || Number.isNaN(z)) return (zT > 0 || Math.abs(r) < rT) ? 0 : (r > 0 ? 1 : (r < 0 ? -1 : 0));
   if (Math.abs(z) >= zT && Math.abs(r) >= rT) return r > 0 && z >= 0 ? 1 : (r < 0 && z <= 0 ? -1 : 0);
   return 0;
 };
@@ -108,8 +108,14 @@ const resolveCytoSpan = (ci, s, e) => {
   return first.shortLow === last.shortLow ? pFirst : `${pFirst}-${last.stripped}`;
 };
 
+const parseSegZ = rawZ => (
+  rawZ === "+Inf" || rawZ === "Inf"
+    ? Infinity
+    : (rawZ === "-Inf" ? -Infinity : (typeof rawZ === "number" ? rawZ : null))
+);
 const SEGMENTS = D.segments.map((seg, idx) => {
-  const [ci, s, e, r, z, bc] = seg;
+  const [ci, s, e, r, rawZ, bc] = seg;
+  const z = parseSegZ(rawZ);
   const rawOrig = D.segment_calls[idx], origCall = rawOrig === "gain" || rawOrig === "loss" ? rawOrig : null;
   const rawCn = D.segment_cns[idx] !== undefined ? D.segment_cns[idx] : null;
   const rawQv = D.segment_qvals[idx], qval = rawQv !== null && rawQv !== undefined ? Number(rawQv) : null;
@@ -149,7 +155,7 @@ const evaluateSegmentState = (seg, zT, rT, useInitialCalls) => {
       isDisc = true;
     } else if (seg.origCall === null) {
       isDisc = (zT <= D.z_thresh && rT <= D.r_thresh)
-        || (seg.z !== null && Number.isFinite(seg.z) && Math.abs(seg.z) >= zT && Math.abs(seg.r) >= rT);
+        || (seg.z !== null && !Number.isNaN(seg.z) && Math.abs(seg.z) >= zT && Math.abs(seg.r) >= rT);
     }
   }
   return { activeCall, isDisc };
@@ -279,7 +285,9 @@ const buildTraces = (zT, rT) => {
     const { ci, s, e, r, z, bc, x0, x1, impliedFF, expR, discReason, fragShortRatio, fragLLR, originCall } = seg;
     const { activeCall, isDisc } = evaluateSegmentState(seg, zT, rT, useInitialCalls);
     const yClip = clampY(r);
-    const zDisp = z !== null && Number.isFinite(z) ? z.toFixed(2) : "N/A";
+    const zDisp = z === null || Number.isNaN(z)
+      ? "N/A"
+      : (Number.isFinite(z) ? z.toFixed(2) : (z > 0 ? "+Inf" : "-Inf"));
     let h = `${escHtml(D.contigs[ci])}:${s.toLocaleString()}-${e.toLocaleString()} (${bc} bins)<br>Segment Log2R: ${r.toFixed(3)} | Z: ${zDisp}`;
     const fragParts = [];
     if (fragShortRatio !== null && fragShortRatio !== undefined) {
@@ -402,16 +410,55 @@ const attachHoverHandlers = () => {
 };
 
 const renderPlotError = detail => {
+  for (const id of ["coord-input", "go-btn", "reset-btn"]) {
+    const ctrl = document.getElementById(id);
+    if (ctrl) ctrl.disabled = true;
+  }
   if (!plotEl) return;
-  plotEl.innerHTML = `<div class="err" style="padding:18px 20px">Failed to initialize interactive Plotly viewer: ${escHtml(detail)}</div>`;
+  plotEl.innerHTML = `<div class="err" style="padding:18px 20px">Failed to initialize interactive Plotly viewer (aberrations table and TSV export remain active): ${escHtml(detail)}</div>`;
 };
 const reportInitError = err => {
   renderPlotError(err && err.message ? err.message : String(err));
 };
 
+const updateThresholds = () => {
+  const [zT, rT] = readThresholdInputs();
+  tooltipEl.style.display = "none";
+  updateAberrationsTable(zT, rT, false);
+  if (plotMounted) {
+    layout.xaxis.range = plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || [0, totalLen];
+    Promise.resolve(Plotly.react(plotEl, buildTraces(zT, rT), layout, config)).catch(reportInitError);
+  }
+};
+
+let thresholdTimer = null;
+const scheduleThresholdUpdate = () => {
+  if (thresholdTimer !== null) clearTimeout(thresholdTimer);
+  thresholdTimer = setTimeout(() => {
+    thresholdTimer = null;
+    updateThresholds();
+  }, 100);
+};
+if (zInput) zInput.addEventListener("input", scheduleThresholdUpdate);
+if (rInput) rInput.addEventListener("input", scheduleThresholdUpdate);
+
 const findCytoSpanRange = qRaw => {
   const normColon = qRaw.replace(/^([^:\s]+):\s*(?=[pq])/i, "$1");
-  const hyphIdx = normColon.indexOf("-");
+  const qLow = stripChr(normColon);
+  for (let ci = 0; ci < D.contigs.length; ci++) {
+    const bands = cytoByContig.get(ci);
+    if (!bands) continue;
+    let minS = Infinity, maxE = -1;
+    for (let i = 0; i < bands.length; i++) {
+      const b = bands[i];
+      if (b.fullLow.startsWith(qLow) || b.shortLow === qLow) {
+        if (b.s < minS) minS = b.s;
+        if (b.e > maxE) maxE = b.e;
+      }
+    }
+    if (maxE >= 0) return [offsets[ci] + minS, offsets[ci] + maxE];
+  }
+  const hyphIdx = normColon.lastIndexOf("-");
   if (hyphIdx > 0) {
     const qA = stripChr(normColon.slice(0, hyphIdx).trim());
     const qB = stripChr(normColon.slice(hyphIdx + 1).trim());
@@ -435,21 +482,6 @@ const findCytoSpanRange = qRaw => {
         return [offsets[ci] + Math.min(minA, minB), offsets[ci] + Math.max(maxA, maxB)];
       }
     }
-    return null;
-  }
-  const qLow = stripChr(normColon);
-  for (let ci = 0; ci < D.contigs.length; ci++) {
-    const bands = cytoByContig.get(ci);
-    if (!bands) continue;
-    let minS = Infinity, maxE = -1;
-    for (let i = 0; i < bands.length; i++) {
-      const b = bands[i];
-      if (b.fullLow.startsWith(qLow) || b.shortLow === qLow) {
-        if (b.s < minS) minS = b.s;
-        if (b.e > maxE) maxE = b.e;
-      }
-    }
-    if (maxE >= 0) return [offsets[ci] + minS, offsets[ci] + maxE];
   }
   return null;
 };
@@ -459,27 +491,6 @@ const mountPlot = () => {
   if (!isDefaultThresholds(initZ, initR)) {
     updateAberrationsTable(initZ, initR, true);
   }
-
-  const updateThresholds = () => {
-    const [zT, rT] = readThresholdInputs();
-    layout.xaxis.range = plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || [0, totalLen];
-    tooltipEl.style.display = "none";
-    updateAberrationsTable(zT, rT, false);
-    if (plotMounted) {
-      Promise.resolve(Plotly.react(plotEl, buildTraces(zT, rT), layout, config)).catch(reportInitError);
-    }
-  };
-
-  let thresholdTimer = null;
-  const scheduleThresholdUpdate = () => {
-    if (thresholdTimer !== null) clearTimeout(thresholdTimer);
-    thresholdTimer = setTimeout(() => {
-      thresholdTimer = null;
-      updateThresholds();
-    }, 100);
-  };
-  zInput.addEventListener("input", scheduleThresholdUpdate);
-  rInput.addEventListener("input", scheduleThresholdUpdate);
 
   const parseBp = s => {
     const m = s.replace(/,/g, "").trim().toLowerCase().match(/^(\d+(?:\.\d+)?)(k|kb|m|mb)?$/);

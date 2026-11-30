@@ -460,6 +460,149 @@ class TestHtmlAberrationsTable(unittest.TestCase):
                 self.assertEqual(asc_out["rowSegIndices"], expected_asc)
                 self.assertEqual(desc_out["rowSegIndices"], expected_desc)
 
+    def test_qval_exact_gate_signed_inf_zscores_formula_tsv_keyboard_and_auto_collapse(
+        self,
+    ) -> None:
+        contig_lengths = {"=scaffold-1": 200_000, "chr17": 200_000}
+        cytobands = (
+            Cytoband("=scaffold-1", 0, 100_000, "p11.2", "gneg"),
+            Cytoband("chr17", 0, 100_000, "p12", "gneg"),
+            Cytoband("chr17", 100_000, 200_000, "p11.2", "gpos25"),
+        )
+        bins = (
+            make_bin_result(
+                "autosomal",
+                ("=scaffold-1", "chr17"),
+                [0, 0],
+                [100_000, 200_000],
+                0.5,
+                4.0,
+            ),
+        )
+        segs = (
+            # q_value=0.05000004 (> 0.05) must NOT round to 0.05 or promote on custom thresholds
+            replace(
+                SegmentResult("=scaffold-1", 0, 50_000, 0.45, 2.6, 1.0, 10, None),
+                copy_number=2,
+                q_value=0.05000004,
+            ),
+            # +inf Z-score gain on formula-prefixed/hyphenated contig
+            replace(
+                SegmentResult(
+                    "=scaffold-1", 50_000, 100_000, 0.8, float("inf"), 1.0, 10, "gain"
+                ),
+                copy_number=3,
+                q_value=1e-12,
+            ),
+            # -inf Z-score loss
+            replace(
+                SegmentResult(
+                    "chr17", 0, 150_000, -0.9, float("-inf"), 1.0, 20, "loss"
+                ),
+                copy_number=1,
+                q_value=1e-15,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "inf_qval_plot.html"
+            render_genome_plot(
+                html_path,
+                bins,
+                segs,
+                contig_lengths,
+                cytobands=cytobands,
+                z_threshold=3.0,
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        # Short-window CSS media rule keeps expanded panel reachable
+        self.assertIn("@media (max-height:", html)
+        self.assertIn("overflow-y: auto", html)
+
+        payload = extract_plot_payload(html)
+        self.assertGreater(payload["segment_qvals"][0], 0.05)
+        self.assertNotEqual(payload["segments"][1][4], 1e9)
+        self.assertNotEqual(payload["segments"][2][4], -1e9)
+
+        # Relaxing zT to 2.0 must NOT promote segment 0 (q = 0.05000004 > 0.05)
+        relaxed = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_z", "value": "2.0"}]
+        )
+        self.assertEqual(relaxed["rowSegIndices"], [1, 2])
+
+        # Raising zT above 1e9 (e.g. 1e12) still keeps +/-Inf Z-score calls!
+        huge_z = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "set_z", "value": "1e12"},
+                {"kind": "click_id", "id": "ab-export-btn"},
+            ],
+        )
+        self.assertEqual(huge_z["rowSegIndices"], [1, 2])
+        self.assertNotIn("1000000000", str(huge_z["tbodyHtml"]))
+        self.assertIn("+Inf", str(huge_z["tbodyHtml"]))
+        self.assertIn("-Inf", str(huge_z["tbodyHtml"]))
+        tsv_lines = str(huge_z["tsvText"]).strip().splitlines()
+        self.assertEqual(len(tsv_lines), 3)
+        # Contig starting with '=' is spreadsheet-escaped with leading "'", while numeric fields stay numeric
+        row1_cols = tsv_lines[1].split("\t")
+        row2_cols = tsv_lines[2].split("\t")
+        self.assertEqual(row1_cols[0], "'=scaffold-1")
+        self.assertEqual(row1_cols[8], "Inf")
+        self.assertEqual(row2_cols[7], "-0.900000")
+        self.assertEqual(row2_cols[8], "-Inf")
+
+        # Tightening rT above 1.0 leaves 0 calls and auto-collapses panel when not manually toggled
+        auto_collapsed = run_viewer_in_node(
+            self, html, actions=[{"kind": "set_r", "value": "2.0"}]
+        )
+        self.assertEqual(auto_collapsed["rowSegIndices"], [])
+        self.assertEqual(auto_collapsed["panelClass"], "ab-panel collapsed")
+        self.assertEqual(auto_collapsed["toggleExpanded"], "false")
+
+        # Keyboard sort button sets aria-sort and preserves focus on sort button
+        kb_sort = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "sort", "key": "zscore", "targetKind": "button"},
+                {"kind": "sort", "key": "zscore", "targetKind": "button"},
+            ],
+        )
+        self.assertEqual(kb_sort["focusedSortBtn"], "zscore")
+        self.assertEqual(kb_sort["thAriaSorts"]["zscore"], "descending")
+        self.assertEqual(kb_sort["thAriaSorts"]["region"], "none")
+        self.assertEqual(kb_sort["rowSegIndices"], [1, 2])
+
+        # Keyboard Region button zooms once without double-firing
+        kb_zoom = run_viewer_in_node(
+            self,
+            html,
+            actions=[{"kind": "click_row", "segIdx": 2, "targetKind": "region_btn"}],
+        )
+        self.assertEqual(len(kb_zoom["relayouts"]), 1)
+        self.assertEqual(kb_zoom["activeRowSegIndices"], [2])
+
+        # Single cytoband with hyphenated contig name ('=scaffold-1p11.2') matches before '-' split, while '17p12-p11.2' still resolves span
+        single_band = run_viewer_in_node(self, html, search="=scaffold-1p11.2")
+        self.assertEqual(single_band["errText"], "")
+        self.assertEqual(single_band["relayouts"], [{"xaxis.range": [0, 100_000]}])
+        span_band = run_viewer_in_node(self, html, search="17p12-p11.2")
+        self.assertEqual(span_band["errText"], "")
+        self.assertEqual(span_band["relayouts"], [{"xaxis.range": [200_000, 400_000]}])
+
+        # Pre-mount manual collapse during async bundle decode is preserved when startup threshold replay runs
+        pre_collapsed = run_viewer_in_node(
+            self,
+            html,
+            mode="async",
+            pre_mount_z="2.0",
+            pre_mount_actions=[{"kind": "click_id", "id": "ab-toggle-btn"}],
+        )
+        self.assertEqual(pre_collapsed["panelClass"], "ab-panel collapsed")
+        self.assertEqual(pre_collapsed["toggleExpanded"], "false")
+
 
 if __name__ == "__main__":
     unittest.main()

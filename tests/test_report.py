@@ -767,6 +767,51 @@ class TestScalableReports(unittest.TestCase):
         )
         self.assertEqual(vm_out["rowSegIndices"], [0])
 
+    def test_vcf_sample_name_preflight_blocks_partial_writes_when_vcf_enabled(
+        self,
+    ) -> None:
+        from ccnv.models import PredictConfig, PredictError
+        from ccnv.predict import run as run_predict
+
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [100_000], 0.0, 0.0),)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_prefix = Path(tmpdir) / "bad\tsample"
+            with self.assertRaisesRegex(ValueError, "sample_name"):
+                write_outputs(
+                    bad_prefix,
+                    bins,
+                    (),
+                    {"chr1": 100_000},
+                    plot=False,
+                    vcf=True,
+                )
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
+
+            # When VCF is disabled, preflight is skipped and BED outputs succeed
+            no_vcf_prefix = Path(tmpdir) / "ok_no_vcf\tname"
+            out = write_outputs(
+                no_vcf_prefix,
+                bins,
+                (),
+                {"chr1": 100_000},
+                plot=False,
+                vcf=False,
+            )
+            self.assertTrue(out.bins_bed.is_file())
+
+        with tempfile.TemporaryDirectory() as pred_tmp:
+            pred_prefix = Path(pred_tmp) / "pred\tbad"
+            cfg = PredictConfig(
+                sample=Path(pred_tmp) / "nonexistent_sample.ccnv",
+                reference=Path(pred_tmp) / "nonexistent_ref.ccnv",
+                prefix=pred_prefix,
+                vcf=True,
+                plot=False,
+            )
+            with self.assertRaisesRegex(PredictError, "sample_name|tabs or newlines"):
+                run_predict(cfg)
+            self.assertEqual(list(Path(pred_tmp).iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -577,8 +577,8 @@ Vectorized coordinate alignment, bin exposure calculation, interval overlap aggr
 
 In-memory sample buffer rebinning across matching contig layouts.
 
-- **`rebin_sample_buffers(bufs, target_bin_size)`** — Rebins `SampleBuffers` and updates `SampleMetadata`; preserves all 7 fragmentomic channels on integer-multiple coarsening and zeros fragmentomic channels plus drops `ccnv.fragmentomics` metadata on non-nested grids.
-- **`_validate_target_bin_size`** — Internal guard requiring strictly positive target bin sizes.
+- **`rebin_sample_buffers(bufs, target_bin_size)`** — Rebins `SampleBuffers` and updates `SampleMetadata` (saturating `uint32` channels at `uint32` max without wraparound); preserves all 7 fragmentomic channels on integer-multiple coarsening and zeros fragmentomic channels plus drops `ccnv.fragmentomics` metadata on non-nested grids.
+- **Internal rebinning helpers** — `_validate_target_bin_size`, `_narrow_or_keep_u64`, `_rebin_sample_buffers_impl`, and `_rebin_sample_buffers_wide` validate positive target bin sizes, saturate `uint32` narrowing on in-memory buffers, and preserve full `uint64` sums during cohort summary accumulation.
 
 ### `ccnv.features.cohort` (`src/ccnv/features/cohort.py`)
 
@@ -672,7 +672,7 @@ High-level prenatal reference training and single-sample inference orchestration
 - **`fit_prenatal_models(sample_tables, entries, *, prenatal_bin_size, cohort_gc, cohort_mappability, cohort_n_mask, min_mappability, autosomes, sex_contigs, sex_signal_contig, seed)`** — Trains `FFY` (5 kb `chrY` MSY MLE with empirical per-bin male efficiency in `null_mean` and female-anchored `yfrac_threshold`), `FFA` (100 kb full-cohort PCA + logit ensemble with nested 5-fold CV `sigma_ffa`), forward `FFX`, fragmentomic deconvolution + Fisher weighting + `FF_size`, 4D SCA classifier, and `PrenatalModelMetadata`.
 - **`predict_prenatal(sample, reference_table, prenatal_meta, *, min_ff_warning, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability, twins, prepared_msy)`** — Evaluates `FFY`, `FFX`, `FFA`, and `FF_size` (reusing pre-aligned `prepared_msy` when supplied), classifies karyotype via `classify_sca_ray_4d` (omitting `ffy=None` when `fetal_sex != "M"`) and twin stoichiometry via `classify_twin_pregnancy`, fuses `active_ff` via Student-$t_4$ IRLS, and synthesizes normalized prenatal diagnostic metrics.
 - **`normalize_prenatal_chry(sample, reference_table, prenatal_meta, prenatal_result, *, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability, prepared_msy)`** — Normalizes 5 kb clean MSY `chrY` bins from `prenatal_ffy` for male-fetus (`fetal_sex == "M"`) prenatal samples (reusing `prepared_msy` when supplied) against the FF-calibrated 1-copy Poisson baseline $\hat{\lambda}_b = e_b(s_{\text{bg}}\lambda_{\text{bg}, b} + \eta_b\frac{f}{2\kappa_{\text{cal}}})$ with Jensen-debiased $\log_2$ ratios, independent `bio_dispersion` plus deviance-floored shot variance (`apply_lower_tail_deviance_floor`), and propagated FF baseline variance (returning `None` for female fetuses).
-- **Internal prenatal helpers** — `_check_ref_cols`, `_sca_channels`, `_evaluate_sca_and_active_ff`, `_resolve_msy`, `_prepare_prenatal_msy`, `_ensure_msy_exposure`, and `_compute_effective_ff` validate reference columns, reuse 5 kb MSY sample alignments and exposures, and coordinate 4D SCA ray evaluation and active fetal fraction fallback logic.
+- **Internal prenatal helpers** — `_check_ref_cols`, `_sca_channels`, `_evaluate_sca_and_active_ff`, `_resolve_msy`, `_prepare_prenatal_msy`, `_opt_arr_eq`, `_ensure_msy_exposure`, and `_compute_effective_ff` validate reference columns, reuse input-keyed 5 kb MSY sample alignments and exposures, and coordinate 4D SCA ray evaluation and active fetal fraction fallback logic.
 
 ### `ccnv.features.prenatal_origin` (`src/ccnv/features/prenatal_origin.py`)
 
@@ -759,11 +759,11 @@ Streaming single-pass BGZF + tabix/CSI BED writers for bins, segments, and calls
 
 VCFv4.2 header generation and streaming variant record serialization (`<DEL>`, `<DUP>`, and bin records).
 
-- **`build_vcf_header(contig_lengths, sample_name, record_type, extra_contigs, prenatal_result)`** — Constructs a VCFv4.2 header with `##contig` lengths, `INFO`/`FORMAT` tags, symbolic `ALT` alleles, and prenatal origin fields when applicable.
+- **`build_vcf_header(contig_lengths, sample_name, record_type, extra_contigs, prenatal_result)`** — Constructs a VCFv4.2 header with `##contig` lengths, `INFO`/`FORMAT` tags, symbolic `ALT` alleles, and prenatal origin fields when applicable; raises `ValueError` if `sample_name` is empty or contains a tab, carriage return, or newline.
 - **`write_vcf_streaming(gz_path, header_lines, body_chunks, contig_names, max_contig_len, *, threads)`** — Streams naturally ordered variant records through `write_bgzf_atomic` with `vcf` preset indexing.
 - **`write_bins_vcf(gz_path, header, results, sample_name, *, contig_lengths, threads)`** — Emits opt-in bin-level VCFv4.2 output (`_bins.vcf.gz`) when `--bins-vcf` is set.
 - **`write_segments_vcf(gz_path, header, results, sample_name, *, calls_only, is_prenatal, contig_lengths, threads, segments_df)`** — Emits called CNV events (`_calls.vcf.gz`) or all segmented regions (`_segments.vcf.gz`) into VCFv4.2.
-- **Internal VCF helpers** — `_fmt_vcf_float_expr`, `_extract_header_contigs`, and `_merge_vcf_contig_bounds` format float expressions and merge VCF contig header lengths.
+- **Internal VCF helpers** — `_validate_vcf_sample_name`, `_fmt_vcf_float_expr`, `_extract_header_contigs`, and `_merge_vcf_contig_bounds` validate `#CHROM` sample identifiers, format float expressions, and merge VCF contig header lengths.
 
 ### `ccnv.report.html` (`src/ccnv/report/html.py`, `src/ccnv/report/templates/genome_plot.html.j2`, `src/ccnv/report/templates/genome_plot.css`, `src/ccnv/report/templates/aberrations_table.js`, `src/ccnv/report/templates/genome_plot_viewer.js`)
 

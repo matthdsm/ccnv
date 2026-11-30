@@ -210,6 +210,14 @@ def _prepare_prenatal_msy(
     return _resolve_msy(sample, reference_table, prenatal_meta, None)
 
 
+def _opt_arr_eq(a: NDArray[np.generic] | None, b: NDArray[np.generic] | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    if np.issubdtype(a.dtype, np.floating) and np.issubdtype(b.dtype, np.floating):
+        return bool(np.array_equal(a, b, equal_nan=True))
+    return bool(np.array_equal(a, b))
+
+
 def _ensure_msy_exposure(
     msy: PreparedMSYSample,
     reference_table: pa.Table,
@@ -217,7 +225,17 @@ def _ensure_msy_exposure(
     min_mappability: float,
 ) -> tuple[NDArray[np.float64], int]:
     """Compute or reuse cached 5 kb diploid-equivalent MSY exposure on ``msy``."""
-    if msy.chry_exposure is None:
+    min_map_f = float(min_mappability)
+    cached_in = msy.exposure_inputs
+    cache_valid = (
+        msy.chry_exposure is not None
+        and cached_in is not None
+        and cached_in[0] == min_map_f
+        and _opt_arr_eq(cached_in[1], overrides[0])
+        and _opt_arr_eq(cached_in[2], overrides[1])
+        and _opt_arr_eq(cached_in[3], overrides[2])
+    )
+    if not cache_valid or msy.chry_exposure is None:
         msy.chry_exposure, msy.n_auto_usable = compute_5k_msy_exposure(
             msy.sample,
             msy.sample_5k,
@@ -228,6 +246,12 @@ def _ensure_msy_exposure(
             msy.roles,
             overrides,
             min_mappability,
+        )
+        msy.exposure_inputs = (
+            min_map_f,
+            None if overrides[0] is None else overrides[0].copy(),
+            None if overrides[1] is None else overrides[1].copy(),
+            None if overrides[2] is None else overrides[2].copy(),
         )
     return msy.chry_exposure, msy.n_auto_usable
 

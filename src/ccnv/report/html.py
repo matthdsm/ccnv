@@ -374,10 +374,10 @@ def render_genome_plot(
                 f"segment coordinates [{s.start}, {s.end}) exceed uint32 bounds [0, {MAX_SCHEMA_COORD}]"
             )
         zf = float(s.zscore)
-        z_json = (
+        z_json: float | str | None = (
             round(zf, 6)
             if np.isfinite(zf)
-            else (None if np.isnan(zf) else (1e9 if zf > 0.0 else -1e9))
+            else (None if np.isnan(zf) else ("+Inf" if zf > 0.0 else "-Inf"))
         )
         row: list[object] = [
             contig_to_idx[s.contig],
@@ -404,9 +404,7 @@ def render_genome_plot(
         segment_calls.append(s.call)
         segment_cns.append(int(s.copy_number) if s.copy_number is not None else None)
         qv = float(s.q_value)
-        segment_qvals.append(
-            None if np.isnan(qv) else float(f"{min(1.0, max(0.0, qv)):.6g}")
-        )
+        segment_qvals.append(None if np.isnan(qv) else float(min(1.0, max(0.0, qv))))
 
     band_rows = [
         [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]

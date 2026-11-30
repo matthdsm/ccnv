@@ -76,6 +76,7 @@ from ccnv.models import (
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
 from ccnv.report import write_outputs
 from ccnv.report._common import partition_contig_runs
+from ccnv.report.vcf import _validate_vcf_sample_name
 from ccnv.stats.segmentation import (
     ContigSegmentationInput,
     segment_and_score_genome,
@@ -727,6 +728,12 @@ def _validate_config(config: PredictConfig) -> None:
         validate_min_mappability(config.min_mappability)
     except CovariateError as err:
         raise PredictError(str(err)) from err
+    if config.vcf:
+        sample_name = config.prefix.name if config.prefix.name else "SAMPLE"
+        try:
+            _validate_vcf_sample_name(sample_name)
+        except ValueError as err:
+            raise PredictError(str(err)) from err
 
 
 run_predict: Final = run
