@@ -1,12 +1,12 @@
 # CLI Reference
 
-`ccnv` provides four subcommands: `extract`, `reference`, `ref-qc`, and `predict`. Commands accept `--prefix` and append canonical suffixes automatically; do not include file extensions in `--prefix`.
+`ccnv` provides four subcommands: `extract`, `reference`, `ref-qc`, and `predict`. Commands accept `--prefix` and append canonical suffixes automatically; omit file extensions in `--prefix`.
 
-Every command accepts `-h`/`--help`, `-v`/`--version`, and `--loglevel` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`; default `WARNING`). See [Pipeline Architecture](pipeline.md) for algorithmic details.
+Every command accepts `-h`/`--help`, `-v`/`--version`, and `--loglevel` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`; default `WARNING`). See [Pipeline Architecture](pipeline.md) for stage details.
 
 ## `extract`
 
-Stream a BAM or CRAM alignment into binned sample Parquet sketches (`<prefix>.ccnv`) using the compiled Rust `ccnv._core` scanner, binning paired-end proper pairs by dyad midpoint (`TLEN > 0`) and single-end reads by 0-based `reference_start`. Populates per-bin `count`, `paired_count`, `frag_len_sum`, `short_frag_count`, `endpoint_count`, `frag_gc_sum`, and 24 fixed-edge piecewise-uniform (variable-width: 20 bp, 10 bp, 50 bp, and 201 bp) fragment length bands `frag_bands` along with `ccnv.qc` and `ccnv.fragmentomics` Parquet metadata. Single-threaded extraction streams sequentially without an index; multi-threaded tile extraction requires an existing `.bai`/`.csi`/`.crai` index.
+Stream a BAM or CRAM alignment into binned sample Parquet sketches (`<prefix>.ccnv`) using the compiled Rust `ccnv._core` scanner, binning paired-end proper pairs by dyad midpoint (`TLEN > 0`) and single-end reads by 0-based `reference_start`. Populates per-bin `count`, `paired_count`, `frag_len_sum`, `short_frag_count`, `endpoint_count`, `frag_gc_sum`, and 24 fixed-edge variable-width (`20 bp`, `10 bp`, `50 bp`, and `201 bp`) fragment length bands `frag_bands` along with `ccnv.qc` and `ccnv.fragmentomics` Parquet metadata. Single-threaded extraction streams sequentially without an index; multi-threaded tile extraction requires an existing `.bai`/`.csi`/`.crai` index.
 
 ```console
 ccnv extract ALIGNMENT [--prefix PREFIX] [options]
@@ -52,7 +52,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | --- | --- | --- |
 | `-s`, `--samplesheet` | unset | Cohort samplesheet (`.yaml`, `.yml`, or `.json`) in root-list format listing sample Parquets with optional `sex` and `ff` overrides. Mutually exclusive with `--fasta`. |
 | `--fasta` | unset | Reference FASTA for building a flat uniform-depth reference model without a cohort (germline mode only). Mutually exclusive with `--samplesheet`. |
-| `--mode` | `germline` | Reference model mode: `germline` (standard CNV models) or `prenatal` (fits CNV branches plus closed-form Poisson MSY `FFY`, 100 kb logit-ensemble `FFA`, forward $R_X$, fetal/maternal fragment length densities, reference-side 24-band Fisher weighting $w^{\ast}_{0.08}$, and 36-feature logit-ensemble `FF_size`). |
+| `--mode` | `germline` | Reference model mode: `germline` (standard CNV models) or `prenatal` (fits CNV branches plus Poisson MSY `FFY`, 100 kb logit-ensemble `FFA`, forward $R_X$, fetal/maternal fragment length densities, reference-side 24-band Fisher weighting $w^{\ast}_{0.08}$, and 36-feature logit-ensemble `FF_size`). |
 | `--prenatal-binsize` | `100000` | Target bin size in bases for coarsening autosomal and `chrX` counts in memory for prenatal `FFA` and `FFX` models. |
 | `--prefix` | required | Output prefix. Writes `<prefix>.ccnv` and `<prefix>_qc.json`. |
 | `--bin-size` | `5000` | Target bin size in bases. Cohort samples with different bin sizes are rebinned in memory if contig lengths match. |
@@ -77,14 +77,14 @@ flowchart LR
     A["Samplesheet (.yaml/.json) or FASTA"] --> B["Validation & In-Memory Rebinning"]
     B --> C["DESeq2 Depth Scaling & Poisson Covariate Normalization"]
     C --> D["Sex Inference & Branching"]
-    D --> E["Gavish-Donoho SVHT PCA Decomposition"]
-    E --> F["Prototype Graph Construction & Smyth EB Nulls"]
+    D --> E["Gavish-Donoho PCA Decomposition"]
+    E --> F["Prototype Graph & Empirical Bayes Nulls"]
     F --> G["<prefix>.ccnv & <prefix>_qc.json"]
 ```
 
 ## `ref-qc`
 
-Evaluate quality control metrics and branch usability verdicts (`PASS`, `WARN`, `FAIL`) on an existing reference `.ccnv` file, writing `<prefix>_qc.json` (including a `prenatal` summary block for prenatal references) and printing a summary verdict to `stderr`.
+Check reference quality metrics and branch usability verdicts (`PASS`, `WARN`, `FAIL`) on an existing reference `.ccnv` file, writing `<prefix>_qc.json` (including a `prenatal` summary block for prenatal references) and printing a summary verdict to `stderr`.
 
 ```console
 ccnv ref-qc REFERENCE [--prefix PREFIX] [options]
@@ -98,7 +98,7 @@ ccnv ref-qc REFERENCE [--prefix PREFIX] [options]
 
 ## `predict`
 
-Normalize a sample against a reference model, segment with calibrated Pelt change-point detection with mBIC penalty, score segments with dyadic BLUE precision Z-scores, and call discrete copy-number events via integer copy-number Bayes factors ($CN \in \{0, 1, 2, 3, 4+\}$).
+Normalize a sample against a reference model, segment with compiled Rust PELT change-point detection and a modified BIC penalty, score segments with precision-weighted Z-scores adjusted for neighboring-bin correlation, and call integer copy-number events via Bayes factors ($CN \in \{0, 1, 2, 3, 4+\}$).
 
 ```console
 ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
@@ -108,13 +108,13 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | --- | --- | --- |
 | `SAMPLE` | required | Input BAM, CRAM (requires `--fasta`), or sample `.ccnv` Parquet file. |
 | `REFERENCE` | required | Reference `.ccnv` file from `reference`. |
-| `--mode` | `germline` | Prediction mode: `germline` (standard diploid CNV analysis) or `prenatal` (joint CNV, Student-$t_4$ IRLS precision-fused fetal fraction, reference-side 24-band Fisher read weighting, 4D erfc ray-marginalized SCA, 2-fetus `FF`/`FM`/`MM` twin stoichiometry classification, male-fetus $5\text{ kb}$ `chrY` MSY normalization, ratio-based segment discordance, and 5-state self-referenced origin calling). |
-| `--twins / --no-twins` | `--no-twins` | Declare a known twin pregnancy in `prenatal` mode (`--twins` forces twin mode, while `--no-twins` selects the default automatic detection mode evaluating de novo twin stoichiometry `FF`/`FM`/`MM` alongside `sca`). |
+| `--mode` | `germline` | Prediction mode: `germline` (standard diploid CNV analysis) or `prenatal` (joint CNV, heavy-tailed ($t_4$) precision-weighted fetal fraction fusion, reference-side 24-band Fisher read weighting, joint 4-channel SCA classification, 2-fetus `FF`/`FM`/`MM` twin sex-pair classification, male-fetus $5\text{ kb}$ `chrY` MSY normalization, ratio-based segment discordance, and 5-state joint depth/fragment-length origin calling). |
+| `--twins / --no-twins` | `--no-twins` | Declare a known twin pregnancy in `prenatal` mode (`--twins` forces twin mode, while `--no-twins` runs default automatic detection evaluating twin sex composition `FF`/`FM`/`MM` alongside `sca`). |
 | `-o`, `--prefix` | sample stem | Output path prefix. |
 | `-t`, `--threads` | CPU count | Total CPU budget for alignment streaming, projection, and segmentation. |
-| `--sex` | `autosomal` | Branch selection: `autosomal` (infers sex when sex branches exist), `female`, or `male`. (In `prenatal` mode, `chrX` is always normalized against the diploid `XX` female branch, and $5\text{ kb}$ `chrY` is normalized via `prenatal_ffy` when `fetal_sex == "M"` and omitted when `fetal_sex == "F"`). |
+| `--sex` | `autosomal` | Branch selection: `autosomal` (infers sex when sex branches exist), `female`, or `male`. (In `prenatal` mode, `chrX` always normalizes against the diploid `XX` female branch, and $5\text{ kb}$ `chrY` normalizes via `prenatal_ffy` when `fetal_sex == "M"` and is omitted when `fetal_sex == "F"`). |
 | `--penalty` | `1.0` | Breakpoint penalty multiplier $\gamma$ for mBIC segmentation over euchromatic arm blocks. |
-| `--z-threshold` | `3.0` | Absolute dyadic BLUE Z-score threshold for calling gains and losses. |
+| `--z-threshold` | `3.0` | Absolute precision-weighted segment Z-score threshold for calling gains and losses. |
 | `--ratio-threshold` | unset | Absolute $\log_2$ ratio call threshold (overrides `--z-threshold` when set). |
 | `--min-reference-bins` | `3` | Minimum within-sample reference prototypes required to normalize a target bin. |
 | `--mask-repeats` | `3` | Outlier-masking iterations during within-sample normalization. |
@@ -132,7 +132,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 Prediction outputs:
 
 - `<prefix>_bins.bed.gz` (`.tbi` or `.csi`) and optional `<prefix>_bins.vcf.gz` (`.tbi` or `.csi`): Per-bin $\log_2$ ratio, z-score, precision weight, reference bin count, mask status, and branch (`.csi` index emitted automatically when any contig exceeds $512\text{ Mb}$; includes `prenatal_ffy` $5\text{ kb}$ `chrY` bins in `prenatal` mode when `fetal_sex == "M"`, omitted when `fetal_sex == "F"`).
-- `<prefix>_segments.bed.gz` (`.tbi` or `.csi`) and `<prefix>_segments.vcf.gz` (`.tbi` or `.csi`): Segmented intervals with weighted mean $\log_2$ ratio, BLUE z-score, weight, bin count, and call (including male-fetus `chrY` segments when `fetal_sex == "M"`). In `prenatal` mode, BED tables append `expected_ratio`, `implied_ff`, `discordant`, `discordance_reason`, `frag_short_ratio`, `frag_llr_size`, and `origin_call`, and VCF files add `INFO` tags (`DISCORDANT`, `DISC_REASON`, `FRAG_SHORT_R`, `FRAG_LLR`, `ORIGIN`, `MOSAIC_FRAC`), `FORMAT` fields (`EXP_LOG2R`, `IMPLIED_FF`), and header metadata (`##fetalSex`, `##fetalFraction`, `##scaCall`).
+- `<prefix>_segments.bed.gz` (`.tbi` or `.csi`) and `<prefix>_segments.vcf.gz` (`.tbi` or `.csi`): Segmented intervals with weighted mean $\log_2$ ratio, segment Z-score, weight, bin count, and call (including male-fetus `chrY` segments when `fetal_sex == "M"`). In `prenatal` mode, BED tables append `expected_ratio`, `implied_ff`, `discordant`, `discordance_reason`, `frag_short_ratio`, `frag_llr_size`, and `origin_call`, and VCF files add `INFO` tags (`DISCORDANT`, `DISC_REASON`, `FRAG_SHORT_R`, `FRAG_LLR`, `ORIGIN`, `MOSAIC_FRAC`), `FORMAT` fields (`EXP_LOG2R`, `IMPLIED_FF`), and header metadata (`##fetalSex`, `##fetalFraction`, `##scaCall`).
 - `<prefix>_calls.bed.gz` (`.tbi` or `.csi`) and `<prefix>_calls.vcf.gz` (`.tbi` or `.csi`): Called `gain` and `loss` segments only (encoded as `<DUP>` and `<DEL>` in VCFv4.2, including prenatal columns and tags in `prenatal` mode).
 - `<prefix>_qc.json`: Prediction quality metrics covering predicted sample `sex` (`"female"`, `"male"`, or `null`), effective target contig reads and `lambda_gc`, CNV summary, sample `fragmentomics` metrics (`paired_end`, `total_paired_fragments`, `chromatosome_mode_bp`, `core_shoulder_bp`, `sizing_shift_bp`, `self_referenced_peak_ratio`, `dinucleosome_fraction`, `high_mw_fraction`, `helical_10bp_amplitude`, `motif_diversity_score`, and warnings such as `WARN_HIGH_LEUKOCYTE_DNA`), and, in `prenatal` mode, `fetal_sex`, `gestation`, `fetal_sexes`, `male_ff`, `female_ff`, `twin_confidence`, `active_ff`, `effective_ff`, `active_ff_se`, `active_ff_source`, `sca`, `twin` (`call`, `fetal_sexes`, `is_twin`, `twin_probability`, `confidence`, `posteriors`, `male_ff`, `female_ff`), `ffy`, `ffa`, `ffx`, `ff_size`, `chrx_ratio`, `chry_score`, `yfrac_threshold`, `low_ff_warning`, `origin_summary`, `lod_ff_35mb`, `lod_ff_3mb`, and `warnings`.
 - `<prefix>_plot.html`: Interactive Plotly WebGL genome-wide copy-number profile with pan/zoom, coordinate/cytoband search, configurable Z-score and $\log_2$ ratio threshold color-coding, cytoband ideogram track (auto-populated from bundled GRCh38 cytobands when canonical contig lengths match `hg38`, or overridden via `--cytobands`), and, in `prenatal` mode, prenatal status banner (`FF (Y/A/X/Size)`, displaying the resolved twin sex pair such as `Twins (F/M)` when `gestation == "twin"` and per-sex `Twin FF (M/F)` when both `male_ff` and `female_ff` are available), male-fetus `chrY` profile when `fetal_sex == "M"` (omitted when `fetal_sex == "F"`), fetal fraction reference lines, fragmentomic origin hover fields, and high-contrast purple `#9333ea` discordant segment overlays. See [Visualization Overview](visualization.md) for track details and color legends.
@@ -141,10 +141,10 @@ Prediction outputs:
 flowchart LR
     A["Sample (.bam/.cram/.ccnv) & Reference .ccnv"] --> B["In-Memory Streaming & Prenatal Model Selection"]
     B --> C["Branch Selection & Poisson Covariate Correction"]
-    C --> D["Robust HuberRegressor PCA Projection"]
+    C --> D["Outlier-Resistant HuberRegressor PCA Projection"]
     D --> E["Prototype Graph Within-Sample Normalization & EB Weights"]
-    E --> F["Pre-Split Euchromatic Segmentation (Calibrated Pelt + mBIC)"]
-    F --> G["Dyadic BLUE Scoring & Integer CN Bayes Factor Calling"]
+    E --> F["Euchromatic Arm Segmentation (PELT + mBIC)"]
+    F --> G["Precision-Weighted Z-Scores & Integer CN Calling"]
     G --> H["BED.gz, VCF.gz, QC.json & HTML via ccnv._core"]
 ```
 
@@ -152,9 +152,9 @@ flowchart LR
 
 An IUC-compatible Galaxy tool suite under `galaxy/` (`galaxy/.shed.yml`, `galaxy/macros.xml`, `galaxy/ccnv_extract.xml`, `galaxy/ccnv_reference.xml`, `galaxy/ccnv_ref_qc.xml`, and `galaxy/ccnv_predict.xml`) wraps every CLI subcommand and flag for Galaxy workflows and ToolShed deployment (`suite_ccnv`).
 
-- Extensionless `.dat` symlink staging: Galaxy mounts history datasets with `.dat` paths while `ccnv` inspects file extensions and sidecar indexes, so each wrapper symlinks inputs to canonical names inside the job working directory (`input.bam`/`.bai`, `input.cram`/`.crai`, `reference.fa` plus cached `.fai` when present, `.ccnv` Parquets, `.bw`/`.fa`/`.bed` covariate tracks, and `gzip -t`-detected `cytobands.bed` or `cytobands.bed.gz`). For `ccnv extract` and `ccnv predict`, `--threads` uses `${GALAXY_SLOTS:-1}` when an alignment index is attached and falls back to `CCNV_THREADS=1` when index metadata is absent.
-- Automated `samplesheet.json` generation: `ccnv_reference.xml` accepts a control `.ccnv` collection (`cohort_collection`), per-sample annotated entries with optional `sex` (`F`/`M`) and `ff` overrides (`cohort_annotated`), or a single germline FASTA (`flat_fasta`), generating a schema-validated `samplesheet.json` inside cohort runs.
-- Galaxy output datatype mapping: `ccnv_predict.xml` decompresses `<prefix>_bins.bed.gz`, `<prefix>_segments.bed.gz`, and `<prefix>_calls.bed.gz` via `gzip -dc` into plain `format="bed"` datasets for downstream Galaxy tools while emitting `<prefix>_segments.vcf.gz`, `<prefix>_calls.vcf.gz`, and opt-in `<prefix>_bins.vcf.gz` as `format="vcf_bgzip"`, `<prefix>_qc.json` as `format="json"`, and `<prefix>_plot.html` as `format="html"` with conditional `<filter>` guards matching `--vcf`, `--bins-vcf`, and `--plot`.
+- **Extensionless `.dat` symlink staging**: Galaxy mounts history datasets with `.dat` paths while `ccnv` inspects file extensions and sidecar indexes, so each wrapper symlinks inputs to canonical names inside the job working directory (`input.bam`/`.bai`, `input.cram`/`.crai`, `reference.fa` plus cached `.fai` when present, `.ccnv` Parquets, `.bw`/`.fa`/`.bed` covariate tracks, and `gzip -t`-detected `cytobands.bed` or `cytobands.bed.gz`). For `ccnv extract` and `ccnv predict`, `--threads` uses `${GALAXY_SLOTS:-1}` when an alignment index is attached and falls back to `CCNV_THREADS=1` when index metadata is absent.
+- **Automated `samplesheet.json` generation**: `ccnv_reference.xml` accepts a control `.ccnv` collection (`cohort_collection`), per-sample annotated entries with optional `sex` (`F`/`M`) and `ff` overrides (`cohort_annotated`), or a single germline FASTA (`flat_fasta`), generating a schema-validated `samplesheet.json` inside cohort runs.
+- **Galaxy output datatype mapping**: `ccnv_predict.xml` decompresses `<prefix>_bins.bed.gz`, `<prefix>_segments.bed.gz`, and `<prefix>_calls.bed.gz` via `gzip -dc` into plain `format="bed"` datasets for downstream Galaxy tools while emitting `<prefix>_segments.vcf.gz`, `<prefix>_calls.vcf.gz`, and opt-in `<prefix>_bins.vcf.gz` as `format="vcf_bgzip"`, `<prefix>_qc.json` as `format="json"`, and `<prefix>_plot.html` as `format="html"` with conditional `<filter>` guards matching `--vcf`, `--bins-vcf`, and `--plot`.
 
 ## Exit Codes
 

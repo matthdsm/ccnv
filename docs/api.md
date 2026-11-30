@@ -1,13 +1,13 @@
 # API Reference
 
-This document maps the Python and compiled Rust (`ccnv._core`) API of `ccnv`, covering package entry points, typed domain models, I/O readers and writers, statistical kernels, feature-engineering pipelines, QC evaluators, report generators, and module-level call-graph DAGs. For architectural overviews, CLI flags, and statistical equations, see [Pipeline Architecture](pipeline.md), [CLI Reference](cli.md), and [Mathematical Methodology](methodology.md).
+The `ccnv` API covers Python modules and the compiled Rust (`ccnv._core`) extension: package entry points, typed domain models, I/O readers and writers, statistical kernels, feature-engineering pipelines, QC evaluators, report generators, and module-level call-graph DAGs. For pipeline overviews, CLI flags, and statistical equations, see [Pipeline Architecture](pipeline.md), [CLI Reference](cli.md), and [Mathematical Methodology](methodology.md).
 
 !!! note
     Top-level aliases (`ccnv.run_extract`, `ccnv.run_reference`, `ccnv.run_reference_qc`, `ccnv.run_predict`) are loaded lazily via `__getattr__` so CLI startup and lightweight metadata checks avoid importing NumPy, SciPy, scikit-learn, and PyArrow until an execution stage begins. This page is contract-tested against the live `src/ccnv` AST (`tests/test_docs_markdown.py`): any relevant code change adding, removing, moving, or renaming modules, symbols, parameter signatures, or call-graph edges must update the corresponding section and DAGs in lockstep.
 
 ## 1. Architecture & Call-Graph DAGs
 
-The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circular imports across architectural layers and pipeline stages. The five diagrams below trace dependencies from package tiers down to stage-specific function call graphs.
+The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circular imports across package layers and pipeline stages. The five diagrams below trace dependencies from package tiers down to stage-specific function call graphs.
 
 ### 1.1 Package & Module Tier DAG
 
@@ -239,7 +239,7 @@ Stage 2 orchestrator for building germline and prenatal CNV reference models.
 
 - **`run(config: ReferenceConfig) -> Path`** — Validates inputs, builds the reference PyArrow table, writes `<prefix>.ccnv` Parquet, and runs reference QC (re-exported as `run_reference`).
 - **`build_reference_table(cohort: Cohort, config: ReferenceConfig) -> pa.Table`** — Coordinates track loading, contig-role and sex resolution, CNV branch fitting, optional prenatal calibration, and Schema v2.0.0 table assembly.
-- **Internal reference helpers** — `_load_cohort`, `_fit_cnv_branches`, `_validate_config`, `_resolve_contig_roles`, `_resolve_sexes`, `_resolve_sex_signal`, and `_fit_branch` load cohort/FASTA layouts, classify sex groups, and fit super-block scales, Poisson exogenous regressions, whitened SVHT PCA, Prototype Graph models, and moderated overdispersions.
+- **Internal reference helpers** — `_load_cohort`, `_fit_cnv_branches`, `_validate_config`, `_resolve_contig_roles`, `_resolve_sexes`, `_resolve_sex_signal`, and `_fit_branch` load cohort/FASTA layouts, classify sex groups, and fit super-block scales, Poisson covariate regressions, whitened SVHT PCA, Prototype Graph models, and moderated overdispersions.
 
 ### `ccnv.ref_qc` (`src/ccnv/ref_qc.py`)
 
@@ -325,7 +325,7 @@ Typed exception hierarchy rooted at `CcnvError`.
 - **`CcnvError`** — Base exception class for all domain and pipeline failures in `ccnv`.
 - **`ReferenceError`** — Raised for invalid reference inputs, missing branches, or failed model fitting.
 - **`InvalidInputError`** — Raised for malformed CLI/API arguments, conflicting flags, or invalid filesheets.
-- **`CovariateError`** — Raised when exogenous GC, mappability, or FASTA tracks fail validation or alignment.
+- **`CovariateError`** — Raised when GC, mappability, or FASTA tracks fail validation or alignment.
 - **`PredictError`** — Raised when single-sample prediction preconditions or prenatal/branch compatibility checks fail.
 - **`BinCompatibilityError`** — Subclass raised when sample and reference bin sizes, contig layouts, or rebinning rules are incompatible without upsampling.
 - **`SchemaError`** — Raised when Arrow Parquet schemas or metadata fields violate contract specifications.
@@ -465,7 +465,7 @@ Within-sample 1 Mb super-block aggregation for robust DESeq2 median-of-ratios de
 
 ### `ccnv.stats.regression` (`src/ccnv/stats/regression.py`)
 
-Exogenous bias correction and convex regularized logit-link regression ensembles.
+Covariate bias correction and convex regularized logit-link regression ensembles.
 
 - **`LogitEnsembleFit`** — Dataclass storing standardized design parameters and fitted linear weights for `RidgeCV`/`ElasticNetCV` logit-link predictors.
 - **`standardize_column(arr)`** — Computes robust mean/scale standardization parameters avoiding zero-variance division.
@@ -474,7 +474,7 @@ Exogenous bias correction and convex regularized logit-link regression ensembles
 - **`hsm_biweight_mode(values, weights)`** — Refines half-sample mode estimates with two-step precision-weighted Tukey biweight iterations.
 - **`fit_logit_linear_ensemble(X, y, *, standardize, l1_ratios, ridge_alphas, enet_alphas, seed, max_iter)`** — Fits a $K$-fold out-of-fold cross-validated convex `RidgeCV` + `ElasticNetCV` logit-link ensemble (`FFA` / `FF_size`).
 - **`build_exogenous_covariate_basis(usable, *, bin_size, gc, gc_quantiles, mappability, ref_frag_len, ref_ep_rate)`** — Constructs clamped natural spline / quantile design matrices over GC content, 8-quantile GC profile, mappability, and fragmentomics covariates.
-- **`fit_poisson_covariate_trends(counts, size_factors, exposure, usable, design_usable, *, fit_mask, max_fit_bins, threads)`** — Fits zero-inclusive Poisson GLM bias curves on winsorized sample counts against the exogenous basis and returns multiplicative normalization trends.
+- **`fit_poisson_covariate_trends(counts, size_factors, exposure, usable, design_usable, *, fit_mask, max_fit_bins, threads)`** — Fits zero-inclusive Poisson GLM bias curves on winsorized sample counts against the covariate basis and returns multiplicative normalization trends.
 - **Internal regression helpers** — `_count_distinct_up_to`, `_fit_convex_logit_pair`, `_clamped_quantile_splines`, `_append_standardized_columns`, `_validate_optional_1d_track`, `_usable_spline_covariate`, `_poisson_deviance_residuals`, `_winsorize_poisson_counts`, and `_fit_single_sample_poisson` construct basis features and stabilize GLM optimization.
 
 ### `ccnv.stats.pca` (`src/ccnv/stats/pca.py`)
@@ -522,7 +522,7 @@ Low-level mathematical models for prenatal Y-chromosome estimation, forward FFX 
 - **`PoissonFFYModel`** — Dataclass holding background maternal false-positive rate and male slope for `chrY` fetal-fraction MLE.
 - **`SCARayClassification`** — Dataclass storing 4D Gaussian mixture ray parameters across diploid and aneuploid karyotype classes (`XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`).
 - **`TwinClassification`** — Dataclass storing 2-fetus twin stoichiometry results (`TwinResult`, `gestation`, `fetal_sexes`, `male_ff`, `female_ff`, `twin_confidence`, and reconciled `active_ff`, `active_ff_se`, `active_ff_source`).
-- **`effective_ffa_sigma(sigma_ffa, olm_weights, *, has_alt_ff)`** — Computes effective `FFA` standard error, inflating uncertainty when autosomal PCA regression weights are heavily shrunk and an orthogonal fetal-fraction channel is available.
+- **`effective_ffa_sigma(sigma_ffa, olm_weights, *, has_alt_ff)`** — Computes effective `FFA` standard error, inflating uncertainty when autosomal PCA regression weights are heavily shrunk and an independent fetal-fraction channel is available.
 - **`compute_autosomal_density(counts, contigs, exposure, mappability, gc_trend, autosomal_mask)`** — Computes chromosome-median ratio-of-sums autosomal read density used to scale sex-contig relative expectations.
 - **`fit_msy_sex_mixture(msy_counts, msy_exposure, *, bic_delta_min)`** — Fits the two-component `MSYSexModel` expectation-maximization classifier for reference sex labeling.
 - **`fit_poisson_msy_ffy(msy_bin_counts, msy_bin_exposure, mappability, female_mask, male_mask, labeled_ff)`** — Identifies clean single-copy MSY bins and fits exact closed-form Poisson MLE models of Y-based fetal fraction (`FFY`) using Empirical Bayes rate-centered female background shrinkage and origin-constrained inverted slope calibration.
@@ -617,11 +617,11 @@ Compiled branch models and single-sample within-sample prototype normalization.
 - **`BranchModel`** — Dataclass holding aligned reference tracks, whitened PCA matrices, off-contig Prototype Graph indices/weights, biological dispersions, and usable masks for one branch.
 - **`BranchNormalizationResult`** — Dataclass returning bin-level log2 ratios, precision weights, residuals, scale factors, and per-sample covariate predictions.
 - **`shrink_kish_kappa(counts, kappa_frag, *, eligible_mask)`** — Shrinks per-bin compound-Poisson variance dispersion factors toward the branch median at low effective read counts.
-- **`apply_lower_tail_deviance_floor(counts, expected, ratios, kappa, shot_var, bio_var, tau)`** — Applies lower-tail Poisson deviance inflation to shot noise while combining biological overdispersion orthogonally.
+- **`apply_lower_tail_deviance_floor(counts, expected, ratios, kappa, shot_var, bio_var, tau)`** — Applies lower-tail Poisson deviance inflation to shot noise while adding biological overdispersion independently.
 - **`estimate_adjacent_dispersion_tau(valid_indices, contigs, centered_ratios, sig0_sq, *, tau_min, tau_max)`** — Estimates sample overdispersion scale $\hat{\tau}$ from MAD-scaled adjacent same-contig bin differences clamped to `[tau_min, tau_max]`.
 - **`align_reference_unmasked_bins(sample, reference)`** — Aligns unmasked reference branch intervals onto target sample bin coordinates.
 - **`build_branch_model_from_tables(ref_table, branch, *, sample, ref_meta)`** — Compiles a `BranchModel` from filtered reference Parquet rows and optional `SampleBuffers`.
-- **`normalize_sample_branch(counts, exposure, model, *, mask_repeats, kappa_frag, min_reference_bins, gc_override, gc_quantiles_override, mappability_override, n_mask_override, min_mappability)`** — Executes super-block depth scaling, per-sample Poisson exogenous bias removal, Huber PCA projection, weighted prototype baseline reconstruction, and Empirical Bayes precision weight synthesis.
+- **`normalize_sample_branch(counts, exposure, model, *, mask_repeats, kappa_frag, min_reference_bins, gc_override, gc_quantiles_override, mappability_override, n_mask_override, min_mappability)`** — Executes super-block depth scaling, per-sample Poisson covariate bias removal, Huber PCA projection, weighted prototype baseline reconstruction, and Empirical Bayes precision weight synthesis.
 - **`normalize_branch(model, config, *, gc_override, gc_quantiles_override, n_mask_override, mappability_override)`** — Normalizes one `BranchModel` using `PredictConfig` settings and optional track overrides, returning a typed `BinResult`.
 - **Internal normalization helpers** — `_col_np`, `_opt_sentinel_track`, `_infer_bin_size`, `_project_expected_counts`, `_calibrated_loco_baseline`, `_evaluate_loco_scores`, and `_empty_norm_result` handle sentinel decoding and LOCO prototype median scoring.
 
@@ -650,7 +650,7 @@ Coarse 100 kb autosomal/sex grid construction and covariate coarsening for prena
 - **`compute_100k_profiles(counts_matrix, contigs, starts, ends, bin_size, auto_mask, chrx_mask)`** — Computes 100 kb normalized log2 ratio profiles and zero-inclusive Haldane `+0.5` Jensen-debiased `chrX` dosage ratios used by `FFA` regression and `FFX` baseline calibration.
 - **`compute_covariate_chrx_ratio(sample, reference_table, pm, *, overrides, min_mappability)`** — Computes autosomal-anchored Poisson covariate-normalized and locus-adjusted `chrX` ratio mapped to the reference `FFX` calibration scale when `autosomal` and `female_sex` covariate tracks are present.
 - **`extract_ref_contig_roles(reference_table, ffy_ref)`** — Reads optional custom contig roles from reference metadata or the `prenatal_ffy` branch.
-- **`resolve_5k_covariates(bufs, bufs_5k, auto_5k, ffy_ref, ffy_align, gc_override, map_override, n_mask_override, min_mappability)`** — Resolves 5 kb autosomal and MSY exogenous tracks honoring user prediction overrides.
+- **`resolve_5k_covariates(bufs, bufs_5k, auto_5k, ffy_ref, ffy_align, gc_override, map_override, n_mask_override, min_mappability)`** — Resolves 5 kb autosomal and MSY covariate tracks honoring user prediction overrides.
 - **`fit_sample_gc_exponent(counts, exposure, mappability, gc_mult, auto_mask)`** — Fits a sample-specific log-linear GC exponent $\hat{\beta}_{\text{GC}} \in [-3.0, 3.0]$ across usable autosomal 5 kb bins via zero-inclusive 12-step damped 1D Newton-Raphson exact Poisson profile MLE.
 - **`compute_5k_msy_exposure(bufs, bufs_5k, reference_table, ffy_ref, ffy_bin, ffy_align, roles, overrides, min_mappability)`** — Computes per-bin 5 kb diploid-equivalent MSY exposure across `prenatal_ffy` rows (incorporating $\hat{\beta}_{\text{GC}}$) and usable autosomal bin count.
 - **`resolve_ffy_bin_size(reference_table, ffy_ref_s, ffy_ref_e, fallback)`** — Resolves the 5 kb reference bin size from `ReferenceMetadata` or `prenatal_ffy` interval spans.
@@ -665,7 +665,7 @@ High-level prenatal reference training and single-sample inference orchestration
 
 - **`fit_prenatal_models(sample_tables, entries, *, prenatal_bin_size, cohort_gc, cohort_mappability, cohort_n_mask, min_mappability, autosomes, sex_contigs, sex_signal_contig, seed)`** — Trains `FFY` (5 kb `chrY` MSY MLE with empirical per-bin male efficiency in `null_mean` and female-anchored `yfrac_threshold`), `FFA` (100 kb full-cohort PCA + logit ensemble with nested 5-fold CV `sigma_ffa`), forward `FFX`, fragmentomic deconvolution + Fisher weighting + `FF_size`, 4D SCA classifier, and `PrenatalModelMetadata`.
 - **`predict_prenatal(sample, reference_table, prenatal_meta, *, min_ff_warning, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability, twins)`** — Evaluates `FFY`, `FFX`, `FFA`, and `FF_size`, classifies karyotype via `classify_sca_ray_4d` (omitting `ffy=None` when `fetal_sex != "M"`) and twin stoichiometry via `classify_twin_pregnancy`, fuses `active_ff` via Student-$t_4$ IRLS, and synthesizes normalized prenatal diagnostic metrics.
-- **`normalize_prenatal_chry(sample, reference_table, prenatal_meta, prenatal_result, *, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability)`** — Normalizes 5 kb clean MSY `chrY` bins from `prenatal_ffy` for male-fetus (`fetal_sex == "M"`) prenatal samples against the FF-calibrated 1-copy Poisson baseline $\hat{\lambda}_b = e_b(s_{\text{bg}}\lambda_{\text{bg}, b} + \eta_b\frac{f}{2\kappa_{\text{cal}}})$ with Jensen-debiased $\log_2$ ratios, orthogonal `bio_dispersion` plus deviance-floored shot variance (`apply_lower_tail_deviance_floor`), and propagated FF baseline variance (returning `None` for female fetuses).
+- **`normalize_prenatal_chry(sample, reference_table, prenatal_meta, prenatal_result, *, sample_gc_override, sample_mappability_override, sample_n_mask_override, min_mappability)`** — Normalizes 5 kb clean MSY `chrY` bins from `prenatal_ffy` for male-fetus (`fetal_sex == "M"`) prenatal samples against the FF-calibrated 1-copy Poisson baseline $\hat{\lambda}_b = e_b(s_{\text{bg}}\lambda_{\text{bg}, b} + \eta_b\frac{f}{2\kappa_{\text{cal}}})$ with Jensen-debiased $\log_2$ ratios, independent `bio_dispersion` plus deviance-floored shot variance (`apply_lower_tail_deviance_floor`), and propagated FF baseline variance (returning `None` for female fetuses).
 - **Internal prenatal helpers** — `_evaluate_sca_and_active_ff` and `_compute_effective_ff` coordinate 4D SCA ray evaluation and active fetal fraction fallback logic.
 
 ### `ccnv.features.prenatal_origin` (`src/ccnv/features/prenatal_origin.py`)
