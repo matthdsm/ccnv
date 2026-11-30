@@ -159,7 +159,7 @@ This section documents the upstream open-license curations, cryptographic digest
 | :--- | :--- |
 | **Genome Build** | `GRCh38` |
 | **Updated Date (UTC)** | `2026-11-30` |
-| **Stamped Release Version** | `Unreleased` |
+| **Stamped Release Version** | `1.2.0` |
 | **License** | `CC0-1.0 / Public Domain` |
 | **Bundle Resource** | `src/ccnv/io/genes_hg38.tsv.gz` |
 | **Bundle Gzip Size** | `84610` bytes |
@@ -181,7 +181,7 @@ This section documents the upstream open-license curations, cryptographic digest
 | Source | License | Records Parsed | Bytes | Last-Modified | SHA-256 |
 | :--- | :--- | ---: | ---: | :--- | :--- |
 | [ClinGen Dosage Sensitivity Gene Curation List (GRCh38)](https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv) | `CC0-1.0` | 1,541 | 249,987 | `Mon, 30 Nov 2026 08:32:32 GMT` | `a8bb804aea4e5f5d9630c36a88017f8de5fcd88344543dd4513662f3226fe75a` |
-| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,741 | 1,142,445 | `Mon, 30 Nov 2026 16:49:55 GMT` | `5170c648e490569fd5ec60f7ee8e5c6e8d9a97069aa5eec61ee878ed37b57199` |
+| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,741 | 1,142,450 | `Mon, 30 Nov 2026 19:25:19 GMT` | `c884231678232a8c95d484ae80b1a3d2697a73caf8266d3ea2c8aff0c5c8d4a7` |
 | [Gene Curation Coalition (GenCC) Curated Submissions](https://search.thegencc.org/download/action/submissions-export-tsv) | `CC0-1.0` | 31,856 | 27,536,251 | `Sun, 29 Nov 2026 06:03:30 GMT` | `21367bbba6500e0910bd76330fd479a3d77a4ba965de959029c3669d3b152830` |
 | [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,470 | 17,037,207 | `Mon, 23 Nov 2026 17:19:30 GMT` | `46b83736ec351f15e22331575dce2f08416c5233765b26a08c65e6b42e56b651` |
 | [UCSC GRCh38 NCBI RefSeq Select / MANE Select Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqSelect.txt.gz) | `Public Domain` | 22,438 | 2,521,395 | `Wed, 13 Aug 2025 15:30:41 GMT` | `c57ad06a75bf02c48a69ea233fa814e9f7d653b9b586d7f81435729cc1f49828` |

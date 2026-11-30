@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-30
+
 ### Added
 
 - **Interactive Clinical Gene Track, `--genes` Override & Release Provenance Gate**: Added a synchronized bottom `Genes` track (`templates/gene_track.js`) to `<prefix>_plot.html` featuring 4-lane staggered WebGL interval bars colored live by active CNV state (`Gain` `#c43c39`, `Loss` `#3c8c5a`, `Discordant` `#9333ea`, `Neutral` `#334155`), collision-free strand-annotated gene symbol labels (`▸`/`◂`) when zoomed to $`\le 250\text{ Mb}`$, case-insensitive and contig-qualified (`chrY:SHOX`) gene-symbol search, segment hover gene previews, and a sortable `Genes` column (`gene_count` + `genes` in `<sample>_aberrations.tsv`); bundled an open-license GRCh38 ClinGen + GenCC clinical and dosage-sensitive protein-coding gene catalog (`src/ccnv/io/genes_hg38.tsv.gz`, auto-loaded on `hg38` layouts) with `--genes` BED4+/TSV and GTF/GFF3 override support across CLI and Galaxy (`ccnv_predict.xml`); and added `pixi run update-genes` generating `src/ccnv/io/genes_hg38_provenance.json` and updating Section 4 of [docs/visualization.md](docs/visualization.md) with mandatory refresh enforcement in `pixi run bump-version` and the GitHub Actions release pipeline.
@@ -54,6 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Galaxy Tool Suite (`galaxy/`)**: IUC-compatible 4-tool Galaxy suite (`ccnv_extract`, `ccnv_reference`, `ccnv_ref_qc`, `ccnv_predict`, shared `macros.xml` with `ccnv --version` `<version_command>`, and `.shed.yml` for `suite_ccnv`) providing extensionless `.dat` symlink staging, index-aware thread fallback, automated cohort `samplesheet.json` creation, decompressed `bed` and `vcf_bgzip` output mappings, `pixi run bump-version` `@TOOL_VERSION@` synchronization, and contract tests.
 - **Documentation, Packaging & CI/CD**: Zensical documentation site covering [Pipeline Architecture](docs/pipeline.md), [CLI Reference](docs/cli.md), [Visualization Overview](docs/visualization.md), [API Reference](docs/api.md) (with AST-verified module/signature tables and Mermaid call-graph DAGs), and [Mathematical Methodology](docs/methodology.md), Pixi maintenance tasks (`bump-version`, `bump-schema`), multi-platform Python `abi3` wheel builds (`linux/x86_64`, `linux/aarch64`, `macos/arm64`), and multi-architecture GHCR Docker images.
 
-[Unreleased]: https://github.com/matthdsm/ccnv/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/matthdsm/ccnv/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/matthdsm/ccnv/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/matthdsm/ccnv/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/matthdsm/ccnv/releases/tag/v1.0.0

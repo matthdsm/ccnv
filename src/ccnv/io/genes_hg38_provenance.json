@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "updated_date": "2026-11-30",
-  "release_version": null,
+  "release_version": "1.2.0",
   "genome_build": "GRCh38",
   "license": "CC0-1.0 / Public Domain",
   "bundle_resource": "src/ccnv/io/genes_hg38.tsv.gz",
@@ -57,9 +57,9 @@
       "name": "ClinGen Gene-Disease Validity Curations",
       "url": "https://search.clinicalgenome.org/kb/gene-validity/download",
       "license": "CC0-1.0",
-      "sha256": "5170c648e490569fd5ec60f7ee8e5c6e8d9a97069aa5eec61ee878ed37b57199",
-      "bytes": 1142445,
-      "last_modified": "Mon, 30 Nov 2026 16:49:55 GMT",
+      "sha256": "c884231678232a8c95d484ae80b1a3d2697a73caf8266d3ea2c8aff0c5c8d4a7",
+      "bytes": 1142450,
+      "last_modified": "Mon, 30 Nov 2026 19:25:19 GMT",
       "records_parsed": 3741
     },
     {
