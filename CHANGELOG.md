@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Galaxy ToolShed Publishing Metadata, Test Fixtures & `galaxy` Pixi Environment**: Prepared the [galaxy/](galaxy/) tool suite (`ccnv_extract`, `ccnv_reference`, `ccnv_ref_qc`, `ccnv_predict`, and `suite_ccnv`) for upload to both the Test and Main Galaxy ToolShed by updating `galaxy/.shed.yml` (`remote_repository_url`, per-tool and suite long descriptions, and tarball exclusions), adding XSD-validated `galaxy/repository_dependencies.xml`, ToolShed-rendered `galaxy/README.rst`, Planemo runbook [galaxy/README.md](galaxy/README.md), `all_fasta` data-table configurations (`tool_data_table_conf.xml.sample`, `tool_data_table_conf.xml.test`, `tool-data/all_fasta.loc.sample`), `<creator>` and Zenodo DOI (`10.5281/zenodo.24390872`) metadata in `galaxy/macros.xml`, `<assert_contents>` output checks, deterministic synthetic fixtures under `galaxy/test-data/`, and an isolated `galaxy` Pixi environment containing `planemo`.
+- **Galaxy ToolShed Publishing Metadata, Test Fixtures & `galaxy` Pixi Environment**: Made existing galaxy tool definition `toolshed` compliant and added an isolated `galaxy` Pixi environment containing `planemo`.
 
 ## [1.2.0] - 2026-11-30
 
