@@ -1,0 +1,5 @@
+# Copy this file to all_fasta.loc and register uncompressed reference FASTA paths
+# (tab-separated: <unique_build_id>\t<dbkey>\t<display_name>\t<file_path>).
+#
+# Example:
+#hg38	hg38	Human (GRCh38 no-alt analysis set)	/srv/galaxy/genomes/hg38/GRCh38_no_alt_analysis_set.fna

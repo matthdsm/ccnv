@@ -11,6 +11,7 @@ dist/
 *.npz
 *.parquet
 *.ccnv
+!galaxy/test-data/*.ccnv
 *bed.gz*
 *vcf.gz*
 *html

@@ -4,6 +4,7 @@
         <import>macros.xml</import>
     </macros>
     <expand macro="biotools"/>
+    <expand macro="creator"/>
     <expand macro="requirements"/>
     <expand macro="stdio"/>
     <expand macro="version_command"/>
@@ -22,8 +23,13 @@
     </outputs>
     <tests>
         <test expect_num_outputs="1">
-            <param name="reference" value="reference.ccnv"/>
-            <output name="qc_json" ftype="json"/>
+            <param name="reference" value="reference.ccnv" ftype="parquet"/>
+            <output name="qc_json" ftype="json">
+                <assert_contents>
+                    <has_text text="overall_verdict"/>
+                    <has_text text="branches"/>
+                </assert_contents>
+            </output>
         </test>
     </tests>
     <help><![CDATA[

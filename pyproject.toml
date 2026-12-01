@@ -121,10 +121,14 @@ ccnv = { path = ".", editable = true, extras = ["dev"] }
 [tool.pixi.feature.docs.dependencies]
 zensical = "*"
 
+[tool.pixi.feature.galaxy.dependencies]
+planemo = "*"
+
 [tool.pixi.environments]
 default = { features = ["dev"], solve-group = "default" }
 prod = { solve-group = "default" }
 docs = { features = ["docs"], solve-group = "default" }
+galaxy = { features = ["galaxy"], solve-group = "default" }
 
 [tool.pixi.tasks]
 format = "ruff check --fix . && ruff format ."
@@ -136,6 +140,7 @@ docs-build = "pixi run -e docs zensical build --clean --strict"
 docs-serve = "pixi run -e docs zensical serve"
 bump-version = "python scripts/bump.py version"
 bump-schema = "python scripts/bump.py schema"
+bump-galaxy = {cmd = "planemo shed_update --shed_target main ./galaxy", default-environment = "galaxy"}
 update-genes = "python scripts/update_genes.py"
 
 [tool.pytest.ini_options]

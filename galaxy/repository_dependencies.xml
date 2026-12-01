@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<repositories description="Complete ccnv pipeline suite for germline and prenatal WGS copy-number analysis.">
+    <repository owner="matthdsm" name="ccnv_extract" />
+    <repository owner="matthdsm" name="ccnv_reference" />
+    <repository owner="matthdsm" name="ccnv_ref_qc" />
+    <repository owner="matthdsm" name="ccnv_predict" />
+</repositories>

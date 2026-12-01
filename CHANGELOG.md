@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Galaxy ToolShed Publishing Metadata, Test Fixtures & `galaxy` Pixi Environment**: Made existing galaxy tool definition `toolshed` compliant and added an isolated `galaxy` Pixi environment containing `planemo`.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added
