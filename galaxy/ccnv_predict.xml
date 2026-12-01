@@ -4,6 +4,7 @@
         <import>macros.xml</import>
     </macros>
     <expand macro="biotools"/>
+    <expand macro="creator"/>
     <expand macro="requirements"/>
     <expand macro="stdio"/>
     <expand macro="version_command"/>
@@ -158,15 +159,46 @@
     </outputs>
     <tests>
         <test expect_num_outputs="7">
-            <param name="sample" value="sample.ccnv"/>
-            <param name="reference" value="reference.ccnv"/>
-            <output name="bins_bed" ftype="bed"/>
-            <output name="segments_bed" ftype="bed"/>
-            <output name="calls_bed" ftype="bed"/>
-            <output name="segments_vcf" ftype="vcf_bgzip"/>
-            <output name="calls_vcf" ftype="vcf_bgzip"/>
-            <output name="qc_json" ftype="json"/>
-            <output name="plot_html" ftype="html"/>
+            <param name="sample" value="sample.ccnv" ftype="parquet"/>
+            <param name="reference" value="reference.ccnv" ftype="parquet"/>
+            <output name="bins_bed" ftype="bed">
+                <assert_contents>
+                    <has_text text="#contig"/>
+                    <has_text text="chr1"/>
+                </assert_contents>
+            </output>
+            <output name="segments_bed" ftype="bed">
+                <assert_contents>
+                    <has_text text="#contig"/>
+                    <has_text text="chr1"/>
+                </assert_contents>
+            </output>
+            <output name="calls_bed" ftype="bed">
+                <assert_contents>
+                    <has_text text="#contig"/>
+                </assert_contents>
+            </output>
+            <output name="segments_vcf" ftype="vcf_bgzip">
+                <assert_contents>
+                    <has_size min="50"/>
+                </assert_contents>
+            </output>
+            <output name="calls_vcf" ftype="vcf_bgzip">
+                <assert_contents>
+                    <has_size min="50"/>
+                </assert_contents>
+            </output>
+            <output name="qc_json" ftype="json">
+                <assert_contents>
+                    <has_text text="sex"/>
+                </assert_contents>
+            </output>
+            <output name="plot_html" ftype="html">
+                <assert_contents>
+                    <has_text text="&lt;!DOCTYPE html&gt;"/>
+                    <has_text text="aberrations-panel"/>
+                </assert_contents>
+            </output>
         </test>
     </tests>
     <help><![CDATA[

@@ -126,10 +126,14 @@ docs-install = { cmd = "npm ci --no-audit --no-fund", cwd = "docs" }
 docs-build = { cmd = "npm run build", cwd = "docs", depends-on = ["docs-install"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
 docs-serve = { cmd = "npm run dev", cwd = "docs", depends-on = ["docs-install"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
 
+[tool.pixi.feature.galaxy.dependencies]
+planemo = "*"
+
 [tool.pixi.environments]
 default = { features = ["dev"], solve-group = "default" }
 prod = { solve-group = "default" }
 docs = { features = ["docs"], solve-group = "default" }
+galaxy = { features = ["galaxy"], solve-group = "default" }
 
 [tool.pixi.tasks]
 format = "ruff check --fix . && ruff format ."
@@ -141,6 +145,7 @@ docs-build = "pixi run -e docs docs-build"
 docs-serve = "pixi run -e docs docs-serve"
 bump-version = "python scripts/bump.py version"
 bump-schema = "python scripts/bump.py schema"
+bump-galaxy = {cmd = "planemo shed_update --shed_target main ./galaxy", default-environment = "galaxy"}
 update-genes = "python scripts/update_genes.py"
 
 [tool.pytest.ini_options]

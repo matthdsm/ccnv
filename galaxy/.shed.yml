@@ -8,15 +8,26 @@ long_description: |
   ccnv extract, ccnv reference, ccnv ref-qc, and ccnv predict across germline and prenatal
   cell-free DNA analysis modes.
 homepage_url: https://matthdsm.github.io/ccnv/
-remote_repository_url: https://github.com/matthdsm/ccnv
+remote_repository_url: https://github.com/matthdsm/ccnv/tree/master/galaxy
 type: unrestricted
 categories:
   - Variant Analysis
   - Sequence Analysis
+exclude:
+  - README.md
+  - repository_dependencies.xml
 auto_tool_repositories:
   name_template: "{{ tool_id }}"
-  description_template: "Galaxy wrapper for {{ tool_name }} ({{ tool_id }})"
+  description_template: "Galaxy wrapper for {{ tool_name }}: {{ description }}"
+  long_description_template: |
+    {{ tool_name }} ({{ description }}). Part of the ccnv whole-genome sequencing copy-number
+    variation analysis suite supporting constitutional germline WGS and maternal plasma
+    prenatal cell-free DNA (NIPT) workflows at any sequencing depth.
 suite:
   name: suite_ccnv
   description: Complete ccnv pipeline suite for germline and prenatal WGS copy-number analysis.
+  long_description: |
+    Installs all four ccnv Galaxy tools (ccnv_extract, ccnv_reference, ccnv_ref_qc, and
+    ccnv_predict) for end-to-end germline constitutional and prenatal cell-free DNA
+    whole-genome sequencing copy-number variation analysis.
   type: repository_suite_definition
