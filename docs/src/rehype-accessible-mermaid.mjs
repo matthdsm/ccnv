@@ -23,17 +23,32 @@ export function rehypeAccessibleMermaid() {
     let currentHeading = "";
     let diagramTotal = 0;
     const headingCounts = new Map();
+    const usedLabels = new Set();
 
     const nextLabel = () => {
       diagramTotal += 1;
       if (!currentHeading) {
-        return `Mermaid diagram ${diagramTotal}`;
+        let idx = diagramTotal;
+        let candidate = `Mermaid diagram ${idx}`;
+        while (usedLabels.has(candidate)) {
+          idx += 1;
+          candidate = `Mermaid diagram ${idx}`;
+        }
+        usedLabels.add(candidate);
+        return candidate;
       }
-      const count = (headingCounts.get(currentHeading) ?? 0) + 1;
+      let count = (headingCounts.get(currentHeading) ?? 0) + 1;
+      let candidate =
+        count === 1
+          ? `Mermaid diagram: ${currentHeading}`
+          : `Mermaid diagram: ${currentHeading} (${count})`;
+      while (usedLabels.has(candidate)) {
+        count += 1;
+        candidate = `Mermaid diagram: ${currentHeading} (${count})`;
+      }
       headingCounts.set(currentHeading, count);
-      return count === 1
-        ? `Mermaid diagram: ${currentHeading}`
-        : `Mermaid diagram: ${currentHeading} (${count})`;
+      usedLabels.add(candidate);
+      return candidate;
     };
 
     visit(tree, node => {
@@ -52,7 +67,8 @@ export function rehypeAccessibleMermaid() {
         const label = nextLabel();
         node.value = node.value.replace(
           RAW_MERMAID_OPEN_RE,
-          `<pre class="mermaid" tabindex="0" role="region" aria-label="${escapeHtmlAttr(label)}">`,
+          () =>
+            `<pre class="mermaid" tabindex="0" role="region" aria-label="${escapeHtmlAttr(label)}">`,
         );
       }
     });

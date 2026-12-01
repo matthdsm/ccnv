@@ -551,21 +551,24 @@ def bump_schema(
         new_meta, old_ver, new_ver, set_brace_str
     )
 
-    skipped_scan_dirs = {
-        "__pycache__",
-        "superpowers",
-        "designs",
-        "node_modules",
-        "dist",
-        ".astro",
+    skipped_scan_dirs = {"__pycache__", "superpowers", "designs"}
+    skipped_doc_paths = {
+        repo_root / "docs" / "node_modules",
+        repo_root / "docs" / "dist",
+        repo_root / "docs" / ".astro",
     }
     scan_paths: list[Path] = []
     for sub in ("src", "tests", "docs"):
         base = repo_root / sub
         if base.is_dir():
             for root_dir, dirnames, filenames in os.walk(base):
-                dirnames[:] = sorted(d for d in dirnames if d not in skipped_scan_dirs)
                 root_p = Path(root_dir)
+                dirnames[:] = sorted(
+                    d
+                    for d in dirnames
+                    if d not in skipped_scan_dirs
+                    and (root_p / d) not in skipped_doc_paths
+                )
                 for fname in sorted(filenames):
                     if fname.endswith((".py", ".pyi", ".md")):
                         scan_paths.append(root_p / fname)

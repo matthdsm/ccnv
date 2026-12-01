@@ -6,7 +6,7 @@ description: Module dependency tiers and stage-level AST call-graph DAGs
 The `ccnv` codebase forms a strict directed acyclic graph (DAG) across package tiers, CLI entry points, stage orchestrators, statistical kernels, I/O readers/writers, and the compiled Rust (`ccnv._core`) extension. For per-module class, function, and type signatures extracted statically from `src/ccnv`, see [API Reference](/ccnv/api/ccnv/); for stage descriptions, CLI flags, and derivations, see [Pipeline Architecture](pipeline.md), [CLI Reference](cli.md), and [Mathematical Methodology](methodology.md).
 
 :::note
-Top-level aliases (`ccnv.run_extract`, `ccnv.run_reference`, `ccnv.run_reference_qc`, `ccnv.run_predict`) are loaded lazily via `__getattr__` so CLI startup and lightweight metadata checks avoid importing NumPy, SciPy, scikit-learn, and PyArrow until an execution stage begins. All five Mermaid diagrams below are contract-tested against the live `src/ccnv` AST (`tests/test_docs_markdown.py`).
+Top-level aliases (`ccnv.run_extract`, `ccnv.run_reference`, `ccnv.run_reference_qc`, `ccnv.run_predict`) are loaded lazily via `__getattr__` so CLI startup and lightweight metadata checks avoid importing NumPy, SciPy, scikit-learn, and PyArrow until an execution stage begins. All five Mermaid diagrams below are contract-tested against the live `src/ccnv` AST (`tests/test_api_docs_contracts.py`).
 :::
 
 ## 1. Architecture & Call-Graph DAGs

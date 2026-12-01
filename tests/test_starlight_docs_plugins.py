@@ -208,23 +208,56 @@ class TestStarlightDocsPlugins(unittest.TestCase):
         matching_stub = ast.parse(
             "def sample_runtime(signal, penalty, min_size=2, jump=1, *, strict=True, label): ...\n"
         ).body[0]
+        ellipsis_stub = ast.parse(
+            "def sample_runtime(signal, penalty, min_size=..., jump=1, *, strict=..., label): ...\n"
+        ).body[0]
+        wrong_val_stub = ast.parse(
+            "def sample_runtime(signal, penalty, min_size=99, jump=1, *, strict=True, label): ...\n"
+        ).body[0]
         drifted_stub = ast.parse(
             "def sample_runtime(signal, penalty, min_size, jump=1, *, strict=True, label): ...\n"
         ).body[0]
         drifted_kw_stub = ast.parse(
             "def sample_runtime(signal, penalty, min_size=2, jump=1, *, strict, label): ...\n"
         ).body[0]
-        if (
-            not isinstance(matching_stub, ast.FunctionDef)
-            or not isinstance(drifted_stub, ast.FunctionDef)
-            or not isinstance(drifted_kw_stub, ast.FunctionDef)
+        if not all(
+            isinstance(n, ast.FunctionDef)
+            for n in (
+                matching_stub,
+                ellipsis_stub,
+                wrong_val_stub,
+                drifted_stub,
+                drifted_kw_stub,
+            )
         ):
             self.fail("Expected ast.FunctionDef nodes")
 
         rt_toks = api_contracts._runtime_param_tokens(inspect.signature(sample_runtime))
-        self.assertEqual(api_contracts._param_tokens(matching_stub), rt_toks)
-        self.assertNotEqual(api_contracts._param_tokens(drifted_stub), rt_toks)
-        self.assertNotEqual(api_contracts._param_tokens(drifted_kw_stub), rt_toks)
+        self.assertTrue(
+            api_contracts._signatures_match(
+                api_contracts._param_tokens(matching_stub), rt_toks
+            )
+        )
+        self.assertTrue(
+            api_contracts._signatures_match(
+                api_contracts._param_tokens(ellipsis_stub), rt_toks
+            )
+        )
+        self.assertFalse(
+            api_contracts._signatures_match(
+                api_contracts._param_tokens(wrong_val_stub), rt_toks
+            )
+        )
+        self.assertFalse(
+            api_contracts._signatures_match(
+                api_contracts._param_tokens(drifted_stub), rt_toks
+            )
+        )
+        self.assertFalse(
+            api_contracts._signatures_match(
+                api_contracts._param_tokens(drifted_kw_stub), rt_toks
+            )
+        )
 
     def test_public_class_method_property_and_double_backtick_docstrings(self) -> None:
         """Verify public method/property docstrings and multi-backtick code masking in hazard checks."""
@@ -300,20 +333,44 @@ class TestStarlightDocsPlugins(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            old_ver = "1.9.0"
+            new_ver = "3.1.0"
             meta_dir = root / "src" / "ccnv" / "models"
             meta_dir.mkdir(parents=True)
             (meta_dir / "metadata.py").write_text(
-                'SCHEMA_VERSION: Final[str] = "2.0.0"\n'
-                'SUPPORTED_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({"2.0.0"})\n',
+                f'SCHEMA_VERSION: Final[str] = "{old_ver}"\n'
+                f'SUPPORTED_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({{"{old_ver}"}})\n',
                 encoding="utf-8",
             )
             stub = root / "src" / "ccnv" / "_core.pyi"
             stub.write_text(
-                '"""Type stubs for Schema v2.0.0 binary helpers."""\n',
+                f'"""Type stubs for Schema v{old_ver} binary helpers."""\n',
                 encoding="utf-8",
             )
-            bump_mod.bump_schema(root, "3.0.0")
-            self.assertIn("Schema v3.0.0", stub.read_text(encoding="utf-8"))
+            kept_doc = (
+                root
+                / "docs"
+                / "src"
+                / "content"
+                / "docs"
+                / "guides"
+                / "dist"
+                / "index.md"
+            )
+            kept_doc.parent.mkdir(parents=True)
+            kept_doc.write_text(f"Schema version `{old_ver}`.\n", encoding="utf-8")
+            pruned_doc = root / "docs" / "dist" / "generated.md"
+            pruned_doc.parent.mkdir(parents=True)
+            pruned_doc.write_text(f"Schema version `{old_ver}`.\n", encoding="utf-8")
+
+            bump_mod.bump_schema(root, new_ver)
+            self.assertIn(f"Schema v{new_ver}", stub.read_text(encoding="utf-8"))
+            self.assertIn(
+                f"Schema version `{new_ver}`", kept_doc.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                f"Schema version `{old_ver}`", pruned_doc.read_text(encoding="utf-8")
+            )
 
     def test_remark_and_rehype_plugins_via_node(self) -> None:
         """Execute remarkInternalMdLinks and rehypeAccessibleMermaid in Node across flat and nested trees."""
@@ -332,6 +389,10 @@ class TestStarlightDocsPlugins(unittest.TestCase):
                 "guides/other.md",
             ):
                 (tmp_docs / rel).write_text("---\ntitle: T\n---\n", encoding="utf-8")
+            (tmp_docs / "guides" / "custom.md").write_text(
+                "---\ntitle: Custom\nslug: guides/getting-started\n---\n",
+                encoding="utf-8",
+            )
             (Path(tmpdir) / "outside.md").write_text("# Outside\n", encoding="utf-8")
 
             script = f"""
@@ -350,6 +411,7 @@ const rootTree = {{
     {{ type: "definition", identifier: "cli", url: "cli.md?mode=1#opts" }},
     {{ type: "link", url: "index.md?x=1#top", children: [] }},
     {{ type: "link", url: "guides/index.md#intro", children: [] }},
+    {{ type: "link", url: "guides/custom.md#setup", children: [] }},
     {{ type: "link", url: "unknown.md#sec", children: [] }},
   ],
 }};
@@ -374,10 +436,24 @@ const hastTree = {{
       type: "element",
       tagName: "h2",
       properties: {{}},
-      children: [{{ type: "text", value: "1.2 Pipeline Call DAG" }}],
+      children: [{{ type: "text", value: "Flow" }}],
     }},
     {{ type: "raw", value: '<pre class="mermaid">flowchart LR\\nC-->D</pre>' }},
     {{ type: "raw", value: '<pre class="mermaid">flowchart TB\\nE-->F</pre>' }},
+    {{
+      type: "element",
+      tagName: "h2",
+      properties: {{}},
+      children: [{{ type: "text", value: "Flow (2)" }}],
+    }},
+    {{ type: "raw", value: '<pre class="mermaid">flowchart TB\\nG-->H</pre>' }},
+    {{
+      type: "element",
+      tagName: "h2",
+      properties: {{}},
+      children: [{{ type: "text", value: "Literal $$ Heading" }}],
+    }},
+    {{ type: "raw", value: '<pre class="mermaid">flowchart TB\\nI-->J</pre>' }},
   ],
 }};
 rehypeAccessibleMermaid()(hastTree);
@@ -388,6 +464,8 @@ console.log(JSON.stringify({{
   raw0: hastTree.children[0].value,
   raw2: hastTree.children[2].value,
   raw3: hastTree.children[3].value,
+  raw5: hastTree.children[5].value,
+  raw7: hastTree.children[7].value,
 }}));
 """
             proc = subprocess.run(
@@ -407,6 +485,7 @@ console.log(JSON.stringify({{
                     "/ccnv/cli/?mode=1#opts",
                     "/ccnv/?x=1#top",
                     "/ccnv/guides/#intro",
+                    "/ccnv/guides/getting-started/#setup",
                     "unknown.md#sec",
                 ],
             )
@@ -424,13 +503,189 @@ console.log(JSON.stringify({{
                 payload["raw0"],
             )
             self.assertIn(
-                'tabindex="0" role="region" aria-label="Mermaid diagram: 1.2 Pipeline Call DAG"',
+                'tabindex="0" role="region" aria-label="Mermaid diagram: Flow"',
                 payload["raw2"],
             )
             self.assertIn(
-                'tabindex="0" role="region" aria-label="Mermaid diagram: 1.2 Pipeline Call DAG (2)"',
+                'tabindex="0" role="region" aria-label="Mermaid diagram: Flow (2)"',
                 payload["raw3"],
             )
+            self.assertIn(
+                'tabindex="0" role="region" aria-label="Mermaid diagram: Flow (2) (2)"',
+                payload["raw5"],
+            )
+            self.assertIn(
+                'tabindex="0" role="region" aria-label="Mermaid diagram: Literal $$ Heading"',
+                payload["raw7"],
+            )
+
+    def test_tilde_fences_nested_parens_frontmatter_slug_and_published_links(
+        self,
+    ) -> None:
+        """Verify tilde fences, nested-paren destinations, frontmatter slugs, and Starlight relative link bounds."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "README.md").write_text("# Root Readme\n", encoding="utf-8")
+            docs_dir = root / "docs"
+            sl_dir = docs_dir / "src" / "content" / "docs"
+            (sl_dir / "guides").mkdir(parents=True)
+            (docs_dir / "src" / "rehype-accessible-mermaid.mjs").write_text(
+                "export function rehypeAccessibleMermaid() {}\n", encoding="utf-8"
+            )
+            (docs_dir / "src" / "remark-internal-md-links.mjs").write_text(
+                "export function remarkInternalMdLinks() {}\n", encoding="utf-8"
+            )
+            extra_stems = ["extra_2", "extra_3", "extra_4"]
+            extra_files = [sl_dir / f"{s}.md" for s in extra_stems]
+            for extra_md in extra_files:
+                extra_md.write_text(
+                    "---\ntitle: Extra\n---\n\nBody.\n", encoding="utf-8"
+                )
+            sidebar = ", ".join(
+                f'{{ slug: "{s}" }}'
+                for s in ["", "guides/getting-started", "extra_1", *extra_stems]
+            )
+            (docs_dir / "astro.config.mjs").write_text(
+                f"export default {{ remarkInternalMdLinks: true, rehypeAccessibleMermaid: true, sidebar: [{sidebar}] }};\n",
+                encoding="utf-8",
+            )
+            idx_md = sl_dir / "index.md"
+            idx_md.write_text(
+                "---\ntitle: Home\n---\n\n"
+                "~~~markdown\n# Example H1 Inside Tilde Fence\n~~~\n\n"
+                "[Custom](/ccnv/guides/getting-started/)\n"
+                "[NestedParens](present(a(b)).md)\n",
+                encoding="utf-8",
+            )
+            custom_md = sl_dir / "guides" / "usage.md"
+            custom_md.write_text(
+                "---\ntitle: Usage\nslug: guides/getting-started\n---\n\nBody.\n",
+                encoding="utf-8",
+            )
+            paren_md = sl_dir / "present(a(b)).md"
+            paren_md.write_text(
+                "---\ntitle: Paren\nslug: extra_1\n---\n\nBody.\n", encoding="utf-8"
+            )
+
+            suite = self._new_md_suite(root)
+            suite.starlight_md_files = [idx_md, custom_md, paren_md, *extra_files]
+            suite.github_md_files = [root / "README.md"]
+            suite.tracked_md_files = [*suite.starlight_md_files, *suite.github_md_files]
+            suite.test_starlight_docs_rendering()
+            suite.test_links_and_urls()
+
+            bad_paren = sl_dir / "bad_paren.md"
+            bad_paren.write_text(
+                "---\ntitle: Bad\n---\n\n[Missing](missing(a(b)).md)\n",
+                encoding="utf-8",
+            )
+            suite.starlight_md_files = [bad_paren]
+            suite.tracked_md_files = [bad_paren]
+            with self.assertRaises(AssertionError):
+                suite.test_links_and_urls()
+
+            escaped_rel = sl_dir / "escaped.md"
+            escaped_rel.write_text(
+                "---\ntitle: Escaped\n---\n\n[RootReadme](../../../../README.md)\n",
+                encoding="utf-8",
+            )
+            suite.starlight_md_files = [escaped_rel]
+            suite.tracked_md_files = [escaped_rel]
+            with self.assertRaises(AssertionError):
+                suite.test_links_and_urls()
+
+            obsolete_slug = sl_dir / "obsolete.md"
+            obsolete_slug.write_text(
+                "---\ntitle: Obsolete\n---\n\n[Old](/ccnv/guides/usage/)\n",
+                encoding="utf-8",
+            )
+            suite.starlight_md_files = [custom_md, obsolete_slug]
+            suite.tracked_md_files = [custom_md, obsolete_slug]
+            with self.assertRaises(AssertionError):
+                suite.test_links_and_urls()
+
+    def test_dag_call_graph_receiver_nested_fn_zero_step_and_cycle_guards(
+        self,
+    ) -> None:
+        """Verify AST call-graph checks reject uncalled nested defs, receiver mismatch, 0-step edges, and cycles."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = root / "src" / "ccnv"
+            pkg.mkdir(parents=True)
+            (pkg / "__init__.py").write_text('"""Root."""\n', encoding="utf-8")
+            (pkg / "_core.pyi").write_text('"""Stub."""\n', encoding="utf-8")
+            (pkg / "left.py").write_text(
+                '"""Left."""\ndef run() -> None:\n    """No-op."""\n', encoding="utf-8"
+            )
+            (pkg / "right.py").write_text(
+                '"""Right."""\ndef run() -> None:\n    """No-op."""\n',
+                encoding="utf-8",
+            )
+            (pkg / "flow.py").write_text(
+                '"""Flow."""\n'
+                "from ccnv import right\n\n"
+                "def target() -> None:\n"
+                '    """Target."""\n\n'
+                "def start_uncalled() -> None:\n"
+                '    """Defines uncalled local helper."""\n'
+                "    def local_helper() -> None:\n"
+                "        target()\n"
+                "    right.run()\n\n"
+                "def start_called() -> None:\n"
+                '    """Calls local helper."""\n'
+                "    def local_helper() -> None:\n"
+                "        target()\n"
+                "    local_helper()\n\n"
+                "def ping() -> None:\n"
+                '    """Ping."""\n'
+                "    pong()\n\n"
+                "def pong() -> None:\n"
+                '    """Pong."""\n'
+                "    ping()\n",
+                encoding="utf-8",
+            )
+            arch_dir = root / "docs" / "src" / "content" / "docs"
+            arch_dir.mkdir(parents=True)
+            arch_path = arch_dir / "architecture.md"
+
+            def write_arch(dag_12: str, tier_extra: str = "") -> None:
+                arch_path.write_text(
+                    "---\ntitle: Arch\n---\n\n"
+                    "### 1.1 Tier\n\n"
+                    f'```mermaid\nflowchart TB\n    A["ccnv.flow"] --> B["ccnv.right"]\n{tier_extra}```\n\n'
+                    f"### 1.2 E2E\n\n```mermaid\nflowchart LR\n{dag_12}```\n\n"
+                    '### 1.3 Ext\n\n```mermaid\nflowchart LR\n    S["flow.start_called"] --> T["flow.target"]\n```\n\n'
+                    '### 1.4 Ref\n\n```mermaid\nflowchart LR\n    P["flow.ping"] --> Q["flow.pong"]\n```\n\n'
+                    '### 1.5 Prd\n\n```mermaid\nflowchart LR\n    U["flow.start_uncalled"] --> R["right.run"]\n```\n',
+                    encoding="utf-8",
+                )
+
+            suite = self._new_api_suite(root)
+            write_arch('    S["flow.start_called"] --> T["flow.target"]\n')
+            suite.test_api_doc_mermaid_dags_match_codebase_call_graph()
+
+            write_arch('    S["flow.start_uncalled"] --> T["flow.target"]\n')
+            with self.assertRaisesRegex(AssertionError, "no path in codebase AST"):
+                suite.test_api_doc_mermaid_dags_match_codebase_call_graph()
+
+            write_arch('    S["flow.start_uncalled"] --> L["left.run"]\n')
+            with self.assertRaisesRegex(AssertionError, "no path in codebase AST"):
+                suite.test_api_doc_mermaid_dags_match_codebase_call_graph()
+
+            write_arch('    S["run"] --> L["left.run"]\n')
+            with self.assertRaisesRegex(AssertionError, "no path in codebase AST"):
+                suite.test_api_doc_mermaid_dags_match_codebase_call_graph()
+
+            write_arch('    P["flow.ping"] --> Q["flow.pong"]\n    Q --> P\n')
+            with self.assertRaisesRegex(AssertionError, "directed cycle"):
+                suite.test_api_doc_mermaid_dags_match_codebase_call_graph()
+
+            write_arch(
+                '    S["flow.start_called"] --> T["flow.target"]\n',
+                tier_extra="    A --> GHOST\n",
+            )
+            with self.assertRaisesRegex(AssertionError, "undeclared node"):
+                suite.test_api_doc_mermaid_dags_match_codebase_call_graph()
 
     def test_starlight_config_and_built_dist_contracts(self) -> None:
         """Verify Starlight LLM, OG card, link-validator, and built dist output contracts."""

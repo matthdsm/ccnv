@@ -21,6 +21,99 @@ def _extract_link_destination(raw_target: str) -> str:
     return match.group(1) if match is not None else stripped
 
 
+def _extract_inline_link_targets(line: str) -> list[str]:
+    """Extract raw `(target)` payloads from inline `[label](target)` links with balanced parentheses."""
+    targets: list[str] = []
+    n = len(line)
+    i = 0
+    while i < n:
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] != "[":
+            i += 1
+            continue
+        j = i + 1
+        found_label_end = False
+        while j < n:
+            if line[j] == "\\":
+                j += 2
+                continue
+            if line[j] == "`":
+                tick_start = j
+                while j < n and line[j] == "`":
+                    j += 1
+                ticks = line[tick_start:j]
+                end_ticks = line.find(ticks, j)
+                if end_ticks == -1:
+                    break
+                j = end_ticks + len(ticks)
+                continue
+            if line[j] == "[":
+                break
+            if line[j] == "]":
+                found_label_end = True
+                break
+            j += 1
+        if not found_label_end or j + 1 >= n or line[j + 1] != "(":
+            i += 1
+            continue
+
+        k = j + 2
+        start = k
+        while k < n and line[k] in " \t":
+            k += 1
+        closed = False
+        if k < n and line[k] == "<":
+            k += 1
+            while k < n and line[k] != ">":
+                k += 2 if line[k] == "\\" else 1
+            if k < n and line[k] == ">":
+                k += 1
+                while k < n and line[k] != ")":
+                    if line[k] in ('"', "'"):
+                        q = line[k]
+                        k += 1
+                        while k < n and line[k] != q:
+                            k += 2 if line[k] == "\\" else 1
+                    k += 1
+                if k < n and line[k] == ")":
+                    closed = True
+        else:
+            depth = 0
+            while k < n:
+                ch = line[k]
+                if ch == "\\":
+                    k += 2
+                    continue
+                if (
+                    depth == 0
+                    and ch in ('"', "'")
+                    and k > start
+                    and line[k - 1] in " \t"
+                ):
+                    q = ch
+                    k += 1
+                    while k < n and line[k] != q:
+                        k += 2 if line[k] == "\\" else 1
+                    k += 1
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    if depth == 0:
+                        closed = True
+                        break
+                    depth -= 1
+                k += 1
+        if closed:
+            targets.append(line[start:k])
+            i = k + 1
+        else:
+            i = j + 2
+    return targets
+
+
 class TestDocsMarkdown(unittest.TestCase):
     repo_root: Path
     starlight_md_files: list[Path]
@@ -64,13 +157,24 @@ class TestDocsMarkdown(unittest.TestCase):
 
     @staticmethod
     def _mask_fenced_code(content: str) -> str:
-        """Replace fenced code blocks with line-preserving newlines."""
+        """Replace backtick- and tilde-fenced code blocks with line-preserving newlines."""
         return re.sub(
-            r"(?m)^([ \t]*`{3,})[^\n]*\n.*?\n[ \t]*\1[ \t]*$",
+            r"(?m)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?\n[ \t]{0,3}\1[ \t]*$",
             lambda m: "\n" * m.group(0).count("\n"),
             content,
             flags=re.DOTALL,
         )
+
+    @staticmethod
+    def _effective_starlight_slug(
+        file_path: Path, starlight_root: Path, fm: dict[str, object] | None
+    ) -> str:
+        """Return published Starlight slug, honoring frontmatter `slug` when set."""
+        if fm is not None and isinstance(fm.get("slug"), str):
+            clean = str(fm["slug"]).strip().strip("/")
+            return "" if clean == "index" else clean.removesuffix("/index")
+        stem_rel = file_path.relative_to(starlight_root).with_suffix("").as_posix()
+        return "" if stem_rel == "index" else stem_rel.removesuffix("/index")
 
     @classmethod
     def _mask_non_math_code(cls, content: str) -> str:
@@ -294,10 +398,12 @@ class TestDocsMarkdown(unittest.TestCase):
                 desc = fm.get("description")
                 if desc is not None and not isinstance(desc, str):
                     errors.append(f"{rel}:1 frontmatter 'description' must be a string")
+                slug_val = fm.get("slug")
+                if slug_val is not None and not isinstance(slug_val, str):
+                    errors.append(f"{rel}:1 frontmatter 'slug' must be a string")
 
-            stem_rel = file_path.relative_to(starlight_root).with_suffix("").as_posix()
-            expected_slug = (
-                "" if stem_rel == "index" else stem_rel.removesuffix("/index")
+            expected_slug = self._effective_starlight_slug(
+                file_path, starlight_root, fm
             )
             if expected_slug not in sidebar_slugs:
                 errors.append(
@@ -493,9 +599,14 @@ class TestDocsMarkdown(unittest.TestCase):
             if "starlightLlmsTxt(" in astro_cfg_text
             else frozenset()
         )
-        link_re = re.compile(
-            r"\[(?:`[^`\n]+`|[^\]\n])+\]\(((?:[^()\n]|\([^()\n]*\))+)\)"
-        )
+        resolved_starlight_root = starlight_root.resolve()
+        resolved_public_root = (self.repo_root / "docs" / "public").resolve()
+        published_starlight_slugs: set[str] = set()
+        for sl_file in self.starlight_md_files:
+            sl_fm, _ = self._split_frontmatter(sl_file.read_text(encoding="utf-8"))
+            published_starlight_slugs.add(
+                self._effective_starlight_slug(sl_file, starlight_root, sl_fm)
+            )
         def_re = re.compile(r"^\s{0,3}\[(?!\^)(?:`[^`\n]+`|[^\]\n])+\]:\s*(.+)$")
 
         for file_path in self.tracked_md_files:
@@ -519,7 +630,7 @@ class TestDocsMarkdown(unittest.TestCase):
                     lambda m: " " * len(m.group(0)),
                     raw_line,
                 )
-                raw_targets = list(link_re.findall(masked_line))
+                raw_targets = _extract_inline_link_targets(masked_line)
                 def_match = def_re.match(masked_line)
                 if def_match is not None:
                     raw_targets.append(def_match.group(1))
@@ -556,16 +667,30 @@ class TestDocsMarkdown(unittest.TestCase):
                                 errors.append(
                                     f"{rel}:{idx} broken Starlight API route {link!r} (no module under src/{mod_rel})"
                                 )
-                        elif sub_route not in llms_routes and not (
-                            (starlight_root / f"{sub_route}.md").is_file()
-                            or (starlight_root / sub_route / "index.md").is_file()
+                        elif (
+                            sub_route not in llms_routes
+                            and sub_route not in published_starlight_slugs
                         ):
                             errors.append(
-                                f"{rel}:{idx} broken Starlight route {link!r} (missing {sub_route}.md)"
+                                f"{rel}:{idx} broken Starlight route {link!r} (unpublished slug {sub_route!r})"
                             )
                         continue
                     target_path = (file_path.parent / target).resolve()
-                    if not target_path.exists():
+                    if file_path in self.starlight_md_files:
+                        is_published_doc = (
+                            target_path.is_file()
+                            and target_path.suffix == ".md"
+                            and target_path.is_relative_to(resolved_starlight_root)
+                        )
+                        is_public_asset = (
+                            target_path.is_file()
+                            and target_path.is_relative_to(resolved_public_root)
+                        )
+                        if not (is_published_doc or is_public_asset):
+                            errors.append(
+                                f"{rel}:{idx} broken or unpublished Starlight relative link '{link}'"
+                            )
+                    elif not target_path.exists():
                         errors.append(
                             f"{rel}:{idx} broken link '{link}' target not found"
                         )

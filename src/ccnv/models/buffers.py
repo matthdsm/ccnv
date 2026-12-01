@@ -206,7 +206,7 @@ class BranchFitArrays:
 
     @property
     def pca_rank(self) -> int:
-        """Number of retained principal component loading columns (0 when absent)."""
+        """Retained PCA rank: 0 when loadings are absent or empty, 1 for a non-empty 1D vector, or column count for a non-empty 2D matrix."""
         if self.pca_loadings is None:
             return 0
         ld = np.asarray(self.pca_loadings)
