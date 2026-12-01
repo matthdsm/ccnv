@@ -1,10 +1,14 @@
 import ast
+import inspect
 import itertools
 import re
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+import yaml
+
+import ccnv._core as core_mod
 
 _SKIPPED_TIER_TOKENS: frozenset[str] = frozenset(
     {"Typer commands", "lazy aliases", "Rust PyO3: noodles + bigtools"}
@@ -15,6 +19,9 @@ _LAZY_ROOT_ALIASES: dict[str, str] = {
     "run_reference_qc": "ref_qc.run_reference_qc",
     "run_predict": "predict.run",
 }
+_STARLIGHT_ADMONITION_TYPES: frozenset[str] = frozenset(
+    {"note", "tip", "caution", "danger"}
+)
 
 
 def _is_overload(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -24,12 +31,6 @@ def _is_overload(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         if isinstance(dec, ast.Attribute) and dec.attr == "overload":
             return True
     return False
-
-
-def _is_property(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(
-        isinstance(dec, ast.Name) and dec.id == "property" for dec in fn.decorator_list
-    )
 
 
 def _param_tokens(
@@ -55,62 +56,49 @@ def _param_tokens(
     return tuple(parts)
 
 
-def _find_matching_paren(text: str, open_idx: int) -> int:
-    depth = 0
-    quote: str | None = None
-    escaped = False
-    for idx in range(open_idx, len(text)):
-        ch = text[idx]
-        if escaped:
-            escaped = False
-            continue
-        if quote is not None:
-            if ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-            continue
-        if ch in {'"', "'"}:
-            quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return idx
-    raise ValueError(f"Unbalanced parentheses in signature span: {text!r}")
-
-
-def _parse_doc_call_params(span: str) -> tuple[str, tuple[str, ...] | None]:
-    stripped = span.strip()
-    if "(" not in stripped:
-        return stripped, None
-    open_idx = stripped.index("(")
-    close_idx = _find_matching_paren(stripped, open_idx)
-    raw_name = stripped[:open_idx].strip()
-    inner = stripped[open_idx + 1 : close_idx]
-    parsed = ast.parse(f"def _sig({inner}):\n    pass\n")
-    fn = parsed.body[0]
-    if not isinstance(fn, ast.FunctionDef):
-        raise TypeError(f"Expected FunctionDef parsing {span!r}")
-    return raw_name, _param_tokens(fn, is_method=False)
+def _runtime_param_tokens(sig: inspect.Signature) -> tuple[str, ...]:
+    posonly: list[str] = []
+    regular: list[str] = []
+    vararg: str | None = None
+    kwonly: list[str] = []
+    kwarg: str | None = None
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+            posonly.append(param.name)
+        elif param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD:
+            regular.append(param.name)
+        elif param.kind == inspect.Parameter.VAR_POSITIONAL:
+            vararg = f"*{param.name}"
+        elif param.kind == inspect.Parameter.KEYWORD_ONLY:
+            kwonly.append(param.name)
+        elif param.kind == inspect.Parameter.VAR_KEYWORD:
+            kwarg = f"**{param.name}"
+    parts = list(posonly)
+    if posonly:
+        parts.append("/")
+    parts.extend(regular)
+    if vararg is not None:
+        parts.append(vararg)
+    elif kwonly:
+        parts.append("*")
+    parts.extend(kwonly)
+    if kwarg is not None:
+        parts.append(kwarg)
+    return tuple(parts)
 
 
 class TestDocsMarkdown(unittest.TestCase):
     repo_root: Path
-    zensical_md_files: list[Path]
+    starlight_md_files: list[Path]
     github_md_files: list[Path]
     tracked_md_files: list[Path]
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.repo_root = Path(__file__).resolve().parent.parent
-        docs_dir = cls.repo_root / "docs"
-        excluded_docs = {"superpowers", "designs"}
-        cls.zensical_md_files = sorted(
-            p
-            for p in docs_dir.rglob("*.md")
-            if not any(part in excluded_docs for part in p.relative_to(docs_dir).parts)
+        starlight_dir = cls.repo_root / "docs" / "src" / "content" / "docs"
+        cls.starlight_md_files = (
+            sorted(starlight_dir.rglob("*.md")) if starlight_dir.is_dir() else []
         )
         root_md = [
             cls.repo_root / "AGENTS.md",
@@ -125,7 +113,20 @@ class TestDocsMarkdown(unittest.TestCase):
             if "__pycache__" not in p.parts
         )
         cls.github_md_files = [p for p in root_md if p.exists()] + sub_md
-        cls.tracked_md_files = cls.zensical_md_files + cls.github_md_files
+        cls.tracked_md_files = cls.starlight_md_files + cls.github_md_files
+
+    @staticmethod
+    def _split_frontmatter(
+        content: str,
+    ) -> tuple[dict[str, object] | None, str]:
+        """Parse leading YAML frontmatter and return (frontmatter_dict, line-offset-preserving body)."""
+        match = re.match(r"\A---\n(.*?)\n---\n", content, flags=re.DOTALL)
+        if match is None:
+            return None, content
+        loaded = yaml.safe_load(match.group(1))
+        fm = loaded if isinstance(loaded, dict) else None
+        pad = "\n" * match.group(0).count("\n")
+        return fm, pad + content[match.end() :]
 
     @staticmethod
     def _mask_fenced_code(content: str) -> str:
@@ -221,7 +222,7 @@ class TestDocsMarkdown(unittest.TestCase):
         errors: list[str] = []
         for file_path in self.tracked_md_files:
             rel = file_path.relative_to(self.repo_root)
-            content = file_path.read_text(encoding="utf-8")
+            _, content = self._split_frontmatter(file_path.read_text(encoding="utf-8"))
             stripped = self._mask_non_math_code(content)
 
             for m in re.finditer(r"\\operatorname\*?\{", stripped):
@@ -298,31 +299,152 @@ class TestDocsMarkdown(unittest.TestCase):
             errors, [], "Shared LaTeX syntax/balance issues:\n" + "\n".join(errors)
         )
 
-    def test_zensical_docs_rendering(self) -> None:
-        """Enforce Zensical (pymdownx.arithmatex + admonition) compatibility on all docs/**/*.md files."""
+    def test_starlight_docs_rendering(self) -> None:
+        """Enforce Astro Starlight (frontmatter + :::note + remark-math/KaTeX) compatibility on docs/src/content/docs/**/*.md."""
+        self.assertFalse((self.repo_root / "zensical.toml").exists())
+        self.assertFalse((self.repo_root / "docs" / "api.md").exists())
+        self.assertFalse(
+            (self.repo_root / "docs" / "javascripts" / "mathjax.js").exists()
+        )
+        self.assertGreaterEqual(len(self.starlight_md_files), 6)
+
+        docs_dir = self.repo_root / "docs"
+        ignored_doc_dirs = {
+            "src",
+            "public",
+            "superpowers",
+            "designs",
+            "node_modules",
+            "dist",
+            ".astro",
+        }
+        stray_docs: list[str] = []
+        for entry in sorted(docs_dir.iterdir()):
+            if entry.is_dir() and entry.name in ignored_doc_dirs:
+                continue
+            if entry.is_file() and entry.suffix == ".md":
+                stray_docs.append(entry.relative_to(self.repo_root).as_posix())
+            elif entry.is_dir():
+                for sub_md in sorted(entry.rglob("*.md")):
+                    stray_docs.append(sub_md.relative_to(self.repo_root).as_posix())
+        self.assertEqual(
+            stray_docs,
+            [],
+            f"Found stray Markdown files outside docs/src/content/docs/: {stray_docs}",
+        )
+
+        astro_cfg = (docs_dir / "astro.config.mjs").read_text(encoding="utf-8")
+        remark_links = (docs_dir / "src" / "remark-internal-md-links.mjs").read_text(
+            encoding="utf-8"
+        )
+        sidebar_slugs = set(re.findall(r'slug:\s*"([^"]*)"', astro_cfg))
+        known_link_slugs = set(
+            re.findall(
+                r'"([A-Za-z0-9_-]+)"',
+                remark_links.split("new Set([", 1)[1].split("]);", 1)[0],
+            )
+        )
+
         errors: list[str] = []
         smart_dollar_re = re.compile(
             r"(?<!\\)\$(?!\s)(?:\\.|[^\\$\x02\x03\n])+?(?<!\s)\$"
         )
-        for file_path in self.zensical_md_files:
+        starlight_root = docs_dir / "src" / "content" / "docs"
+        for file_path in self.starlight_md_files:
             rel = file_path.relative_to(self.repo_root)
-            content = file_path.read_text(encoding="utf-8")
-            no_fences = self._mask_fenced_code(content)
+            raw_content = file_path.read_text(encoding="utf-8")
+            fm, body = self._split_frontmatter(raw_content)
+            if fm is None:
+                errors.append(f"{rel}:1 missing valid YAML frontmatter block")
+            else:
+                title = fm.get("title")
+                if not isinstance(title, str) or not title.strip():
+                    errors.append(
+                        f"{rel}:1 frontmatter must define non-empty string 'title'"
+                    )
+                desc = fm.get("description")
+                if desc is not None and not isinstance(desc, str):
+                    errors.append(f"{rel}:1 frontmatter 'description' must be a string")
 
+            stem_rel = file_path.relative_to(starlight_root).with_suffix("").as_posix()
+            expected_slug = "" if stem_rel == "index" else stem_rel
+            if expected_slug not in sidebar_slugs:
+                errors.append(
+                    f"{rel}: slug {expected_slug!r} missing from sidebar in docs/astro.config.mjs"
+                )
+            if stem_rel not in known_link_slugs:
+                errors.append(
+                    f"{rel}: stem {stem_rel!r} missing from KNOWN_PROSE_SLUGS in docs/src/remark-internal-md-links.mjs"
+                )
+
+            no_fences = self._mask_fenced_code(body)
+            for m in re.finditer(r"(?m)^# [^\n]+", no_fences):
+                lineno = no_fences[: m.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{lineno} duplicate '# ' H1 heading; Starlight renders frontmatter title as H1"
+                )
+            for m in re.finditer(r"(?m)^#{2,6} [^\n]*\$[^\n]*$", no_fences):
+                lineno = no_fences[: m.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{lineno} LaTeX '$' in Starlight heading duplicates MathML text in TOC; use plain text or inline code"
+                )
             for m in re.finditer(
                 r"(?m)^[ \t]*>[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]",
                 no_fences,
             ):
                 lineno = no_fences[: m.start()].count("\n") + 1
                 errors.append(
-                    f"{rel}:{lineno} GitHub alert syntax in docs/; use Zensical '!!! note' admonition"
+                    f"{rel}:{lineno} GitHub alert syntax in Starlight docs; use ':::note' / ':::caution'"
+                )
+            for m in re.finditer(r"(?m)^[ \t]*(?:!!!|\?\?\?)[ \t]+\w+", no_fences):
+                lineno = no_fences[: m.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{lineno} legacy Zensical admonition in Starlight docs; use ':::note' / ':::caution'"
                 )
 
-            masked = self._mask_non_math_code(content)
+            lines = no_fences.splitlines()
+            in_admonition = False
+            open_line = 0
+            for idx, line in enumerate(lines, 1):
+                stripped_line = line.strip()
+                if stripped_line.startswith(":::"):
+                    rest = stripped_line[3:].strip()
+                    if not in_admonition:
+                        if not rest:
+                            errors.append(
+                                f"{rel}:{idx} unexpected closing ':::' without open directive"
+                            )
+                        else:
+                            kind = rest.split("[", 1)[0].strip()
+                            if kind not in _STARLIGHT_ADMONITION_TYPES:
+                                errors.append(
+                                    f"{rel}:{idx} unsupported Starlight directive ':::{kind}' "
+                                    f"(allowed: {sorted(_STARLIGHT_ADMONITION_TYPES)})"
+                                )
+                            if idx > 1 and lines[idx - 2].strip() != "":
+                                errors.append(
+                                    f"{rel}:{idx} missing blank line before ':::{kind}' directive"
+                                )
+                            in_admonition = True
+                            open_line = idx
+                    else:
+                        if rest:
+                            errors.append(
+                                f"{rel}:{idx} nested or unclosed Starlight directive ':::{rest}' (opened at line {open_line})"
+                            )
+                        if idx < len(lines) and lines[idx].strip() != "":
+                            errors.append(
+                                f"{rel}:{idx} missing blank line after closing ':::'"
+                            )
+                        in_admonition = False
+            if in_admonition:
+                errors.append(f"{rel}:{open_line} unclosed Starlight ':::' directive")
+
+            masked = self._mask_non_math_code(body)
             for m in re.finditer(r"\$`[^`\n]+`\$", masked):
                 lineno = masked[: m.start()].count("\n") + 1
                 errors.append(
-                    f"{rel}:{lineno} GitHub $`...`$ syntax breaks Zensical pymdownx.arithmatex; use $...$"
+                    f"{rel}:{lineno} GitHub $`...`$ syntax breaks remark-math; use $...$"
                 )
 
             for m in re.finditer(r"\$\$(.*?)\$\$", masked, flags=re.DOTALL):
@@ -330,7 +452,7 @@ class TestDocsMarkdown(unittest.TestCase):
                 lineno = masked[: m.start()].count("\n") + 1
                 if r"\begin{cases}" in inner and r"\\\\" in inner:
                     errors.append(
-                        f"{rel}:{lineno} quad-backslash \\\\\\\\ in \\begin{{cases}} renders blank row in Zensical; use \\\\"
+                        f"{rel}:{lineno} quad-backslash \\\\\\\\ in \\begin{{cases}}; use single \\\\ in KaTeX"
                     )
 
             code_sentinel = re.sub(
@@ -350,11 +472,11 @@ class TestDocsMarkdown(unittest.TestCase):
             for m in re.finditer(r"(?<!\\)\$", after_inline):
                 lineno = after_inline[: m.start()].count("\n") + 1
                 errors.append(
-                    f"{rel}:{lineno} unparsed stray '$' under Zensical pymdownx.arithmatex"
+                    f"{rel}:{lineno} unparsed stray '$' under remark-math / KaTeX"
                 )
 
         self.assertEqual(
-            errors, [], "Zensical docs/ rendering issues found:\n" + "\n".join(errors)
+            errors, [], "Starlight docs rendering issues found:\n" + "\n".join(errors)
         )
 
     def test_github_markdown_rendering(self) -> None:
@@ -369,6 +491,11 @@ class TestDocsMarkdown(unittest.TestCase):
                 lineno = no_fences[: m.start()].count("\n") + 1
                 errors.append(
                     f"{rel}:{lineno} Zensical admonition in GitHub Markdown; use '> [!NOTE]' alert"
+                )
+            for m in re.finditer(r"(?m)^[ \t]*:::[A-Za-z]+", no_fences):
+                lineno = no_fences[: m.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{lineno} Starlight ::: directive in GitHub Markdown; use '> [!NOTE]' alert"
                 )
 
             masked = self._mask_non_math_code(content)
@@ -424,11 +551,15 @@ class TestDocsMarkdown(unittest.TestCase):
         )
 
     def test_links_and_urls(self) -> None:
-        """Verify no local file:/// URLs, no bracketed pseudo-links, and all relative links resolve."""
+        """Verify no local file:/// URLs, no bracketed pseudo-links, and all internal/relative links resolve."""
         errors: list[str] = []
+        starlight_root = self.repo_root / "docs" / "src" / "content" / "docs"
+        src_root = self.repo_root / "src"
+        link_re = re.compile(r"\[(?:`[^`\n]+`|[^\]\n])+\]\(([^)\n]+)\)")
+
         for file_path in self.tracked_md_files:
             rel = file_path.relative_to(self.repo_root)
-            content = file_path.read_text(encoding="utf-8")
+            _, content = self._split_frontmatter(file_path.read_text(encoding="utf-8"))
             lines = content.splitlines()
             for idx, line in enumerate(lines, 1):
                 if re.search(r"(?<!`)(?:\[[^\]]*\]\()?(file:///[^\s\)`]+)", line):
@@ -440,16 +571,51 @@ class TestDocsMarkdown(unittest.TestCase):
                     )
 
             no_fences = self._mask_fenced_code(content)
-            no_code = re.sub(r"`[^`\n]*`", "", no_fences)
-            for _text, link in re.findall(r"\[([^\]]+)\]\(([^)]+)\)", no_code):
-                if link.startswith(("#", "http://", "https://", "mailto:")):
-                    continue
-                target = link.split("#")[0]
-                if not target:
-                    continue
-                target_path = (file_path.parent / target).resolve()
-                if not target_path.exists():
-                    errors.append(f"{rel}: broken link '{link}' target not found")
+            for idx, raw_line in enumerate(no_fences.splitlines(), 1):
+                # Mask standalone code spans that are not link labels `[`...`](...)`
+                masked_line = re.sub(
+                    r"(?<!\[)`[^`\n]*`(?!\]\()",
+                    lambda m: " " * len(m.group(0)),
+                    raw_line,
+                )
+                for link in link_re.findall(masked_line):
+                    if link.startswith(("#", "http://", "https://", "mailto:")):
+                        continue
+                    target = link.split("#", 1)[0]
+                    if not target:
+                        continue
+                    if target.startswith("/ccnv/"):
+                        if file_path not in self.starlight_md_files:
+                            errors.append(
+                                f"{rel}:{idx} site-root '/ccnv/...' link outside Starlight docs: {link!r}"
+                            )
+                            continue
+                        sub_route = target.removeprefix("/ccnv/").strip("/")
+                        if sub_route == "":
+                            continue
+                        if sub_route.startswith("api/"):
+                            mod_rel = sub_route.removeprefix("api/")
+                            py_cand = src_root / f"{mod_rel}.py"
+                            pyi_cand = src_root / f"{mod_rel}.pyi"
+                            pkg_cand = src_root / mod_rel / "__init__.py"
+                            if not (
+                                py_cand.is_file()
+                                or pyi_cand.is_file()
+                                or pkg_cand.is_file()
+                            ):
+                                errors.append(
+                                    f"{rel}:{idx} broken Starlight API route {link!r} (no module under src/{mod_rel})"
+                                )
+                        elif not (starlight_root / f"{sub_route}.md").is_file():
+                            errors.append(
+                                f"{rel}:{idx} broken Starlight route {link!r} (missing {sub_route}.md)"
+                            )
+                        continue
+                    target_path = (file_path.parent / target).resolve()
+                    if not target_path.exists():
+                        errors.append(
+                            f"{rel}:{idx} broken link '{link}' target not found"
+                        )
 
         self.assertEqual(
             errors, [], "Markdown link/URL issues found:\n" + "\n".join(errors)
@@ -508,208 +674,141 @@ class TestDocsMarkdown(unittest.TestCase):
                     f"Stale v1 token {token!r} found in {path.relative_to(self.repo_root)}",
                 )
 
-    def test_api_doc_bidirectional_symbol_and_signature_sync(self) -> None:
-        """Verify docs/api.md stays bidirectionally synchronized with src/ccnv symbols and signatures."""
-        api_path = self.repo_root / "docs" / "api.md"
-        self.assertTrue(api_path.exists(), "docs/api.md must exist")
-        api_text = api_path.read_text(encoding="utf-8")
-
-        zensical_cfg = tomllib.loads(
-            (self.repo_root / "zensical.toml").read_text(encoding="utf-8")
-        )
-        nav_entries = (
-            zensical_cfg.get("project", {}).get("nav") or zensical_cfg.get("nav") or []
-        )
-        nav_targets = [
-            target
-            for item in nav_entries
-            if isinstance(item, dict)
-            for target in item.values()
-        ]
-        self.assertIn(
-            "api.md", nav_targets, "api.md must be registered in zensical.toml nav"
-        )
-
-        prose_without_fences = re.sub(r"```.*?```", "", api_text, flags=re.DOTALL)
-        for cited_path in re.findall(
-            r"`((?:src|crates)/[A-Za-z0-9_./-]+)`", prose_without_fences
-        ):
-            self.assertTrue(
-                (self.repo_root / cited_path).exists(),
-                f"Cited source path in docs/api.md does not exist: {cited_path}",
-            )
-
-        section_matches = list(
-            re.finditer(r"^### `([^`]+)` \((.+?)\)\s*$", api_text, flags=re.MULTILINE)
-        )
-        sections_by_path: dict[str, str] = {}
-        for match in section_matches:
-            start = match.end()
-            next_heading = re.search(r"^#{2,3} ", api_text[start:], flags=re.MULTILINE)
-            end = start + next_heading.start() if next_heading else len(api_text)
-            body = api_text[start:end]
-            for path_str in re.findall(r"`([^`]+)`", match.group(2)):
-                if path_str.endswith((".py", ".pyi")):
-                    sections_by_path[path_str] = body
-
-        source_paths = sorted((self.repo_root / "src" / "ccnv").rglob("*.py"))
+    def test_public_api_docstrings_and_core_stub_sync(self) -> None:
+        """Verify 100% module/public symbol docstrings for starlight-pydocs and ccnv._core <-> _core.pyi parity."""
         core_stub = self.repo_root / "src" / "ccnv" / "_core.pyi"
-        if core_stub.exists():
-            source_paths.append(core_stub)
+        self.assertTrue(core_stub.is_file(), "src/ccnv/_core.pyi must exist")
+        source_paths = sorted((self.repo_root / "src" / "ccnv").rglob("*.py")) + [
+            core_stub
+        ]
 
+        missing_docs: list[str] = []
+        docstring_hazards: list[str] = []
         for src_path in source_paths:
             rel = src_path.relative_to(self.repo_root).as_posix()
             tree = ast.parse(
                 src_path.read_text(encoding="utf-8"), filename=str(src_path)
             )
-            ast_symbols: set[str] = set()
-            required_symbols: set[str] = set()
-            required_call_params: dict[str, tuple[str, ...]] = {}
-            all_call_params: dict[str, tuple[str, ...]] = {}
+            mod_doc = ast.get_docstring(tree)
+            if not mod_doc or not mod_doc.strip():
+                missing_docs.append(f"{rel}:<module>")
+            else:
+                no_code = re.sub(r"`[^`]*`", "", mod_doc)
+                if "$" in no_code or re.search(r"<[A-Za-z][^>]*>", no_code):
+                    docstring_hazards.append(f"{rel}:<module>")
 
-            for node in tree.body:
+            body = tree.body
+            for idx, node in enumerate(body):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if _is_overload(node):
+                    if _is_overload(node) or node.name.startswith("_"):
                         continue
-                    params = _param_tokens(node, is_method=False)
-                    ast_symbols.add(node.name)
-                    all_call_params[node.name] = params
-                    if not node.name.startswith("_") or node.name == "__getattr__":
-                        required_symbols.add(node.name)
-                        required_call_params[node.name] = params
+                    fn_doc = ast.get_docstring(node)
+                    if not fn_doc or not fn_doc.strip():
+                        missing_docs.append(f"{rel}:{node.name}")
+                    else:
+                        no_code = re.sub(r"`[^`]*`", "", fn_doc)
+                        if "$" in no_code or re.search(r"<[A-Za-z][^>]*>", no_code):
+                            docstring_hazards.append(f"{rel}:{node.name}")
                 elif isinstance(node, ast.ClassDef):
-                    ast_symbols.add(node.name)
-                    if not node.name.startswith("_"):
-                        required_symbols.add(node.name)
-                    for member in node.body:
-                        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            if _is_overload(member):
-                                continue
-                            qual_member = f"{node.name}.{member.name}"
-                            ast_symbols.add(member.name)
-                            ast_symbols.add(qual_member)
-                            params = _param_tokens(member, is_method=True)
-                            if not _is_property(member):
-                                all_call_params[member.name] = params
-                                all_call_params[qual_member] = params
-                            if not node.name.startswith("_") and (
-                                not member.name.startswith("_")
-                                or member.name == "__getitem__"
-                            ):
-                                required_symbols.add(member.name)
-                                if not _is_property(member):
-                                    required_call_params[qual_member] = params
-                elif src_path == core_stub:
-                    target_id: str | None = None
-                    if isinstance(node, ast.AnnAssign) and isinstance(
-                        node.target, ast.Name
-                    ):
-                        target_id = node.target.id
-                    elif (
-                        isinstance(node, ast.Assign)
-                        and len(node.targets) == 1
-                        and isinstance(node.targets[0], ast.Name)
-                    ):
-                        target_id = node.targets[0].id
-                    if target_id is not None and target_id.isupper():
-                        ast_symbols.add(target_id)
-                        required_symbols.add(target_id)
+                    if node.name.startswith("_"):
+                        continue
+                    cls_doc = ast.get_docstring(node)
+                    if not cls_doc or not cls_doc.strip():
+                        missing_docs.append(f"{rel}:{node.name}")
+                    else:
+                        no_code = re.sub(r"`[^`]*`", "", cls_doc)
+                        if "$" in no_code or re.search(r"<[A-Za-z][^>]*>", no_code):
+                            docstring_hazards.append(f"{rel}:{node.name}")
+                elif (
+                    src_path == core_stub
+                    and isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                    and not node.target.id.startswith("_")
+                ):
+                    next_stmt = body[idx + 1] if idx + 1 < len(body) else None
+                    has_attr_doc = (
+                        isinstance(next_stmt, ast.Expr)
+                        and isinstance(next_stmt.value, ast.Constant)
+                        and isinstance(next_stmt.value.value, str)
+                        and bool(next_stmt.value.value.strip())
+                    )
+                    if not has_attr_doc:
+                        missing_docs.append(f"{rel}:{node.target.id}")
 
-            if rel == "src/ccnv/__init__.py":
-                for alias in _LAZY_ROOT_ALIASES:
-                    ast_symbols.add(alias)
-                    required_symbols.add(alias)
+        self.assertEqual(
+            missing_docs,
+            [],
+            f"Undocumented modules or public symbols for starlight-pydocs: {missing_docs}",
+        )
+        self.assertEqual(
+            docstring_hazards,
+            [],
+            f"Unescaped '$' or raw '<tag>' in docstrings: {docstring_hazards}",
+        )
 
-            if not required_symbols:
+        stub_tree = ast.parse(
+            core_stub.read_text(encoding="utf-8"), filename=str(core_stub)
+        )
+        stub_all: list[str] = []
+        stub_sigs: dict[str, tuple[str, ...]] = {}
+        for node in stub_tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "__all__"
+                and isinstance(node.value, (ast.List, ast.Tuple))
+            ):
+                stub_all = [
+                    elt.value
+                    for elt in node.value.elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                ]
+            elif isinstance(node, ast.FunctionDef) and not _is_overload(node):
+                stub_sigs[node.name] = _param_tokens(node, is_method=False)
+
+        runtime_all = list(getattr(core_mod, "__all__", ()))
+        self.assertEqual(
+            set(stub_all),
+            set(runtime_all),
+            "src/ccnv/_core.pyi __all__ drifted from compiled ccnv._core.__all__",
+        )
+        for name in runtime_all:
+            obj = getattr(core_mod, name)
+            if callable(obj):
                 self.assertIn(
-                    f"`{rel}`",
-                    prose_without_fences,
-                    f"Re-export module must be referenced in docs/api.md: {rel}",
-                )
-                continue
-
-            self.assertIn(
-                rel,
-                sections_by_path,
-                f"Module must have a dedicated ### section in docs/api.md: {rel}",
-            )
-            section_body = sections_by_path[rel]
-            section_no_fences = re.sub(r"```.*?```", "", section_body, flags=re.DOTALL)
-
-            section_tokens: set[str] = set()
-            for span in re.findall(r"`([^`]+)`", section_no_fences):
-                section_tokens.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", span))
-
-            missing_symbols = sorted(required_symbols - section_tokens)
-            self.assertEqual(
-                missing_symbols,
-                [],
-                f"Undocumented required symbols in {rel}: {missing_symbols}",
-            )
-
-            documented_params: dict[str, tuple[str, ...]] = {}
-            for line in section_no_fences.splitlines():
-                internal_match = re.match(
-                    r"^\s*-\s+\*\*Internal\b.*?\*\*\s+—\s+(.*)$", line
-                )
-                if internal_match:
-                    for helper in re.findall(
-                        r"`(_[A-Za-z0-9_]+)`", internal_match.group(1)
-                    ):
-                        self.assertIn(
-                            helper,
-                            ast_symbols,
-                            f"Stale internal helper `{helper}` documented in {rel}",
-                        )
-                    continue
-
-                bullet_match = re.match(r"^\s*-\s+\*\*`([^`]+)`\*\*", line)
-                if bullet_match:
-                    doc_name, parsed_params = _parse_doc_call_params(
-                        bullet_match.group(1)
-                    )
-                    short_name = doc_name.split(".")[-1]
-                    self.assertTrue(
-                        doc_name in ast_symbols or short_name in ast_symbols,
-                        f"Stale or mislocated symbol `{doc_name}` documented under {rel}",
-                    )
-                    if parsed_params is not None:
-                        expected_params = all_call_params.get(
-                            doc_name
-                        ) or all_call_params.get(short_name)
-                        self.assertIsNotNone(
-                            expected_params,
-                            f"Callable signature `{bullet_match.group(1)}` does not match a function/method in {rel}",
-                        )
-                        self.assertEqual(
-                            parsed_params,
-                            expected_params,
-                            f"Parameter signature drift for `{doc_name}` in {rel}",
-                        )
-                        documented_params[doc_name] = parsed_params
-                        documented_params[short_name] = parsed_params
-
-            for callable_name, expected_params in required_call_params.items():
-                short_name = callable_name.split(".")[-1]
-                doc_sig = documented_params.get(callable_name) or documented_params.get(
-                    short_name
+                    name, stub_sigs, f"Callable {name!r} missing from _core.pyi"
                 )
                 self.assertEqual(
-                    doc_sig,
-                    expected_params,
-                    f"Missing or mismatched explicit parameter signature for `{callable_name}` in {rel}",
+                    stub_sigs[name],
+                    _runtime_param_tokens(inspect.signature(obj)),
+                    f"Signature drift between ccnv._core.{name} and src/ccnv/_core.pyi",
                 )
 
     def test_api_doc_mermaid_dags_match_codebase_call_graph(self) -> None:
-        """Verify Mermaid tier and pipeline DAGs in docs/api.md match actual codebase modules and calls."""
-        api_text = (self.repo_root / "docs" / "api.md").read_text(encoding="utf-8")
+        """Verify Mermaid tier and pipeline DAGs in architecture.md match actual codebase modules and calls."""
+        arch_path = (
+            self.repo_root / "docs" / "src" / "content" / "docs" / "architecture.md"
+        )
+        self.assertTrue(arch_path.is_file(), f"{arch_path} must exist")
+        arch_text = arch_path.read_text(encoding="utf-8")
+
+        prose_without_fences = re.sub(r"```.*?```", "", arch_text, flags=re.DOTALL)
+        for cited_path in re.findall(
+            r"`((?:src|crates)/[A-Za-z0-9_./-]+)`", prose_without_fences
+        ):
+            self.assertTrue(
+                (self.repo_root / cited_path).exists(),
+                f"Cited source path in architecture.md does not exist: {cited_path}",
+            )
+
         mermaid_blocks = re.findall(
-            r"```mermaid\nflowchart\b[^\n]*\n(.*?)```", api_text, flags=re.DOTALL
+            r"```mermaid\nflowchart\b[^\n]*\n(.*?)```", arch_text, flags=re.DOTALL
         )
         self.assertGreaterEqual(
             len(mermaid_blocks),
             5,
-            "docs/api.md must contain all 5 architecture and pipeline Mermaid DAGs",
+            "architecture.md must contain all 5 architecture and pipeline Mermaid DAGs",
         )
 
         src_root = self.repo_root / "src" / "ccnv"

@@ -40,10 +40,11 @@ _GFM_ALPHA_BANNER_RE: Final[re.Pattern[str]] = re.compile(
     r"> `ccnv` is in active pre-1\.0 alpha development \(`[^`]+`\)\. "
     r"CLI interfaces, data models, and schemas may evolve before the initial stable release\.\n+"
 )
-_ZENSICAL_ALPHA_BANNER_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?m)^!!! note\n\n"
-    r"    `ccnv` is in active pre-1\.0 alpha development \(`[^`]+`\)\. "
+_STARLIGHT_ALPHA_BANNER_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?m)^:::note\n\n?"
+    r"`ccnv` is in active pre-1\.0 alpha development \(`[^`]+`\)\. "
     r"CLI interfaces, data models, and schemas may evolve before the initial stable release\.\n+"
+    r":::\n+"
 )
 
 
@@ -160,7 +161,7 @@ def _verify_and_stamp_gene_provenance(
 ) -> None:
     bundle_path = repo_root / "src" / "ccnv" / "io" / "genes_hg38.tsv.gz"
     prov_json_path = repo_root / "src" / "ccnv" / "io" / "genes_hg38_provenance.json"
-    vis_doc_path = repo_root / "docs" / "visualization.md"
+    vis_doc_path = repo_root / "docs" / "src" / "content" / "docs" / "visualization.md"
     for req in (bundle_path, prov_json_path):
         if not req.is_file():
             raise FileNotFoundError(
@@ -228,20 +229,25 @@ def _replace_section_key(
 
 
 def _resolve_repo_url(repo_root: Path) -> str:
-    zensical_path = repo_root / "zensical.toml"
-    if zensical_path.is_file():
-        cfg = tomllib.loads(zensical_path.read_text(encoding="utf-8"))
+    pyproject_path = repo_root / "pyproject.toml"
+    if pyproject_path.is_file():
+        cfg = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
         proj = cfg.get("project")
         if isinstance(proj, dict):
-            url = proj.get("repo_url")
-            if isinstance(url, str) and url.strip():
-                return url.strip().rstrip("/")
+            urls = proj.get("urls")
+            if isinstance(urls, dict):
+                for key in ("Repository", "Homepage"):
+                    url = urls.get(key)
+                    if isinstance(url, str) and url.strip():
+                        return url.strip().rstrip("/")
     return DEFAULT_REPO_URL
 
 
-def _update_alpha_banner(text: str, parsed: ParsedAppVersion, *, zensical: bool) -> str:
+def _update_alpha_banner(
+    text: str, parsed: ParsedAppVersion, *, starlight: bool
+) -> str:
     if parsed.major >= 1:
-        pattern = _ZENSICAL_ALPHA_BANNER_RE if zensical else _GFM_ALPHA_BANNER_RE
+        pattern = _STARLIGHT_ALPHA_BANNER_RE if starlight else _GFM_ALPHA_BANNER_RE
         updated = pattern.sub("", text)
         return re.sub(r"\n{3,}", "\n\n", updated)
     return re.sub(
@@ -259,7 +265,7 @@ def _finalize_changelog(
     repo_url: str,
     allow_empty: bool,
 ) -> str:
-    text = _update_alpha_banner(changelog_text, parsed, zensical=False)
+    text = _update_alpha_banner(changelog_text, parsed, starlight=False)
 
     ref_link_re = re.compile(r"(?m)^\[[^\]]+\]:\s+https?://\S+\s*$")
     first_ref = ref_link_re.search(text)
@@ -359,7 +365,7 @@ def bump_version(
     cargo_lock_path = repo_root / "Cargo.lock"
     changelog_path = repo_root / "CHANGELOG.md"
     readme_path = repo_root / "README.md"
-    docs_index_path = repo_root / "docs" / "index.md"
+    docs_index_path = repo_root / "docs" / "src" / "content" / "docs" / "index.md"
     galaxy_macros_path = repo_root / "galaxy" / "macros.xml"
 
     for req in (pyproject_path, init_path, cargo_toml_path, changelog_path):
@@ -408,11 +414,11 @@ def bump_version(
 
     if readme_path.is_file():
         writes[readme_path] = _update_alpha_banner(
-            readme_path.read_text(encoding="utf-8"), parsed, zensical=False
+            readme_path.read_text(encoding="utf-8"), parsed, starlight=False
         )
     if docs_index_path.is_file():
         writes[docs_index_path] = _update_alpha_banner(
-            docs_index_path.read_text(encoding="utf-8"), parsed, zensical=True
+            docs_index_path.read_text(encoding="utf-8"), parsed, starlight=True
         )
     if galaxy_macros_path.is_file():
         macros_text = galaxy_macros_path.read_text(encoding="utf-8")
@@ -545,12 +551,24 @@ def bump_schema(
         new_meta, old_ver, new_ver, set_brace_str
     )
 
+    skipped_scan_dirs = {
+        "__pycache__",
+        "superpowers",
+        "designs",
+        "node_modules",
+        "dist",
+        ".astro",
+    }
     scan_paths: list[Path] = []
     for sub in ("src", "tests", "docs"):
         base = repo_root / sub
         if base.is_dir():
-            scan_paths.extend(sorted(base.rglob("*.py")))
-            scan_paths.extend(sorted(base.rglob("*.md")))
+            for root_dir, dirnames, filenames in os.walk(base):
+                dirnames[:] = sorted(d for d in dirnames if d not in skipped_scan_dirs)
+                root_p = Path(root_dir)
+                for fname in sorted(filenames):
+                    if fname.endswith((".py", ".md")):
+                        scan_paths.append(root_p / fname)
     galaxy_dir = repo_root / "galaxy"
     if galaxy_dir.is_dir():
         scan_paths.extend(sorted(galaxy_dir.glob("*.xml")))

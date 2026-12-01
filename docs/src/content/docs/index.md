@@ -1,4 +1,7 @@
-# `ccnv`
+---
+title: ccnv
+description: Copy-number analysis for whole-genome sequencing
+---
 
 [![PyPI Version](https://img.shields.io/pypi/v/ccnv.svg)](https://pypi.org/project/ccnv/) [![install with bioconda](https://img.shields.io/badge/install%20with-bioconda-brightgreen.svg?style=flat)](https://bioconda.github.io/recipes/ccnv/README.html) [![Bioconda Version](https://img.shields.io/conda/vn/bioconda/ccnv.svg)](https://anaconda.org/bioconda/ccnv) [![DOI](https://zenodo.org/badge/github/1340649924.svg)](https://doi.org/10.5281/zenodo.24390872)
 
@@ -43,8 +46,9 @@ flowchart LR
 3. **`ccnv ref-qc` — Reference Usability Audit**: Checks an existing reference `.ccnv` file before routine use by auditing unmasked window counts, prototype match quality across branches, and male Y-chromosome coverage. Writes diagnostics to `<prefix>_qc.json` and emits a `PASS`, `WARN`, or `FAIL` verdict (`--fasta` references report `WARN` because empirical cohort noise estimates are absent).
 4. **`ccnv predict` — Projection, Segmentation & Event Calling**: Projects a test sample (`.ccnv`, `BAM`, or `CRAM`) onto the reference model using outlier-resistant regression so large CNVs or whole-chromosome aneuploidies cannot pull the baseline toward the aberration. It then computes per-window `log2` copy-number ratios and precision weights against off-chromosome prototypes while iteratively masking extreme regions. Chromosomes split across large unmappable gaps such as centromeres (`> 2 Mb` by default) so segments never bridge across chromosome arms, partition into contiguous segments via change-point detection, and score with precision-weighted segment Z-scores and integer copy-number likelihoods (`CN = 0, 1, 2, 3, 4+`), resolving focal homozygous deletions (`CN = 0`) down to `0.1x` coverage as well as calls in standard `30x+` WGS. Outputs include bgzipped/indexed bin, segment, and call `BED` and `VCF` files, `<prefix>_qc.json`, and a self-contained offline WebGL genome viewer (`<prefix>_plot.html`, with a collapsible aberrations table and TSV export; see [Visualization Overview](visualization.md)).
 
-!!! warning
-    **Human GRCh38 `*_alt` Contigs & Reference Consistency**: Prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware mapper across all control and test samples) for human WGS and cfDNA CNV calling. Never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` (or pair an ALT-aligned sample with a `--fasta` flat reference), as `MAPQ = 0` dropouts across polymorphic `*_alt` loci (`chr6` MHC, `chr19` KIR, `chr17q21.31`) cause false-positive deletion calls. Do not pass `--all-contigs` on full GRCh38: it bins `*_alt` and decoy scaffolds as independent chromosomes rather than projecting them onto canonical coordinates.
+:::caution
+**Human GRCh38 `*_alt` Contigs & Reference Consistency**: Prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware mapper across all control and test samples) for human WGS and cfDNA CNV calling. Never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` (or pair an ALT-aligned sample with a `--fasta` flat reference), as `MAPQ = 0` dropouts across polymorphic `*_alt` loci (`chr6` MHC, `chr19` KIR, `chr17q21.31`) cause false-positive deletion calls. Do not pass `--all-contigs` on full GRCh38: it bins `*_alt` and decoy scaffolds as independent chromosomes rather than projecting them onto canonical coordinates.
+:::
 
 ### Analysis Modes
 
@@ -58,7 +62,8 @@ flowchart LR
 - [Pipeline Architecture](pipeline.md): Data flow, coordinate contracts, and pipeline stages.
 - [CLI Reference](cli.md): Command-line options, defaults, input requirements, outputs, and exit codes.
 - [Visualization Overview](visualization.md): Self-contained offline HTML genome viewer tracks, clinical gene annotations and bundled catalog provenance, aberrations table, TSV export, controls, and color legends.
-- [API Reference](api.md): Module-by-module function reference and call-graph DAGs.
+- [Architecture & Call Graphs](architecture.md): Module dependency tiers and AST-verified pipeline call-graph DAGs.
+- [API Reference](/ccnv/api/ccnv/): Module-by-module Python and compiled Rust API reference.
 - [Mathematical Methodology](methodology.md): Statistical models, assumptions, model selections, and constant provenance.
 
 ---

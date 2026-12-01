@@ -112,7 +112,6 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
         "pyproject.toml",
         "Cargo.toml",
         "Cargo.lock",
-        "zensical.toml",
         "README.md",
         "AGENTS.md",
         "CHANGELOG.md",
@@ -135,20 +134,29 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(xml_path, dst)
 
+    skipped_dirs = {
+        "__pycache__",
+        "superpowers",
+        "designs",
+        "node_modules",
+        "dist",
+        ".astro",
+    }
     for folder in ("src", "docs", "tests"):
         base = repo_root / folder
-        for path in base.rglob("*"):
-            if not path.is_file() or path.suffix not in {".py", ".md"}:
-                continue
-            rel_path = path.relative_to(repo_root)
-            if rel_path.name == "test_release_tasks.py" or any(
-                part in {"__pycache__", "superpowers", "designs"}
-                for part in rel_path.parts
-            ):
-                continue
-            dst = dest_root / rel_path
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, dst)
+        for root_dir, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d not in skipped_dirs)
+            root_p = Path(root_dir)
+            for fname in sorted(filenames):
+                if fname == "test_release_tasks.py" or not fname.endswith(
+                    (".py", ".md")
+                ):
+                    continue
+                path = root_p / fname
+                rel_path = path.relative_to(repo_root)
+                dst = dest_root / rel_path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dst)
 
 
 def _ensure_unreleased_entry(changelog_path: Path, note_line: str) -> None:
@@ -210,6 +218,18 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _snapshot_repo_text_tree(self.repo_root, root)
+            idx_md = root / "docs/src/content/docs/index.md"
+            idx_orig = idx_md.read_text(encoding="utf-8")
+            fm_end = idx_orig.index("\n---\n") + len("\n---\n")
+            idx_md.write_text(
+                idx_orig[:fm_end]
+                + "\n:::note\n"
+                + "`ccnv` is in active pre-1.0 alpha development (`0.90.0`). "
+                + "CLI interfaces, data models, and schemas may evolve before the initial stable release.\n"
+                + ":::\n"
+                + idx_orig[fm_end:],
+                encoding="utf-8",
+            )
             src_overrides = _stage_synthetic_gene_sources(root / "_gene_sources")
             self.genes_mod.update_bundled_genes(
                 root,
@@ -259,6 +279,10 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
             self.assertIn('__version__ = "0.91.0"', init_py)
             macros_091 = (root / "galaxy" / "macros.xml").read_text(encoding="utf-8")
             self.assertIn('<token name="@TOOL_VERSION@">0.91.0</token>', macros_091)
+            self.assertIn(
+                "active pre-1.0 alpha development (`0.91.0`)",
+                idx_md.read_text(encoding="utf-8"),
+            )
 
             cl_091 = (root / "CHANGELOG.md").read_text(encoding="utf-8")
             self.assertIn("## [Unreleased]\n\n## [0.91.0] - 2026-11-18\n", cl_091)
@@ -327,14 +351,20 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 )
             )
             self.assertEqual(prov_after["release_version"], "99.0.0")
-            vis_stamped = (root / "docs/visualization.md").read_text(encoding="utf-8")
+            vis_stamped = (root / "docs/src/content/docs/visualization.md").read_text(
+                encoding="utf-8"
+            )
             self.assertIn("## 1. What Is Visualized", vis_stamped)
             self.assertIn("## 4. Bundled Gene Track Provenance", vis_stamped)
             self.assertIn(
                 "| **Stamped Release Version** | `99.0.0` |",
                 vis_stamped,
             )
-            for doc_rel in ("README.md", "CHANGELOG.md", "docs/index.md"):
+            for doc_rel in (
+                "README.md",
+                "CHANGELOG.md",
+                "docs/src/content/docs/index.md",
+            ):
                 txt = (root / doc_rel).read_text(encoding="utf-8")
                 self.assertNotIn("active pre-1.0 alpha development", txt)
                 self.assertNotIn("\n\n\n", txt)
@@ -438,10 +468,9 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
 
             for check_rel in (
                 "AGENTS.md",
-                "docs/api.md",
-                "docs/cli.md",
-                "docs/methodology.md",
-                "docs/pipeline.md",
+                "docs/src/content/docs/cli.md",
+                "docs/src/content/docs/methodology.md",
+                "docs/src/content/docs/pipeline.md",
                 "src/README.md",
                 "src/ccnv/README.md",
                 "src/ccnv/io/README.md",
@@ -497,7 +526,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 min_expected_genes=3,
             )
             os.chmod(root / "src/ccnv/io/genes_hg38_provenance.json", 0o644)
-            os.chmod(root / "docs/visualization.md", 0o644)
+            os.chmod(root / "docs/src/content/docs/visualization.md", 0o644)
             os.chmod(root / "CHANGELOG.md", 0o644)
 
             old_umask = os.umask(0o022)

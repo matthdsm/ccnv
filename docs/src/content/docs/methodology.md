@@ -1,4 +1,7 @@
-# Mathematical & Machine Learning Methodology
+---
+title: Mathematical Methodology
+description: Statistical models, assumptions, model selections, and constant provenance
+---
 
 `ccnv` turns whole-genome sequencing alignments into normalized copy-number calls and prenatal annotations using explicit statistical models, calibrated numerical solvers, and documented constants.
 
@@ -192,7 +195,7 @@ $$
 
 ---
 
-## 5. Prototype Graph ($M \le 2{,}048$) & Depth-Decomposed Empirical Bayes Null Modeling
+## 5. Prototype Graph (`M <= 2,048`) & Depth-Decomposed Empirical Bayes Null Modeling
 
 ### 5.1 Prototype Graph and Overdispersion Methods
 
@@ -310,7 +313,7 @@ $$
 \hat{f}_{\text{FFY}} = \kappa_{\text{cal}} \frac{2\left(\sum_{b \in \text{MSY}} C_b - \sum_{b \in \text{MSY}} e_b \lambda_{\text{bg}, b}\right)}{\sum_{b \in \text{MSY}} e_b}, \qquad \sigma_{\text{FFY}} = \kappa_{\text{cal}} \frac{2\sqrt{\max\left(\sum_{b \in \text{MSY}} C_b, 1\right)}}{\sum_{b \in \text{MSY}} e_b}
 $$
 
-### 8.2 Forward-Calibrated $R_X$ Baseline Regression (`FFX`) & Nested-CV `FFA` Error
+### 8.2 Forward-Calibrated `chrX` Dosage Regression (`FFX`) & Nested-CV `FFA` Error
 
 A male fetus has one fewer `chrX` copy than the mother, reducing maternal plasma `chrX` dosage in proportion to fetal fraction $f$. Using covariate-normalized non-PAR `chrX` ratio-of-sums $R_X$ (`compute_covariate_chrx_ratio`, falling back to zero-inclusive Haldane $+0.5$ Jensen-debiased $100\text{ kb}$ ratios from `compute_100k_profiles` when covariates are absent), `fit_forward_ffx_model` regresses $R_X$ against `XX` ($f=0$) and `XY` ($f=\hat{f}_{\text{FFY}}$) controls. This yields intercept $\hat{\alpha}_0$ and slope $\hat{\alpha}_1$, giving $\hat{f}_{\text{FFX}} = 2(\hat{\alpha}_0 - R_X)/\hat{\alpha}_1$ when $\hat{\alpha}_1 \lt 0$.
 
@@ -336,7 +339,7 @@ Separately, a 36-feature standardized logit-link ensemble (`RidgeCV`/`ElasticNet
 
 ---
 
-## 9. Prenatal Single-Sample Inference: 4D Ray-Marginalized SCA, Student-$t_4$ Fusion, Twin Stoichiometry, Male-Fetus `chrY` Normalization & 5-State Origin Engine
+## 9. Prenatal Single-Sample Inference: 4D Ray-Marginalized SCA, Student-`t4` Fusion, Twin Stoichiometry, Male-Fetus `chrY` Normalization & 5-State Origin Engine
 
 ### 9.1 4D erfc Ray-Marginalized SCA Classifier
 
@@ -344,7 +347,7 @@ Each sex chromosome karyotype (`XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`) traces a s
 
 Female-fetus samples pass `ffy=None` so absent/background Y counts drop the Y axis rather than pulling estimates toward zero (`_evaluate_sca_and_active_ff`). Each ray marginal adds the 1D Euclidean Hausdorff arc-length Jacobian $+\ln \max(\lVert \mathbf{a}_k \rVert_2, 10^{-12})$. When an explicit zero boundary `ffy == 0.0` meets a zero-Y ray ($a_{k, Y} = 0$), the $\chi^2_{0.999}$ compatibility check lowers effective degrees of freedom by 1, flagging conflicting measurements as `DISCORDANT_MIXED`.
 
-### 9.2 Precision-Weighted Student-$t_4$ IRLS Active FF Fusion & 2-Fetus Twin Stoichiometry (`classify_twin_pregnancy`)
+### 9.2 Precision-Weighted Student-`t4` IRLS Active FF Fusion & 2-Fetus Twin Stoichiometry (`classify_twin_pregnancy`)
 
 Combining independent fetal fraction estimates narrows uncertainty, but a fetal aneuploidy or batch shift can pull one estimator off course. Heavy-tailed Student-$t_4$ IRLS fusion down-weights an outlying estimator so concordant channels set the final fetal fraction.
 
@@ -505,4 +508,4 @@ Verdict escalation follows strict severity order $\texttt{PASS} (0) \lt \texttt{
 - **SciPy Linear Algebra, Spatial, Signal, & Image Kernels**: [`scipy.linalg.svd`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.linalg.svd.html), [`scipy.linalg.eigh`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.linalg.eigh.html), [`scipy.spatial.KDTree`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.KDTree.html) (multi-threaded spatial nearest neighbor queries), [`scipy.ndimage.gaussian_filter1d`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.gaussian_filter1d.html), and [`scipy.signal.detrend`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.detrend.html).
 - **SciPy Special, Optimization, & Statistical Functions**: [`scipy.special.digamma`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.digamma.html), [`scipy.special.polygamma`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.polygamma.html), [`scipy.special.gammaln`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.gammaln.html), [`scipy.special.erf`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.erf.html), [`scipy.special.erfc`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.erfc.html), [`scipy.special.log_ndtr`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.log_ndtr.html), [`scipy.special.logit`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.logit.html), [`scipy.special.expit`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.expit.html), [`scipy.optimize.brentq`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.brentq.html), [`scipy.optimize.minimize_scalar`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize_scalar.html), [`scipy.stats.poisson`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.poisson.html), and [`scipy.stats.chi2`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.chi2.html).
 - **Scikit-Learn Estimators & Model Selection**: [`sklearn.linear_model.HuberRegressor`](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.HuberRegressor.html), [`sklearn.linear_model.PoissonRegressor`](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.PoissonRegressor.html), [`sklearn.linear_model.ElasticNetCV`](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.ElasticNetCV.html), [`sklearn.linear_model.RidgeCV`](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.RidgeCV.html), [`sklearn.preprocessing.SplineTransformer`](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.SplineTransformer.html), [`sklearn.decomposition.PCA`](https://scikit-learn.org/stable/modules/generated/sklearn.decomposition.PCA.html), [`sklearn.cluster.MiniBatchKMeans`](https://scikit-learn.org/stable/modules/generated/sklearn.cluster.MiniBatchKMeans.html), [`sklearn.model_selection.KFold`](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.KFold.html), and [`sklearn.utils.extmath.svd_flip`](https://scikit-learn.org/stable/modules/generated/sklearn.utils.extmath.svd_flip.html).
-- **Compiled Rust Core (`ccnv._core`)**: [`PyO3`](https://pyo3.rs/) native bindings wrapping [`noodles`](https://docs.rs/noodles) (BAM/CRAM/FASTA/BGZF/Tabix/CSI), [`bigtools`](https://docs.rs/bigtools) (BigWig), and the weighted-L2 PELT solver [`ccnv._core.pelt_weighted_l2`](api.md) (parity-checked against `ruptures` in `dev` tests).
+- **Compiled Rust Core (`ccnv._core`)**: [`PyO3`](https://pyo3.rs/) native bindings wrapping [`noodles`](https://docs.rs/noodles) (BAM/CRAM/FASTA/BGZF/Tabix/CSI), [`bigtools`](https://docs.rs/bigtools) (BigWig), and the weighted-L2 PELT solver [`ccnv._core.pelt_weighted_l2`](/ccnv/api/ccnv/_core/#ccnv._core.pelt_weighted_l2) (parity-checked against `ruptures` in `dev` tests).

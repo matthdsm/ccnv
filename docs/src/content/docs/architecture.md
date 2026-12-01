@@ -1,0 +1,192 @@
+---
+title: Architecture & Call Graphs
+description: Module dependency tiers and stage-level AST call-graph DAGs
+---
+
+The `ccnv` codebase forms a strict directed acyclic graph (DAG) across package tiers, CLI entry points, stage orchestrators, statistical kernels, I/O readers/writers, and the compiled Rust (`ccnv._core`) extension. For per-module class, function, and type signatures extracted statically from `src/ccnv`, see [API Reference](/ccnv/api/ccnv/); for stage descriptions, CLI flags, and derivations, see [Pipeline Architecture](pipeline.md), [CLI Reference](cli.md), and [Mathematical Methodology](methodology.md).
+
+:::note
+Top-level aliases (`ccnv.run_extract`, `ccnv.run_reference`, `ccnv.run_reference_qc`, `ccnv.run_predict`) are loaded lazily via `__getattr__` so CLI startup and lightweight metadata checks avoid importing NumPy, SciPy, scikit-learn, and PyArrow until an execution stage begins. All five Mermaid diagrams below are contract-tested against the live `src/ccnv` AST (`tests/test_docs_markdown.py`).
+:::
+
+## 1. Architecture & Call-Graph DAGs
+
+The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circular imports across package layers and pipeline stages. The five diagrams below trace dependencies from package tiers down to stage-specific function call graphs.
+
+### 1.1 Package & Module Tier DAG
+
+```mermaid
+flowchart TB
+    CLI["ccnv.cli (Typer commands)"] --> ORCH["Stage Orchestrators (extract, reference, ref_qc, predict)"]
+    PKG["ccnv.__init__ (lazy aliases)"] --> ORCH
+    ORCH --> FEAT["ccnv.features (binning, cohort, normalization, sex, prenatal, fragmentomics)"]
+    ORCH --> QC["ccnv.qc (sample, reference, predict)"]
+    ORCH --> REP["ccnv.report (bed, vcf, html, _common)"]
+    FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, segmentation, prenatal_math, fragmentomics)"]
+    FEAT --> IO["ccnv.io (alignments, tracks, genes, samplesheet, parquet)"]
+    QC --> IO
+    QC --> MOD["ccnv.models (config, domain, buffers, metadata, results, schemas, validation, exceptions)"]
+    REP --> IO
+    REP --> MOD
+    STATS --> MOD
+    STATS --> CORE
+    IO --> CORE["ccnv._core (Rust PyO3: noodles + bigtools)"]
+    IO --> MOD
+```
+
+### 1.2 End-to-End Pipeline Call DAG
+
+```mermaid
+flowchart LR
+    subgraph CLI["CLI Entry Points"]
+        C_EXT["cli.extract"]
+        C_REF["cli.reference"]
+        C_RQC["cli.ref_qc"]
+        C_PRD["cli.predict"]
+    end
+    subgraph ORCH["Pipeline Orchestrators"]
+        O_EXT["extract.run"]
+        O_REF["reference.run"]
+        O_RQC["ref_qc.run_reference_qc"]
+        O_PRD["predict.run"]
+    end
+    subgraph EXT_IO["Extract & Schema"]
+        EX_TBL["extract.extract_sample_table"]
+        PQ_WS["parquet.write_sample_parquet"]
+    end
+    subgraph REF_BLD["Reference Fitting"]
+        RF_BLD["reference.build_reference_table"]
+        PQ_WR["parquet.write_reference_parquet"]
+        Q_REF["qc.reference.run_reference_qc_on_table"]
+    end
+    subgraph PRD_FLOW["Predict, Call & Report"]
+        PR_IN["predict.load_inputs"]
+        PR_SEG["predict.segment_and_call"]
+        R_OUT["report.write_outputs"]
+        Q_PRD["qc.predict.write_predict_qc_json"]
+    end
+    C_EXT --> O_EXT --> EX_TBL
+    O_EXT --> PQ_WS
+    C_REF --> O_REF --> RF_BLD
+    O_REF --> PQ_WR
+    O_REF --> Q_REF
+    C_RQC --> O_RQC --> Q_REF
+    C_PRD --> O_PRD --> PR_IN
+    O_PRD --> PR_SEG
+    O_PRD --> R_OUT
+    O_PRD --> Q_PRD
+    PQ_WS -. "sample .ccnv Parquet" .-> PR_IN
+    PQ_WS -. "cohort .ccnv Parquet" .-> O_REF
+    PQ_WR -. "reference .ccnv Parquet" .-> O_RQC
+    PQ_WR -. "reference .ccnv Parquet" .-> PR_IN
+```
+
+### 1.3 Extraction, Track Ingestion & Parquet I/O Call DAG
+
+```mermaid
+flowchart LR
+    R_EXT["extract.run"] --> EX_TBL["extract.extract_sample_table"]
+    R_EXT --> PQ_WS["parquet.write_sample_parquet"]
+    EX_TBL --> AL_VAL["alignments.validate_alignment_inputs"]
+    AL_VAL --> TR_UNC["tracks._ensure_uncompressed_file"]
+    EX_TBL --> AL_HDR["alignments.read_alignment_header"]
+    EX_TBL --> AL_SCN["alignments.scan_alignment_bins"]
+    EX_TBL --> EX_SB["_scan_to_buffers"]
+    R_EXP["extract.extract_for_predict"] --> AL_SCN
+    R_EXP --> EX_SB
+    AL_HDR --> C_HDR["_core.read_alignment_header"]
+    AL_SCN --> C_BIN["_core.scan_alignment_bins"]
+    EX_SB --> FG_ST["stats.fragmentomics.estimate_sample_landmarks"]
+    EX_SB --> QC_SMP["qc.sample.build_sample_qc"]
+    EX_TBL --> SB_TO["SampleBuffers.to_table"]
+    SB_TO --> SM_META["SampleMetadata.build_arrow_metadata"]
+    TR_MAP["tracks.load_mappability_track"] --> C_BW["_core.scan_bigwig_means"]
+    TR_GC["tracks.load_gc_track"] --> C_FA["_core.scan_fasta_gc_quantiles"]
+    TR_FC["tracks.read_fasta_contigs"] --> C_FC["_core.read_fasta_contigs_core"]
+```
+
+### 1.4 Reference Construction, Prenatal Fitting & Ref-QC Call DAG
+
+```mermaid
+flowchart LR
+    R_REF["reference.run"] --> SS["samplesheet.load_samplesheet"]
+    R_REF --> LC["_load_cohort"]
+    LC --> CH_ASM["cohort.load_and_assemble_cohort"]
+    LC --> CH_FA["cohort.cohort_from_fasta"]
+    CH_ASM --> REB_BUF["rebinning.rebin_sample_buffers"]
+    R_REF --> B_REF["reference.build_reference_table"]
+    B_REF --> TR_LOAD["tracks.load_gc_track / tracks.load_mappability_track"]
+    B_REF --> R_CR["_resolve_contig_roles"]
+    B_REF --> R_SEX["_resolve_sexes"]
+    R_SEX --> SEX_INF["sex.infer_sample_sexes / sex.infer_germline_sex_2d"]
+    B_REF --> PR_FIT["prenatal.fit_prenatal_models"]
+    B_REF --> CH_FW["cohort.build_fisher_weighted_cohort"]
+    CH_FW --> REB_MOM["rebinning._coarsen_moment_channels"]
+    PR_FIT --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
+    PR_FIT --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
+    PR_FIT --> PG_100["prenatal_grid.compute_100k_profiles"]
+    PR_FIT --> PG_MSY["prenatal_grid.shrink_msy_bin_yield / prenatal_grid.estimate_msy_bio_dispersion"]
+    PR_FIT --> PM_FFY["prenatal_math.fit_poisson_msy_ffy / prenatal_math.fit_forward_ffx_model"]
+    PR_FIT --> REG_LOG["regression.fit_logit_linear_ensemble"]
+    B_REF --> FIT_BR["_fit_cnv_branches"]
+    FIT_BR --> BR_FIT["_fit_branch"]
+    BR_FIT --> SB_EST["superblocks.estimate_superblock_scales"]
+    BR_FIT --> REG_POI["regression.fit_poisson_covariate_trends"]
+    BR_FIT --> PCA_FIT["pca.fit_whitened_pca"]
+    BR_FIT --> NBR_FIT["neighbors.fit_prototype_graph / neighbors.calibrate_prototype_dispersion"]
+    B_REF --> BF_ASM["buffers.assemble_reference_table"]
+    R_REF --> PQ_WR["parquet.write_reference_parquet"]
+    R_REF --> QC_R["qc.reference.run_reference_qc_on_table"]
+    R_RQC["ref_qc.run_reference_qc"] --> PQ_RR["parquet.read_reference_parquet"]
+    R_RQC --> QC_R
+```
+
+### 1.5 Single-Sample Prediction, Segmentation, Prenatal Origin & Reporting Call DAG
+
+```mermaid
+flowchart LR
+    R_PRD["predict.run"] --> L_IN["predict.load_inputs"]
+    L_IN --> PQ_RR["parquet.read_reference_parquet"]
+    L_IN --> PQ_RS["parquet.read_sample_buffers"]
+    L_IN --> EX_FP["extract.extract_for_predict"]
+    L_IN --> REB_SB["rebinning.rebin_sample_buffers"]
+    R_PRD --> PR_INF["prenatal.predict_prenatal"]
+    PR_INF --> PM_SCA["prenatal_math.classify_sca_ray_4d / prenatal_math.classify_twin_pregnancy / prenatal_math.effective_ffa_sigma / prenatal_math.fuse_active_fetal_fraction_student_t4"]
+    PR_INF --> FG_KL["stats.fragmentomics.predict_ff_kl_deconvolution / stats.fragmentomics.predict_ff_fragmentomics"]
+    PR_INF --> PG_5K["prenatal_grid.prepare_5k_msy_sample / prenatal_grid.compute_5k_msy_exposure / prenatal_grid.compute_covariate_chrx_ratio"]
+    R_PRD --> N_ONCE["_normalize_branches_once"]
+    N_ONCE --> B_BM["predict.build_branch_model"]
+    B_BM --> N_BM["normalization.build_branch_model_from_tables"]
+    N_ONCE --> N_BR["normalization.normalize_branch"]
+    N_BR --> N_SBR["normalization.normalize_sample_branch"]
+    N_SBR --> SB_EST["superblocks.estimate_superblock_scales"]
+    N_SBR --> REG_POI["regression.fit_poisson_covariate_trends"]
+    N_SBR --> PCA_HUB["pca.project_huber_pca_wave"]
+    R_PRD --> PR_CHRY["prenatal.normalize_prenatal_chry"]
+    PR_CHRY --> PG_5K
+    PR_CHRY --> PG_ANCH["prenatal_grid.resolve_chry_anchor_ff"]
+    PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
+    R_PRD --> S_C["predict.segment_and_call"]
+    S_C --> R_PCR["_common.partition_contig_runs"]
+    S_C --> SEG_GEN["segmentation.segment_and_score_genome"]
+    SEG_GEN --> SEG_PRE["_segment_and_prescore_contig"]
+    SEG_PRE --> SEG_BP["_find_breakpoints"]
+    SEG_CTG["segmentation.segment_contig"] --> SEG_BP
+    SEG_BP --> C_PELT["_core.pelt_weighted_l2"]
+    R_PRD --> PO_ANN["prenatal_origin.annotate_sample_prenatal_segments"]
+    PO_ANN --> PO_LOD["prenatal_origin.annotate_prenatal_origin_and_lod"]
+    PO_LOD --> PO_5S["prenatal_origin.classify_segment_origin_5state"]
+    R_PRD --> TR_CYTO["tracks.load_cytobands_track / tracks.load_default_cytobands_track"]
+    R_PRD --> TR_GENE["genes.load_genes_track / genes.load_default_genes_track"]
+    R_PRD --> R_OUT["report.write_outputs"]
+    R_OUT --> R_BED["bed.write_bins_bed_streaming / bed.write_segments_bed_streaming"]
+    R_OUT --> R_VCF["vcf.write_bins_vcf / vcf.write_segments_vcf"]
+    R_OUT --> R_HTML["html.render_genome_plot"]
+    R_HTML --> HTML_VA["html._load_viewer_assets"]
+    R_HTML --> HTML_GZ["html._load_plotly_gz_b64"]
+    R_HTML --> PQ_WT["parquet.write_text_atomic"]
+    R_BED --> C_BGZF["_core.write_bgzf_indexed"]
+    R_VCF --> C_BGZF
+    R_PRD --> QC_P["qc.predict.build_predict_qc_payload / qc.predict.write_predict_qc_json"]
+    QC_P --> PQ_WT
+```

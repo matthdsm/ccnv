@@ -198,6 +198,8 @@ class ReadFilters:
 
 @dataclass(frozen=True, slots=True)
 class ExtractConfig:
+    """Validated runtime configuration for the ``ccnv extract`` stage."""
+
     alignment: Path
     prefix: Path
     bin_size: int = DEFAULT_BIN_SIZE
@@ -214,6 +216,8 @@ class ExtractConfig:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceConfig:
+    """Validated runtime configuration for the ``ccnv reference`` stage."""
+
     prefix: Path = Path()
     samplesheet_path: Path | None = None
     entries: tuple[SamplesheetEntry, ...] = ()
@@ -260,6 +264,8 @@ class ReferenceConfig:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceQCConfig:
+    """Validated runtime configuration for the ``ccnv ref-qc`` stage."""
+
     reference: Path
     prefix: Path | None = None
 
@@ -273,6 +279,8 @@ class ReferenceQCConfig:
 
 @dataclass(frozen=True, slots=True)
 class PredictConfig:
+    """Validated runtime configuration for the ``ccnv predict`` stage."""
+
     sample: Path
     reference: Path
     prefix: Path

@@ -18,7 +18,10 @@ docs/superpowers
 docs/designs
 RESEARCH.md
 .agents
-# zensical site
+# Astro Starlight docs
+docs/node_modules/
+docs/dist/
+docs/.astro/
 site/
 target/
 *.so

@@ -1,6 +1,9 @@
-# Visualization Overview
+---
+title: Visualization Overview
+description: Self-contained offline HTML genome viewer tracks, clinical gene annotations, aberrations table, and color legends
+---
 
-`ccnv predict` generates a self-contained, offline interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched automatically on GRCh38/`hg38` samples with cytogenetic bands and curated clinical genes, or overridden via `--cytobands` and `--genes`). Rendered by `render_genome_plot` ([API Reference](api.md)), the viewer embeds a vendored, gzip-compressed Plotly.js (`2.35.2` `gl2d`) bundle inflated client-side via `DecompressionStream("gzip")` (supported in Chrome 80+, Edge 80+, Safari 16.4+, and Firefox 113+) alongside base64-encoded sample coordinates, copy-number signals, segment calls, gene annotations, and optional prenatal metrics inside a single HTML file with no backend server or internet/CDN requests.
+`ccnv predict` generates a self-contained, offline interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched automatically on GRCh38/`hg38` samples with cytogenetic bands and curated clinical genes, or overridden via `--cytobands` and `--genes`). Rendered by `render_genome_plot` ([API Reference](/ccnv/api/ccnv/report/html/#ccnv.report.html.render_genome_plot)), the viewer embeds a vendored, gzip-compressed Plotly.js (`2.35.2` `gl2d`) bundle inflated client-side via `DecompressionStream("gzip")` (supported in Chrome 80+, Edge 80+, Safari 16.4+, and Firefox 113+) alongside base64-encoded sample coordinates, copy-number signals, segment calls, gene annotations, and optional prenatal metrics inside a single HTML file with no backend server or internet/CDN requests.
 
 ```mermaid
 flowchart LR
@@ -22,7 +25,7 @@ Modeled contigs present across bins and segments (falling back to cytoband conti
 
 Sex-chromosome axis behavior follows the modeled prediction branches. `chrX` is plotted across germline female (`female_sex`), germline male (`male_sex`), and prenatal (`female_sex` diploid `XX` baseline) modes. `chrY` is plotted in germline male (`male_sex`) and prenatal male-fetus (`fetal_sex == "M"`, normalized on `prenatal_ffy` against a $5\text{ kb}$ FF-calibrated 1-copy MSY baseline where euploid `XY` centers at $\log_2 R = 0$, `47,XYY` segment ratios shift to $\approx +1.0$ with a purple `SCA_DISCORDANT` highlight, and focal MSY deletions shift negative, while individual $5\text{ kb}$ bin dots reflect `+0.5` pseudocount smoothing at low-pass depth), and omitted when unmodeled (germline female or prenatal `fetal_sex == "F"`).
 
-### 1.2 $\log_2$ Ratio Scale & Extreme Value Clamping
+### 1.2 `log2` Ratio Scale & Extreme Value Clamping
 
 The vertical axis plots normalized copy-number $\log_2$ ratios ($\log_2 R$) across a fixed viewport range of $[-2.5, +2.5]$ (`fixedrange: true`) with a solid `#64748b` neutral reference line at $\log_2 R = 0.0$ and `#f1f5f9` horizontal grid lines. Any bin or segment whose true $\log_2 R$ falls below $-2.5$ (such as deep homozygous deletions) or above $+2.5$ (such as high-copy amplifications) is visually clamped to the $\pm 2.5$ boundary so extreme events stay visible on the canvas while hover tooltips report the exact unclamped values.
 
@@ -141,8 +144,9 @@ The top control bar, Plotly WebGL canvas, and bottom aberrations panel support i
 | Expand corners | Plotly Modebar | Autoscale | Fits the horizontal axis tightly to active trace bounds |
 | House | Plotly Modebar | Reset axes | Restores initial Plotly viewport ranges (Note: the Plotly logo badge is hidden via `displaylogo: false`) |
 
-!!! tip
-    Hovering directly over any chromosome band rectangle near the top `Band` strip reveals its exact cytoband name (for example `chr21q22.11`), base-pair coordinates, and stain code, even while zoomed out to the whole genome.
+:::tip
+Hovering directly over any chromosome band rectangle near the top `Band` strip reveals its exact cytoband name (for example `chr21q22.11`), base-pair coordinates, and stain code, even while zoomed out to the whole genome.
+:::
 
 ---
 
@@ -150,8 +154,9 @@ The top control bar, Plotly WebGL canvas, and bottom aberrations panel support i
 
 This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](cli.md)).
 
-!!! note
-    Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.
+:::note
+Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.
+:::
 
 ### 4.1 Bundle Summary
 
