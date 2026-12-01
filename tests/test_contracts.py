@@ -76,6 +76,10 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("polars-runtime-compat; platform_machine == 'x86_64'", proj_deps)
         self.assertNotIn("polars-runtime-compat", pixi_deps)
         self.assertIn("polars-runtime-compat", linux64_deps)
+        root_tasks = set(pyproject["tool"]["pixi"]["tasks"])
+        docs_tasks = set(pyproject["tool"]["pixi"]["feature"]["docs"]["tasks"])
+        self.assertEqual(root_tasks & docs_tasks, set())
+        self.assertTrue({"docs-install", "docs-build", "docs-serve"} <= docs_tasks)
 
         proj_urls = pyproject["project"].get("urls", {})
         for url_key in (

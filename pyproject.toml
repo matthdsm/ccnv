@@ -141,8 +141,6 @@ lint = "ruff check ."
 test = "pytest"
 hooks = "prek run --all-files"
 docker-build = "docker build --platform linux/amd64 -t ghcr.io/matthdsm/ccnv:dev ."
-docs-build = "pixi run -e docs docs-build"
-docs-serve = "pixi run -e docs docs-serve"
 bump-version = "python scripts/bump.py version"
 bump-schema = "python scripts/bump.py schema"
 bump-galaxy = {cmd = "planemo shed_update --shed_target main ./galaxy", default-environment = "galaxy"}
