@@ -5,6 +5,7 @@ import mermaid from "astro-mermaid";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
 import starlightPydocs, { pydocsSidebarGroup } from "starlight-pydocs";
+import { rehypeAccessibleMermaid } from "./src/rehype-accessible-mermaid.mjs";
 import { remarkInternalMdLinks } from "./src/remark-internal-md-links.mjs";
 
 const sharedSourceLink = {
@@ -21,13 +22,14 @@ export default defineConfig({
   markdown: {
     processor: unified({
       remarkPlugins: [remarkInternalMdLinks, remarkMath],
-      rehypePlugins: [rehypeKatex],
+      rehypePlugins: [rehypeKatex, rehypeAccessibleMermaid],
     }),
   },
   integrations: [
     mermaid({
       theme: "default",
       autoTheme: true,
+      enableLog: false,
       mermaidConfig: {
         flowchart: {
           useMaxWidth: false,

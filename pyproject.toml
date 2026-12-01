@@ -122,7 +122,7 @@ nodejs = ">=22.12,<25"
 griffe = ">=1.0,<3"
 
 [tool.pixi.feature.docs.tasks]
-docs-install = { cmd = "npm ci --no-audit --no-fund", cwd = "docs" }
+docs-install = { cmd = "npm ci --no-audit --no-fund", cwd = "docs", inputs = ["docs/package.json", "docs/package-lock.json"], outputs = ["docs/node_modules/.package-lock.json"] }
 docs-build = { cmd = "npm run build", cwd = "docs", depends-on = ["docs-install"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
 docs-serve = { cmd = "npm run dev", cwd = "docs", depends-on = ["docs-install"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
 

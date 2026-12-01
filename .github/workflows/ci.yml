@@ -46,9 +46,9 @@ jobs:
           restore-keys: |
             npm-docs-${{ runner.os }}-
       - run: pixi run lint
+      - run: pixi run docs-build
       - run: pixi run test
       - run: pixi run hooks
-      - run: pixi run docs-build
 
   docker:
     needs: checks

@@ -91,7 +91,7 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
 
 ### Testing Guidelines
 
-- **Contract Tests:** When adding features that change how data is stored or processed, or when modifying modules, callables, signatures, or call graphs, update the contract tests in `tests/` (`tests/test_contracts.py` and `tests/test_docs_markdown.py`, which enforces 100% module/public symbol docstring coverage, `ccnv._core` stub signature parity, and AST Mermaid DAG parity with `docs/src/content/docs/architecture.md`).
+- **Contract Tests:** When adding features that change how data is stored or processed, or when modifying modules, callables, signatures, or call graphs, update the contract tests in `tests/` (`tests/test_contracts.py`, `tests/test_docs_markdown.py`, and `tests/test_api_docs_contracts.py`, which enforces 100% module/public symbol docstring coverage, `ccnv._core` stub signature parity, and AST Mermaid DAG parity with `docs/src/content/docs/architecture.md`).
 - **Functional Tests:** Aim for high coverage of the computational logic (with `ruptures` retained solely in `dev` optional dependencies as a segmentation parity test oracle against `ccnv._core.pelt_weighted_l2`).
 - **Pipeline Tests:** Keep BAM and CRAM end-to-end coverage in `tests/test_pipeline.py`.
 
@@ -100,7 +100,7 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
 - **Environment Awareness:** Always prefer `pixi run <command>` over direct execution if a pixi task exists.
 - **GitHub Actions:** Ensure github actions are using the latest version at all times, updating the workflow files as needed. Reverting to older versions is strictly forbidden.
 - **Surgical Updates:** When fixing bugs, prioritize small, targeted changes and adding a corresponding test case.
-- **Documentation:** Update this document, `README.md`, Python/`.pyi` docstrings, and the documentation site in `docs/src/content/docs/` whenever you make changes that affect modules, functions, classes, signatures, call graphs, architecture, CLI, or development workflow. All prose pages must include YAML frontmatter, be registered in `docs/astro.config.mjs` `sidebar` and `docs/src/remark-internal-md-links.mjs`, and pass both `pixi run docs-build` and `tests/test_docs_markdown.py`.
+- **Documentation:** Update this document, `README.md`, Python/`.pyi` docstrings, and the documentation site in `docs/src/content/docs/` whenever you make changes that affect modules, functions, classes, signatures, call graphs, architecture, CLI, or development workflow. All prose pages must include YAML frontmatter, be registered in `docs/astro.config.mjs` `sidebar`, and pass `pixi run docs-build`, `tests/test_docs_markdown.py`, and `tests/test_api_docs_contracts.py`.
 - **Markdown Formatting & Dual-Target Rendering Rules:** Markdown files in this repository target two distinct renderers enforced by `tests/test_docs_markdown.py`:
   - **Shared Rules (All `.md` Files):**
     - Do not hard-wrap lines in Markdown files; rely on editor soft-wrapping for line length. Keep paragraphs and list items on a single logical line.

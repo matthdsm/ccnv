@@ -237,11 +237,22 @@ class TestPackagingContracts(unittest.TestCase):
                 "docs/src/content/docs/visualization.md",
             ):
                 proc = subprocess.run(
-                    [git_bin, "check-ignore", "-q", tracked_rel],
+                    [git_bin, "check-ignore", "--no-index", "-q", tracked_rel],
                     cwd=self.repo_root,
                     check=False,
                 )
                 self.assertEqual(proc.returncode, 1, msg=tracked_rel)
+            for ignored_rel in (
+                "docs/dist/ignore-probe",
+                "docs/node_modules/ignore-probe",
+                "docs/.astro/ignore-probe",
+            ):
+                proc = subprocess.run(
+                    [git_bin, "check-ignore", "--no-index", "-q", ignored_rel],
+                    cwd=self.repo_root,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=ignored_rel)
 
     def test_bundled_plotly_gz_resource_packaged_inside_ccnv_report(self) -> None:
         for mod in (report_mod, html_mod):

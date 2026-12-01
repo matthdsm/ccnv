@@ -103,7 +103,7 @@ def scan_fasta_gc_quantiles(
     contigs: Sequence[tuple[str, int]],
     bin_size: int,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
-    """Scan a FASTA file and compute per-bin GC fraction, valid base fraction, and 8-quantile GC compositions."""
+    """Scan a FASTA file and compute per-bin GC fraction, N/ambiguous-base fraction, and 8-quantile GC compositions."""
 
 def scan_bigwig_means(
     bw_path: str,

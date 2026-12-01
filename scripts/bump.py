@@ -567,7 +567,7 @@ def bump_schema(
                 dirnames[:] = sorted(d for d in dirnames if d not in skipped_scan_dirs)
                 root_p = Path(root_dir)
                 for fname in sorted(filenames):
-                    if fname.endswith((".py", ".md")):
+                    if fname.endswith((".py", ".pyi", ".md")):
                         scan_paths.append(root_p / fname)
     galaxy_dir = repo_root / "galaxy"
     if galaxy_dir.is_dir():
@@ -581,8 +581,6 @@ def bump_schema(
     self_test_path = repo_root / "tests" / "test_release_tasks.py"
     for path in scan_paths:
         if path in {metadata_path, self_test_path}:
-            continue
-        if any(part in {"superpowers", "designs"} for part in path.parts):
             continue
         text = path.read_text(encoding="utf-8")
         updated = _rewrite_schema_prose(text, old_ver, new_ver, set_brace_str)

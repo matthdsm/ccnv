@@ -47,6 +47,7 @@ class SampleBuffers:
 
     @property
     def num_rows(self) -> int:
+        """Total number of genomic bins across all contigs in this buffer."""
         return int(self.count.shape[0])
 
     @classmethod
@@ -200,10 +201,12 @@ class BranchFitArrays:
 
     @property
     def num_rows(self) -> int:
+        """Total number of genomic bins stored in this reference branch."""
         return len(self.contigs)
 
     @property
     def pca_rank(self) -> int:
+        """Number of retained principal component loading columns (0 when absent)."""
         if self.pca_loadings is None:
             return 0
         ld = np.asarray(self.pca_loadings)
