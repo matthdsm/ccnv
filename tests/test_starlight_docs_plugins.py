@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import inspect
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -430,3 +431,92 @@ console.log(JSON.stringify({{
                 'tabindex="0" role="region" aria-label="Mermaid diagram: 1.2 Pipeline Call DAG (2)"',
                 payload["raw3"],
             )
+
+    def test_starlight_config_and_built_dist_contracts(self) -> None:
+        """Verify Starlight LLM, OG card, link-validator, and built dist output contracts."""
+        pkg = json.loads(
+            (self.repo_root / "docs" / "package.json").read_text(encoding="utf-8")
+        )
+        deps = pkg.get("dependencies", {})
+        for required_dep in (
+            "astro-og-canvas",
+            "sharp",
+            "starlight-links-validator",
+            "starlight-llms-txt",
+            "starlight-pydocs",
+        ):
+            self.assertIn(required_dep, deps)
+        self.assertNotIn("starlight-page-actions", deps)
+
+        astro_cfg = (self.repo_root / "docs" / "astro.config.mjs").read_text(
+            encoding="utf-8"
+        )
+        for required_token in (
+            "starlightLinksValidator(",
+            "starlightLlmsTxt(",
+            "rawContent: true",
+            'Head: "./src/components/Head.astro"',
+            "https://matthdsm.github.io/ccnv/api/ccnv/llms.txt",
+            "https://numpy.org/doc/stable/objects.inv",
+            "https://docs.scipy.org/doc/scipy/objects.inv",
+            "https://arrow.apache.org/docs/objects.inv",
+            "https://docs.pola.rs/api/python/stable/objects.inv",
+            "collapsed: true",
+        ):
+            self.assertIn(required_token, astro_cfg)
+        self.assertNotIn("starlightPageActions", astro_cfg)
+
+        self.assertFalse((self.repo_root / "docs" / "src" / "og-pages.ts").exists())
+        self.assertTrue(
+            (self.repo_root / "docs" / "src" / "pages" / "[...slug].md.ts").is_file()
+        )
+        self.assertTrue(
+            (
+                self.repo_root / "docs" / "src" / "pages" / "og" / "[...route].png.ts"
+            ).is_file()
+        )
+        self.assertTrue(
+            (self.repo_root / "docs" / "src" / "components" / "Head.astro").is_file()
+        )
+
+        dist = self.repo_root / "docs" / "dist"
+        if not (dist / "index.html").is_file():
+            return
+
+        llms_txt = (dist / "llms.txt").read_text(encoding="utf-8")
+        llms_small = (dist / "llms-small.txt").read_text(encoding="utf-8")
+        llms_full = (dist / "llms-full.txt").read_text(encoding="utf-8")
+        api_llms = (dist / "api" / "ccnv" / "llms.txt").read_text(encoding="utf-8")
+        self.assertIn("https://matthdsm.github.io/ccnv/api/ccnv/llms.txt", llms_txt)
+        self.assertGreater(len(api_llms), 1000)
+        self.assertLess(len(llms_small), len(llms_full))
+        self.assertIn(r"\frac{", llms_full)
+        self.assertIn("```mermaid\n", llms_full)
+        self.assertNotIn("[Section titled", llms_full)
+
+        index_md = (dist / "index.md").read_text(encoding="utf-8")
+        self.assertTrue(index_md.startswith("# ccnv\n"))
+
+        html_files = sorted(dist.rglob("*.html"))
+        self.assertGreaterEqual(len(html_files), 56)
+        for html_path in html_files:
+            rel = html_path.relative_to(dist)
+            html = html_path.read_text(encoding="utf-8")
+            og_urls = re.findall(r'<meta property="og:image" content="([^"]+)"', html)
+            self.assertEqual(len(og_urls), 1, f"{rel} missing unique og:image")
+            og_rel = og_urls[0].removeprefix("https://matthdsm.github.io/ccnv/")
+            og_file = dist / og_rel
+            self.assertTrue(og_file.is_file(), f"{rel} -> missing {og_rel}")
+            self.assertEqual(og_file.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            alt_hrefs = re.findall(
+                r'<link rel="alternate" type="text/markdown" href="([^"]+)"', html
+            )
+            if rel.as_posix() == "404.html":
+                self.assertEqual(alt_hrefs, [])
+            else:
+                self.assertEqual(
+                    len(alt_hrefs), 1, f"{rel} must emit exactly 1 markdown alternate"
+                )
+                md_file = dist / alt_hrefs[0].removeprefix("/ccnv/")
+                self.assertTrue(md_file.is_file(), f"{rel} -> missing {alt_hrefs[0]}")

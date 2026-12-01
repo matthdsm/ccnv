@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Astro Starlight & `starlight-pydocs` Documentation Site (#32)**: Migrated the documentation site from Zensical to an Astro Starlight workspace under `docs/` ([docs/astro.config.mjs](docs/astro.config.mjs), [docs/package.json](docs/package.json)) with static API extraction via `starlight-pydocs` and Griffe, and Pixi `docs` tasks (`nodejs` + `griffe`).
+- **Astro Starlight & `starlight-pydocs` Documentation Site (#32)**: Migrated the documentation site from Zensical to an Astro Starlight workspace under `docs/` ([docs/astro.config.mjs](docs/astro.config.mjs), [docs/package.json](docs/package.json)) with static API extraction and Sphinx cross-reference inventories via `starlight-pydocs` and Griffe, machine-readable `llms.txt` indexes (`starlight-llms-txt`) and raw `.md` page endpoints, offline `og:image` share cards (`astro-og-canvas`), build-time link/anchor validation (`starlight-links-validator`), and Pixi `docs` tasks (`nodejs` + `griffe`).
 - **Galaxy ToolShed Publishing Metadata, Test Fixtures & `galaxy` Pixi Environment**: Made existing galaxy tool definition `toolshed` compliant and added an isolated `galaxy` Pixi environment containing `planemo`.
 
 ## [1.2.0] - 2026-11-30

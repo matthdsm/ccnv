@@ -4,16 +4,11 @@ import starlight from "@astrojs/starlight";
 import mermaid from "astro-mermaid";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
+import starlightLinksValidator from "starlight-links-validator";
+import starlightLlmsTxt from "starlight-llms-txt";
 import starlightPydocs, { pydocsSidebarGroup } from "starlight-pydocs";
 import { rehypeAccessibleMermaid } from "./src/rehype-accessible-mermaid.mjs";
 import { remarkInternalMdLinks } from "./src/remark-internal-md-links.mjs";
-
-const sharedSourceLink = {
-  host: "github",
-  repo: "matthdsm/ccnv",
-  ref: "master",
-  root: "..",
-};
 
 export default defineConfig({
   site: "https://matthdsm.github.io",
@@ -50,17 +45,53 @@ export default defineConfig({
         baseUrl: "https://github.com/matthdsm/ccnv/edit/master/docs/",
       },
       customCss: ["./src/styles/custom.css"],
+      components: {
+        Head: "./src/components/Head.astro",
+      },
       plugins: [
+        starlightLinksValidator({
+          exclude: ["/ccnv/api/**"],
+        }),
+        starlightLlmsTxt({
+          projectName: "ccnv",
+          description:
+            "Copy-number variation (CNV) analysis toolkit for germline and prenatal cell-free DNA whole-genome sequencing at any coverage.",
+          rawContent: true,
+          exclude: ["methodology"],
+          optionalLinks: [
+            {
+              label: "ccnv Python & Rust API Reference (llms.txt)",
+              url: "https://matthdsm.github.io/ccnv/api/ccnv/llms.txt",
+              description:
+                "Module-by-module Python and compiled Rust API signatures and docstrings extracted via Griffe.",
+            },
+          ],
+        }),
         starlightPydocs({
           runner: {
             command: ["python", "./src/griffe_static.py"],
           },
+          inventories: [
+            "python",
+            { url: "https://numpy.org/doc/stable/objects.inv" },
+            { url: "https://docs.scipy.org/doc/scipy/objects.inv" },
+            { url: "https://arrow.apache.org/docs/objects.inv" },
+            { url: "https://docs.pola.rs/api/python/stable/objects.inv" },
+          ],
           packages: [
             {
               name: "ccnv",
               search: ["../src"],
               docstringStyle: "google",
-              sourceLink: sharedSourceLink,
+              sourceLink: {
+                host: "github",
+                repo: "matthdsm/ccnv",
+                ref: "master",
+                root: "..",
+              },
+              sidebar: {
+                collapsed: true,
+              },
               filters: { private: true },
               members: {
                 exclude: [

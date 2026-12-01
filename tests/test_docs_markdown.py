@@ -482,6 +482,17 @@ class TestDocsMarkdown(unittest.TestCase):
         errors: list[str] = []
         starlight_root = self.repo_root / "docs" / "src" / "content" / "docs"
         src_root = self.repo_root / "src"
+        astro_cfg_path = self.repo_root / "docs" / "astro.config.mjs"
+        astro_cfg_text = (
+            astro_cfg_path.read_text(encoding="utf-8")
+            if astro_cfg_path.is_file()
+            else ""
+        )
+        llms_routes = (
+            frozenset({"llms.txt", "llms-full.txt", "llms-small.txt"})
+            if "starlightLlmsTxt(" in astro_cfg_text
+            else frozenset()
+        )
         link_re = re.compile(
             r"\[(?:`[^`\n]+`|[^\]\n])+\]\(((?:[^()\n]|\([^()\n]*\))+)\)"
         )
@@ -530,6 +541,10 @@ class TestDocsMarkdown(unittest.TestCase):
                             continue
                         if sub_route.startswith("api/"):
                             mod_rel = sub_route.removeprefix("api/")
+                            if mod_rel.endswith("/llms.txt"):
+                                mod_rel = mod_rel.removesuffix("/llms.txt")
+                            elif mod_rel.endswith(".md"):
+                                mod_rel = mod_rel.removesuffix(".md")
                             py_cand = src_root / f"{mod_rel}.py"
                             pyi_cand = src_root / f"{mod_rel}.pyi"
                             pkg_cand = src_root / mod_rel / "__init__.py"
@@ -541,7 +556,7 @@ class TestDocsMarkdown(unittest.TestCase):
                                 errors.append(
                                     f"{rel}:{idx} broken Starlight API route {link!r} (no module under src/{mod_rel})"
                                 )
-                        elif not (
+                        elif sub_route not in llms_routes and not (
                             (starlight_root / f"{sub_route}.md").is_file()
                             or (starlight_root / sub_route / "index.md").is_file()
                         ):
