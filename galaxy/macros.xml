@@ -3,10 +3,12 @@
     <token name="@VERSION_SUFFIX@">0</token>
     <token name="@PROFILE@">24.1</token>
 
-    <xml name="biotools">
-        <xrefs>
-            <xref type="bio.tools">ccnv</xref>
-        </xrefs>
+    <xml name="biotools"/>
+
+    <xml name="creator">
+        <creator>
+            <person givenName="Matthias" familyName="De Smet" url="https://github.com/matthdsm"/>
+        </creator>
     </xml>
 
     <xml name="requirements">
@@ -110,6 +112,7 @@
 
     <xml name="citations">
         <citations>
+            <citation type="doi">10.5281/zenodo.24390872</citation>
             <citation type="bibtex">
                 @article{Straver2014WISECONDOR,
                     author = {Straver, Roy and Sistermans, Erik A. and Holstege, Henne and Visser, Allerdien and Oudejans, Cees B. M. and Reinders, Marcel J. T.},
