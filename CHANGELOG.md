@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Astro Starlight & `starlight-pydocs` Documentation Site (#32)**: Migrated the documentation site from Zensical (`zensical.toml`, runtime MathJax CDN, and hand-maintained `docs/api.md` symbol tables) to an encapsulated Astro Starlight workspace under `docs/` ([docs/astro.config.mjs](docs/astro.config.mjs), [docs/package.json](docs/package.json)) with static Python and compiled Rust stub ([src/ccnv/_core.pyi](src/ccnv/_core.pyi)) API extraction via `starlight-pydocs` and Griffe, build-time KaTeX math rendering (`remark-math` + `rehype-katex`), theme-aware Mermaid diagrams (`astro-mermaid`), dedicated AST-verified [Architecture & Call Graphs](docs/src/content/docs/architecture.md), and reproducible Pixi `docs` tasks (`nodejs` + `griffe`).
+- **Astro Starlight & `starlight-pydocs` Documentation Site (#32)**: Migrated the documentation site from Zensical to an Astro Starlight workspace under `docs/` ([docs/astro.config.mjs](docs/astro.config.mjs), [docs/package.json](docs/package.json)) with static API extraction via `starlight-pydocs` and Griffe, and Pixi `docs` tasks (`nodejs` + `griffe`).
 - **Galaxy ToolShed Publishing Metadata, Test Fixtures & `galaxy` Pixi Environment**: Made existing galaxy tool definition `toolshed` compliant and added an isolated `galaxy` Pixi environment containing `planemo`.
 
 ## [1.2.0] - 2026-11-30
