@@ -219,19 +219,19 @@ def _command_cases(
         entries=[_ad("sex=M;ff=0.12", sample=dat_sample)],
     )
     e0 = _ad(
-        "bin_size=5000;all_contigs=;loglevel=WARNING",
+        "bin_size=5000;all_contigs=;checksum=--checksum;loglevel=WARNING",
         alignment=bam_bai,
         fasta_cond=fa_none,
         filters=flt_min,
     )
     e1 = _ad(
-        "bin_size=10000;all_contigs=--all-contigs;loglevel=INFO",
+        "bin_size=10000;all_contigs=--all-contigs;checksum=--no-checksum;loglevel=INFO",
         alignment=bam_csi,
         fasta_cond=fa_cached,
         filters=flt_max,
     )
     r0 = _ad(
-        "bin_size=5000;loglevel=WARNING",
+        "bin_size=5000;checksum=--checksum;loglevel=WARNING",
         source_cond=src_min,
         mode_cond=_ad("mode=germline"),
         covariates=cov_min,
@@ -239,17 +239,17 @@ def _command_cases(
         advanced=adv_min,
     )
     r1 = _ad(
-        "bin_size=5000;loglevel=DEBUG",
+        "bin_size=5000;checksum=--no-checksum;loglevel=DEBUG",
         source_cond=src_max,
         mode_cond=_ad("mode=prenatal;prenatal_binsize=100000"),
         covariates=cov_max,
         contigs=ctg_max,
         advanced=adv_max,
     )
-    q0 = _ad("loglevel=WARNING", reference=dat_ref)
-    q1 = _ad("loglevel=INFO", reference=dat_ref)
+    q0 = _ad("checksum=--checksum;loglevel=WARNING", reference=dat_ref)
+    q1 = _ad("checksum=--no-checksum;loglevel=INFO", reference=dat_ref)
     p0 = _ad(
-        "loglevel=WARNING",
+        "checksum=--checksum;loglevel=WARNING",
         sample=bam_bai,
         reference=dat_ref,
         mode_cond=_ad("mode=germline;sex=autosomal"),
@@ -259,7 +259,7 @@ def _command_cases(
         deliverables=deliv_min,
     )
     p1 = _ad(
-        "loglevel=DEBUG",
+        "checksum=--no-checksum;loglevel=DEBUG",
         sample=bam_csi,
         reference=dat_ref,
         mode_cond=_ad("mode=prenatal;twins=--twins"),
@@ -328,6 +328,7 @@ class TestGalaxyToolSuite(unittest.TestCase):
             "requirements",
             "version_command",
             "stdio",
+            "checksum_param",
             "loglevel_param",
             "optional_fasta_macro",
             "covariate_tracks_macro",
@@ -691,6 +692,20 @@ class TestGalaxyToolSuite(unittest.TestCase):
                     self.assertIn("--prefix", argv)
                     self.assertIn("--loglevel", argv)
                     self.assertNotIn("", argv)
+                    if label in {
+                        "extract_min",
+                        "reference_min",
+                        "ref_qc_min",
+                        "predict_min",
+                    }:
+                        self.assertIn("--checksum", argv)
+                    if label in {
+                        "extract_max_csi",
+                        "reference_max",
+                        "ref_qc_max",
+                        "predict_max_csi",
+                    }:
+                        self.assertIn("--no-checksum", argv)
                     if xml_name == "ccnv_reference.xml":
                         self.assertGreaterEqual(
                             len(load_samplesheet(work_dir / "samplesheet.json")), 1

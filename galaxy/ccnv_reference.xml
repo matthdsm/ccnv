@@ -78,7 +78,7 @@
         $advanced.qc_report
     );
     @COVARIATE_ARGS@
-    cmd+=(--threads "\${GALAXY_SLOTS:-1}" --loglevel '$loglevel');
+    cmd+=(--threads "\${GALAXY_SLOTS:-1}" $checksum --loglevel '$loglevel');
     "\${cmd[@]}";
     ]]></command>
     <inputs>
@@ -173,6 +173,7 @@
             <param argument="--min-sex-group-size" type="integer" value="5" min="1" label="Minimum sex group size" help="Minimum samples per sex required to fit a sex-specific branch."/>
             <param argument="--qc-report" type="boolean" truevalue="--qc-report" falsevalue="--no-qc-report" checked="true" label="Generate reference QC JSON report"/>
         </section>
+        <expand macro="checksum_param"/>
         <expand macro="loglevel_param"/>
     </inputs>
     <outputs>

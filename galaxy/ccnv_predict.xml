@@ -95,7 +95,7 @@
     cmd+=($deliverables.vcf $deliverables.bins_vcf);
     @FASTA_ARG@
     @COVARIATE_ARGS@
-    cmd+=(--threads "\$CCNV_THREADS" --loglevel '$loglevel');
+    cmd+=(--threads "\$CCNV_THREADS" $checksum --loglevel '$loglevel');
     "\${cmd[@]}";
     gzip -dc out_pred_bins.bed.gz > out_pred_bins.bed;
     gzip -dc out_pred_segments.bed.gz > out_pred_segments.bed;
@@ -137,6 +137,7 @@
             <param argument="--vcf" type="boolean" truevalue="--vcf" falsevalue="--no-vcf" checked="true" label="Write VCFv4.2 segment and call outputs"/>
             <param argument="--bins-vcf" type="boolean" truevalue="--bins-vcf" falsevalue="--no-bins-vcf" checked="false" label="Write per-bin VCFv4.2 output (requires VCF output)"/>
         </section>
+        <expand macro="checksum_param"/>
         <expand macro="loglevel_param"/>
     </inputs>
     <outputs>

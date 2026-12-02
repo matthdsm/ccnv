@@ -117,7 +117,7 @@ ccnv predict sample.ccnv reference.ccnv --prefix results/sample
 ccnv predict sample.ccnv prenatal_ref.ccnv --mode prenatal --prefix results/sample_prenatal
 ```
 
-Outputs include bgzipped/indexed BED tables, VCFv4.2 files, self-contained offline Plotly HTML reports (`_plot.html`, including an interactive aberrations table and TSV export), and stage-tagged structured JSON QC and run-provenance reports (`<prefix>.ccnv.{extract_qc,reference_qc,ref_qc,predict_qc}.json`).
+Outputs include bgzipped/indexed BED tables, VCFv4.2 files, self-contained offline Plotly HTML reports (`_plot.html`, including an interactive aberrations table and TSV export), and stage-tagged structured JSON QC and run-provenance reports (`<prefix>.ccnv.{extract_qc,reference_qc,ref_qc,predict_qc}.json`) recording resolved parameters, input/output sizes, and SHA-256 checksums (disable hashing with `--no-checksum`).
 
 ---
 

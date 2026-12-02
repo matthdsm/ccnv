@@ -26,6 +26,7 @@ flowchart TB
     FEAT --> IO["ccnv.io (alignments, tracks, genes, samplesheet, parquet)"]
     QC --> IO
     QC --> MOD["ccnv.models (config, domain, buffers, metadata, results, schemas, validation, exceptions)"]
+    QC --> CORE
     REP --> IO
     REP --> MOD
     STATS --> MOD
@@ -87,6 +88,8 @@ flowchart LR
 flowchart LR
     R_EXT["extract.run"] --> EX_TBL["extract.extract_sample_table"]
     R_EXT --> PQ_WS["parquet.write_sample_parquet"]
+    R_EXT --> QC_EX["qc.sample.build_extract_qc_payload / qc.sample.write_qc_json"]
+    R_EXT --> QC_FP["qc.sample.compute_stage_fingerprints / qc.sample.resolve_run_metadata"]
     EX_TBL --> AL_VAL["alignments.validate_alignment_inputs"]
     AL_VAL --> TR_UNC["tracks._ensure_uncompressed_file"]
     EX_TBL --> AL_HDR["alignments.read_alignment_header"]
@@ -137,8 +140,10 @@ flowchart LR
     B_REF --> BF_ASM["buffers.assemble_reference_table"]
     R_REF --> PQ_WR["parquet.write_reference_parquet"]
     R_REF --> QC_R["qc.reference.run_reference_qc_on_table"]
+    R_REF --> QC_FP["qc.sample.compute_stage_fingerprints / qc.sample.resolve_run_metadata"]
     R_RQC["ref_qc.run_reference_qc"] --> PQ_RR["parquet.read_reference_parquet"]
     R_RQC --> QC_R
+    R_RQC --> QC_FP
 ```
 
 ### 1.5 Single-Sample Prediction, Segmentation, Prenatal Origin & Reporting Call DAG
@@ -188,5 +193,6 @@ flowchart LR
     R_BED --> C_BGZF["_core.write_bgzf_indexed"]
     R_VCF --> C_BGZF
     R_PRD --> QC_P["qc.predict.build_predict_qc_payload / qc.predict.write_predict_qc_json"]
+    R_PRD --> QC_FP["qc.sample.compute_stage_fingerprints / qc.sample.resolve_run_metadata"]
     QC_P --> PQ_WT
 ```
