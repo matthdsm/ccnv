@@ -71,10 +71,10 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
 - `pixi run test`: Run the test suite.
 - `pixi run hooks`: Run pre-commit hooks (managed by `prek`).
 - `pixi run docker-build`: Build the local `linux/amd64` Docker image (`ghcr.io/matthdsm/ccnv:dev`).
-- `pixi run docs-build`: Install locked npm dependencies and build the static documentation site (`docs/dist/`) in the `docs` environment with Astro Starlight and `starlight-pydocs` (`pixi run -e docs docs-build`).
+- `pixi run docs-build`: Install locked npm dependencies and build the static documentation site (`docs/dist/`) in the `docs` environment with Astro Starlight, `starlight-codeblocks`, and `starlight-pydocs` (`pixi run -e docs docs-build`).
 - `pixi run docs-serve`: Serve the documentation site locally with hot reload in the `docs` environment (`pixi run -e docs docs-serve`).
 - `pixi run update-genes [--date YYYY-MM-DD]`: Fetch open-license clinical gene curations (ClinGen + GenCC + HGNC + NCBI RefSeq Select/Curated), regenerate `src/ccnv/io/genes_hg38.tsv.gz` and `src/ccnv/io/genes_hg38_provenance.json`, and update Section 4 of `docs/src/content/docs/visualization.md` (mandatory before cutting any new release).
-- `pixi run bump-version <version> [--date YYYY-MM-DD] [--allow-empty]`: Verify and stamp refreshed bundled gene provenance, bump application version across `pyproject.toml`, `src/ccnv/__init__.py`, `Cargo.toml`, `Cargo.lock`, `galaxy/macros.xml`, and pre-1.0 alpha banners (`README.md`, `CHANGELOG.md`, `docs/src/content/docs/index.md`), and finalize `CHANGELOG.md`.
+- `pixi run bump-version <version> [--date YYYY-MM-DD] [--allow-empty]`: Verify and stamp refreshed bundled gene provenance, bump application version across `pyproject.toml`, `src/ccnv/__init__.py`, `Cargo.toml`, `Cargo.lock`, `galaxy/macros.xml`, `CITATION.cff` (non-dev releases only, updating `version` and `date-released`), and pre-1.0 alpha banners (`README.md`, `CHANGELOG.md`, `docs/src/content/docs/index.md`), and finalize `CHANGELOG.md`.
 - `pixi run bump-schema <version|major|minor|patch> [--keep-previous]`: Bump Parquet `SCHEMA_VERSION` and `SUPPORTED_SCHEMA_VERSIONS` across `src/ccnv/models/metadata.py`, docstrings, Markdown documentation, and contract tests.
 
 ### Code Style
@@ -116,7 +116,7 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
     - Must render cleanly under Astro Starlight (`remark-math` + `rehype-katex` + `astro-mermaid`) with valid YAML frontmatter (`title`, optional `description`) and no duplicate `# ` H1 heading in the body.
     - Use standard `$...$` for inline math. Never use GitHub's backtick-dollar syntax (`` $`...`$ ``) inside `docs/src/content/docs/`, because `remark-math` expects `$...$` delimiters.
     - Inside `$$...$$` `\begin{cases}` environments, use standard single row breaks `\\` (never `\\\\`).
-    - Use Starlight directive blocks (`:::note`, `:::tip`, `:::caution`, `:::danger`, closed with `:::` and separated from adjacent blocks by blank lines) instead of GitHub blockquote alerts (`> [!NOTE]`) or legacy `!!!` admonitions.
+    - Use Starlight directive blocks (`:::note`, `:::tip`, `:::caution`, `:::danger`, and `starlight-codeblocks` `:::code-tabs`, closed with `:::` and separated from adjacent blocks by blank lines) instead of GitHub blockquote alerts (`> [!NOTE]`) or legacy `!!!` admonitions.
   - **GitHub Flavored Markdown (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE.md`, `src/**/README.md`, `tests/**/README.md`):**
     - Must render cleanly on GitHub (`cmark-gfm` + MathJax).
     - Use GitHub's backtick-dollar syntax (`` $`...`$ ``) whenever inline math is adjacent to hyphens, en-dashes, or parentheses (e.g. ``inverse-$`\chi^2`$``, ``$`(P+2)`$-dimensional``) or contains braces, underscores, or asterisks (`{`, `}`, `_`, `*`) that could trigger CommonMark emphasis (`<em>`).
