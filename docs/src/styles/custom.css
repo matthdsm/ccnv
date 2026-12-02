@@ -140,3 +140,20 @@ dialog.mermaid-lightbox::backdrop {
   max-width: 100%;
   overflow-x: auto;
 }
+
+.sl-markdown-content p:has(> a > img) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sl-markdown-content p:has(> a > img) > a {
+  display: inline-flex;
+  margin-top: 0;
+}
+
+.sl-markdown-content p:has(> a > img) img {
+  display: inline-block;
+  margin-top: 0;
+}
