@@ -482,7 +482,6 @@ def ref_qc(
             file_okay=True,
             dir_okay=False,
             readable=True,
-            resolve_path=True,
             help="Reference Parquet file (.ccnv)",
         ),
     ],

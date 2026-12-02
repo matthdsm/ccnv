@@ -36,6 +36,7 @@ from ccnv.models import (
 from ccnv.qc.sample import (
     build_extract_qc_payload,
     build_sample_qc,
+    compute_stage_fingerprints,
     resolve_run_metadata,
     write_qc_json,
 )
@@ -234,8 +235,8 @@ def run(config: ExtractConfig) -> None:
     output = parquet_path(config.prefix)
     logger.debug("writing sample parquet %s (%d bins)", output, table.num_rows)
     try:
-        write_sample_parquet(table, output)
-        size_kb = output.stat().st_size / 1024
+        written = write_sample_parquet(table, output)
+        size_kb = written.stat().st_size / 1024
     except (SchemaError, OSError, pa.ArrowException) as err:
         raise ExtractError(f"failed to write sample parquet {output}: {err}") from err
     logger.debug(
@@ -245,12 +246,23 @@ def run(config: ExtractConfig) -> None:
     )
     qc_path = qc_json_path(config.prefix, "extract")
     try:
+        inputs_fp, outputs_fp = compute_stage_fingerprints(
+            {"alignment": config.alignment, "fasta": config.fasta},
+            {"sample_parquet": output},
+            checksum=config.checksum,
+            threads=config.threads,
+        )
         write_qc_json(
             qc_path,
             build_extract_qc_payload(
                 table,
                 sample_name=config.prefix.name or "SAMPLE",
-                run=resolve_run_metadata("extract", config),
+                run=resolve_run_metadata(
+                    "extract",
+                    config,
+                    inputs=inputs_fp,
+                    outputs=outputs_fp,
+                ),
             ),
         )
     except OSError as err:

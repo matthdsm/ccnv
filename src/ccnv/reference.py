@@ -62,7 +62,10 @@ from ccnv.models import (
     parquet_path,
 )
 from ccnv.qc.reference import run_reference_qc_on_table
-from ccnv.qc.sample import resolve_run_metadata
+from ccnv.qc.sample import (
+    compute_stage_fingerprints,
+    resolve_run_metadata,
+)
 from ccnv.stats import (
     build_exogenous_covariate_basis,
     build_whitened_subspace_features,
@@ -118,8 +121,8 @@ def run(config: ReferenceConfig) -> Path:
     path = parquet_path(config.prefix)
     logger.debug("writing reference parquet %s (%d rows)", path, table.num_rows)
     try:
-        write_reference_parquet(table, path)
-        size_kb = path.stat().st_size / 1024
+        written = write_reference_parquet(table, path)
+        size_kb = written.stat().st_size / 1024
     except (SchemaError, OSError, pa.ArrowException) as err:
         raise ReferenceError(
             f"failed to write reference parquet {path}: {err}"
@@ -132,6 +135,18 @@ def run(config: ReferenceConfig) -> Path:
     )
     if config.qc_report:
         try:
+            inputs_fp, outputs_fp = compute_stage_fingerprints(
+                {
+                    "samplesheet": config.samplesheet_path,
+                    "fasta": config.fasta,
+                    "gc": config.gc,
+                    "mappability": config.mappability,
+                },
+                {"reference_parquet": path},
+                cohort_paths=[entry.filepath for entry in config.entries],
+                checksum=config.checksum,
+                threads=config.threads,
+            )
             run_reference_qc_on_table(
                 table,
                 prefix=config.prefix,
@@ -139,7 +154,13 @@ def run(config: ReferenceConfig) -> Path:
                 write_json=True,
                 emit_stderr=True,
                 stage="reference",
-                run=resolve_run_metadata("reference", config, exclude=("entries",)),
+                run=resolve_run_metadata(
+                    "reference",
+                    config,
+                    exclude=("entries",),
+                    inputs=inputs_fp,
+                    outputs=outputs_fp,
+                ),
             )
         except (ReferenceQCError, OSError) as err:
             raise ReferenceError(str(err)) from err

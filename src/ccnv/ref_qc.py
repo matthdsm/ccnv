@@ -12,16 +12,17 @@ from ccnv.models import (
     SchemaError,
 )
 from ccnv.qc.reference import run_reference_qc_on_table
-from ccnv.qc.sample import resolve_run_metadata
+from ccnv.qc.sample import compute_stage_fingerprints, resolve_run_metadata
 
 __all__ = ["ReferenceQCError", "run_reference_qc"]
 
 
 def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
     """Validate and run reference QC against a reference Parquet file."""
-    ref_path = config.reference.expanduser().resolve()
+    expanded_ref = config.reference.expanduser()
+    ref_path = expanded_ref.resolve()
     out_prefix = (
-        config.prefix if config.prefix is not None else ref_path.with_suffix("")
+        config.prefix if config.prefix is not None else expanded_ref.with_suffix("")
     )
 
     if not ref_path.is_file():
@@ -33,6 +34,11 @@ def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
         raise ReferenceQCError(f"failed to read {ref_path}: {error}") from error
 
     try:
+        inputs_fp, outputs_fp = compute_stage_fingerprints(
+            {"reference": config.reference},
+            checksum=config.checksum,
+            threads=1,
+        )
         return run_reference_qc_on_table(
             table,
             prefix=out_prefix,
@@ -40,7 +46,12 @@ def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
             write_json=True,
             emit_stderr=True,
             stage="ref-qc",
-            run=resolve_run_metadata("ref-qc", config),
+            run=resolve_run_metadata(
+                "ref-qc",
+                config,
+                inputs=inputs_fp,
+                outputs=outputs_fp,
+            ),
         )
     except OSError as error:
         raise ReferenceQCError(

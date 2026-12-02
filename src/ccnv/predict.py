@@ -36,6 +36,7 @@ from ccnv.features.prenatal_origin import annotate_sample_prenatal_segments
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.features.sex import infer_single_sample_sex
 from ccnv.io.genes import (
+    BUNDLED_HG38_GENES_RESOURCE,
     load_default_genes_track,
     load_genes_track,
 )
@@ -45,6 +46,7 @@ from ccnv.io.parquet import (
     read_sample_buffers,
 )
 from ccnv.io.tracks import (
+    BUNDLED_HG38_CYTOBANDS_RESOURCE,
     load_cytobands_track,
     load_default_cytobands_track,
     load_gc_track,
@@ -80,7 +82,7 @@ from ccnv.models import (
     unique_dictionary_contigs,
 )
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
-from ccnv.qc.sample import resolve_run_metadata
+from ccnv.qc.sample import compute_stage_fingerprints, resolve_run_metadata
 from ccnv.report import write_outputs
 from ccnv.report._common import partition_contig_runs
 from ccnv.report.vcf import _validate_vcf_sample_name
@@ -418,6 +420,42 @@ def run(config: PredictConfig) -> PredictionOutputs:
             mode=config.mode,
             qc_json_path=qc_json,
         )
+        bundled_inputs: dict[str, tuple[str, str]] = {}
+        if config.plot:
+            if config.cytobands is None and cytobands_track is not None:
+                bundled_inputs["cytobands"] = (
+                    "ccnv.io",
+                    BUNDLED_HG38_CYTOBANDS_RESOURCE,
+                )
+            if config.genes is None and genes_track is not None:
+                bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
+        inputs_fp, outputs_fp = compute_stage_fingerprints(
+            {
+                "sample": config.sample,
+                "reference": config.reference,
+                "fasta": (
+                    config.fasta
+                    if config.sample.suffix.lower() in {".bam", ".cram"}
+                    else None
+                ),
+                "gc": config.gc,
+                "mappability": config.mappability,
+                "cytobands": config.cytobands if config.plot else None,
+                "genes": config.genes if config.plot else None,
+            },
+            {
+                "bins_bed": outputs.bins_bed,
+                "segments_bed": outputs.segments_bed,
+                "calls_bed": outputs.calls_bed,
+                "bins_vcf": outputs.bins_vcf,
+                "segments_vcf": outputs.segments_vcf,
+                "calls_vcf": outputs.calls_vcf,
+                "plot_html": outputs.plot_html,
+            },
+            bundled_inputs=bundled_inputs,
+            checksum=config.checksum,
+            threads=config.threads,
+        )
         write_predict_qc_json(
             qc_json,
             build_predict_qc_payload(
@@ -428,7 +466,9 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 bin_results=bin_results,
                 sex=inputs.sex,
                 sample_name=config.prefix.name or "SAMPLE",
-                run=resolve_run_metadata("predict", config),
+                run=resolve_run_metadata(
+                    "predict", config, inputs=inputs_fp, outputs=outputs_fp
+                ),
             ),
         )
         return outputs

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.resources
 import json
 import math
+import os
+import stat
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -15,6 +18,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from time import perf_counter
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -54,6 +58,7 @@ __all__ = [
     "compute_file_fingerprint",
     "compute_file_fingerprints",
     "compute_resource_fingerprint",
+    "compute_stage_fingerprints",
     "empty_qc",
     "resolve_run_metadata",
     "run_provenance_scope",
@@ -158,14 +163,95 @@ def run_provenance_scope(
         _ACTIVE_RUN.reset(token)
 
 
-def _measure_file(path: Path | str, *, checksum: bool) -> tuple[int, str | None]:
-    target = Path(path)
-    size_bytes = int(target.stat().st_size)
-    if not checksum:
-        return size_bytes, None
-    with target.open("rb") as fh:
+_EMPTY_FILES: Final[Mapping[str, Path | str | None]] = MappingProxyType({})
+_EMPTY_RESOURCES: Final[Mapping[str, tuple[str, str]]] = MappingProxyType({})
+
+
+def _stat_file(path: Path | str) -> int:
+    target = Path(path).expanduser()
+    st = target.stat()
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(errno.EISDIR, "Is a directory", str(target))
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(errno.EINVAL, "Not a regular file", str(target))
+    return int(st.st_size)
+
+
+def _hash_file(path: Path) -> tuple[int, str]:
+    with path.open("rb") as fh:
+        st = os.fstat(fh.fileno())
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, "Is a directory", str(path))
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "Not a regular file", str(path))
         digest = hashlib.file_digest(fh, "sha256").hexdigest()
-    return size_bytes, digest
+    return int(st.st_size), digest
+
+
+def _measure_paths(
+    paths: Sequence[Path | str],
+    *,
+    checksum: bool,
+    threads: int,
+) -> tuple[list[int], list[str] | None]:
+    if not paths:
+        return [], ([] if checksum else None)
+    sizes: list[int] = []
+    resolved_keys: list[Path] = []
+    unique_targets: list[Path] = []
+    seen: set[Path] = set()
+    for raw in paths:
+        expanded = Path(raw).expanduser()
+        sizes.append(_stat_file(expanded))
+        resolved = expanded.resolve()
+        resolved_keys.append(resolved)
+        if resolved not in seen:
+            seen.add(resolved)
+            unique_targets.append(resolved)
+    if not checksum:
+        return sizes, None
+    if threads > 1 and len(unique_targets) > 1:
+        with ThreadPoolExecutor(
+            max_workers=min(threads, len(unique_targets))
+        ) as executor:
+            hashed = list(executor.map(_hash_file, unique_targets))
+    else:
+        hashed = [_hash_file(target) for target in unique_targets]
+    by_resolved = dict(zip(unique_targets, hashed, strict=True))
+    return (
+        [by_resolved[key][0] for key in resolved_keys],
+        [by_resolved[key][1] for key in resolved_keys],
+    )
+
+
+def _file_entry(
+    path: Path | str,
+    size_bytes: int,
+    digest: str | None,
+    *,
+    display_path: str | None = None,
+) -> dict[str, object]:
+    return {
+        "path": display_path if display_path is not None else str(Path(path)),
+        "size_bytes": size_bytes,
+        "sha256": digest,
+    }
+
+
+def _format_cohort_fingerprint(
+    sizes: Sequence[int],
+    digests: Sequence[str] | None,
+) -> dict[str, object]:
+    agg_digest = (
+        hashlib.sha256("\n".join(sorted(digests)).encode("ascii")).hexdigest()
+        if digests is not None
+        else None
+    )
+    return {
+        "count": len(sizes),
+        "total_size_bytes": sum(sizes),
+        "sha256": agg_digest,
+    }
 
 
 def compute_file_fingerprint(
@@ -175,12 +261,13 @@ def compute_file_fingerprint(
     display_path: str | None = None,
 ) -> dict[str, object]:
     """Return path, byte size, and optional full-file SHA-256 hex digest for a file."""
-    size_bytes, digest = _measure_file(path, checksum=checksum)
-    return {
-        "path": display_path if display_path is not None else str(Path(path)),
-        "size_bytes": size_bytes,
-        "sha256": digest,
-    }
+    sizes, digests = _measure_paths([path], checksum=checksum, threads=1)
+    return _file_entry(
+        path,
+        sizes[0],
+        digests[0] if digests is not None else None,
+        display_path=display_path,
+    )
 
 
 def compute_resource_fingerprint(
@@ -209,17 +296,14 @@ def compute_file_fingerprints(
     items = list(files.items())
     if not items:
         return {}
-    if checksum and threads > 1 and len(items) > 1:
-        with ThreadPoolExecutor(max_workers=min(threads, len(items))) as executor:
-            results = list(
-                executor.map(
-                    lambda item: compute_file_fingerprint(item[1], checksum=True),
-                    items,
-                )
-            )
-        return {key: result for (key, _), result in zip(items, results, strict=True)}
+    sizes, digests = _measure_paths(
+        [path for _, path in items], checksum=checksum, threads=threads
+    )
     return {
-        key: compute_file_fingerprint(path, checksum=checksum) for key, path in items
+        key: _file_entry(
+            path, sizes[idx], digests[idx] if digests is not None else None
+        )
+        for idx, (key, path) in enumerate(items)
     }
 
 
@@ -230,32 +314,54 @@ def compute_cohort_fingerprint(
     threads: int = 1,
 ) -> dict[str, object]:
     """Compute order-invariant cohort file count, total byte size, and aggregate SHA-256."""
-    if not paths:
-        return {
-            "count": 0,
-            "total_size_bytes": 0,
-            "sha256": hashlib.sha256(b"").hexdigest() if checksum else None,
-        }
-    if checksum and threads > 1 and len(paths) > 1:
-        with ThreadPoolExecutor(max_workers=min(threads, len(paths))) as executor:
-            measurements = list(
-                executor.map(lambda p: _measure_file(p, checksum=True), paths)
-            )
-    else:
-        measurements = [_measure_file(p, checksum=checksum) for p in paths]
-    total_bytes = sum(size for size, _ in measurements)
-    if not checksum:
-        agg_digest: str | None = None
-    else:
-        digests = [digest for _, digest in measurements if digest is not None]
-        agg_digest = hashlib.sha256(
-            "\n".join(sorted(digests)).encode("ascii")
-        ).hexdigest()
-    return {
-        "count": len(paths),
-        "total_size_bytes": total_bytes,
-        "sha256": agg_digest,
+    sizes, digests = _measure_paths(paths, checksum=checksum, threads=threads)
+    return _format_cohort_fingerprint(sizes, digests)
+
+
+def compute_stage_fingerprints(
+    inputs: Mapping[str, Path | str | None],
+    outputs: Mapping[str, Path | str | None] = _EMPTY_FILES,
+    *,
+    cohort_paths: Sequence[Path | str] = (),
+    bundled_inputs: Mapping[str, tuple[str, str]] = _EMPTY_RESOURCES,
+    checksum: bool = True,
+    threads: int = 1,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Compute deduplicated input, cohort, bundled-resource, and output fingerprints in one pass."""
+    in_items = [(role, path) for role, path in inputs.items() if path is not None]
+    out_items = [(role, path) for role, path in outputs.items() if path is not None]
+    all_paths: list[Path | str] = [
+        *(path for _, path in in_items),
+        *(path for _, path in out_items),
+        *cohort_paths,
+    ]
+    sizes, digests = _measure_paths(all_paths, checksum=checksum, threads=threads)
+
+    n_in = len(in_items)
+    n_out = len(out_items)
+    in_fp: dict[str, object] = {
+        role: _file_entry(
+            path, sizes[idx], digests[idx] if digests is not None else None
+        )
+        for idx, (role, path) in enumerate(in_items)
     }
+    for role, (package, resource) in bundled_inputs.items():
+        in_fp[role] = compute_resource_fingerprint(package, resource, checksum=checksum)
+    if cohort_paths:
+        cohort_start = n_in + n_out
+        in_fp["cohort"] = _format_cohort_fingerprint(
+            sizes[cohort_start:],
+            digests[cohort_start:] if digests is not None else None,
+        )
+    out_fp: dict[str, object] = {
+        role: _file_entry(
+            path,
+            sizes[n_in + idx],
+            digests[n_in + idx] if digests is not None else None,
+        )
+        for idx, (role, path) in enumerate(out_items)
+    }
+    return in_fp, out_fp
 
 
 def resolve_run_metadata(

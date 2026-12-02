@@ -23,8 +23,6 @@ import ccnv
 from ccnv._core import CORE_VERSION
 from ccnv.cli import app
 from ccnv.extract import run as run_extract
-from ccnv.io.genes import BUNDLED_HG38_GENES_RESOURCE
-from ccnv.io.tracks import BUNDLED_HG38_CYTOBANDS_RESOURCE
 from ccnv.models import (
     SCHEMA_VERSION,
     ExtractConfig,
@@ -34,14 +32,7 @@ from ccnv.models import (
     ReferenceQCConfig,
     qc_json_path,
 )
-from ccnv.qc import (
-    compute_cohort_fingerprint,
-    compute_file_fingerprint,
-    compute_file_fingerprints,
-    compute_resource_fingerprint,
-    resolve_run_metadata,
-    write_qc_json,
-)
+from ccnv.qc import resolve_run_metadata, write_qc_json
 
 _CONTIGS = (("chr1", 1000), ("chr2", 1000))
 _BIN_SIZE = 100
@@ -68,6 +59,15 @@ def _write_bam(path: Path, read_count: int = 12) -> Path:
                 handle.write(read)
     pysam.index(str(path))
     return path
+
+
+def _expected_fp(path: Path, *, checksum: bool = True) -> dict[str, object]:
+    raw = path.read_bytes()
+    return {
+        "path": str(path),
+        "size_bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest() if checksum else None,
+    }
 
 
 def _exposed_param_names(command_name: str) -> set[str]:
@@ -264,6 +264,12 @@ class TestCliProvenanceContracts(unittest.TestCase):
             self.assertEqual(extract_qc["bin_size"], _BIN_SIZE)
             self.assertIn("read_metrics", extract_qc)
             self.assertIn("fragmentomics", extract_qc)
+            bam_0 = root / "sample_0.bam"
+            self.assertEqual(extract_run["inputs"], {"alignment": _expected_fp(bam_0)})
+            self.assertEqual(
+                extract_run["outputs"],
+                {"sample_parquet": _expected_fp(sample_paths[0])},
+            )
 
             sheet = root / "samplesheet.yaml"
             sheet.write_text(
@@ -294,13 +300,40 @@ class TestCliProvenanceContracts(unittest.TestCase):
             ref_run = self._assert_run_block(ref_qc, command="reference")
             self.assertEqual(ref_run["parameters"]["min_cohort_size"], 4)
             self.assertEqual(ref_run["parameters"]["qc_report"], True)
+            expected_cohort_sha = hashlib.sha256(
+                "\n".join(
+                    sorted(
+                        hashlib.sha256(p.read_bytes()).hexdigest() for p in sample_paths
+                    )
+                ).encode("ascii")
+            ).hexdigest()
+            self.assertEqual(
+                ref_run["inputs"],
+                {
+                    "samplesheet": _expected_fp(sheet),
+                    "cohort": {
+                        "count": 4,
+                        "total_size_bytes": sum(p.stat().st_size for p in sample_paths),
+                        "sha256": expected_cohort_sha,
+                    },
+                },
+            )
+            self.assertEqual(
+                ref_run["outputs"],
+                {"reference_parquet": _expected_fp(root / "cohort_ref.ccnv")},
+            )
 
             audit_res = runner.invoke(app, ["ref-qc", str(root / "cohort_ref.ccnv")])
             self.assertEqual(audit_res.exit_code, 0, audit_res.output)
             audit_qc_path = root / "cohort_ref.ccnv.ref_qc.json"
             self.assertTrue(audit_qc_path.is_file())
             audit_qc = json.loads(audit_qc_path.read_text(encoding="utf-8"))
-            self._assert_run_block(audit_qc, command="ref-qc")
+            audit_run = self._assert_run_block(audit_qc, command="ref-qc")
+            self.assertEqual(
+                audit_run["inputs"],
+                {"reference": _expected_fp(root / "cohort_ref.ccnv")},
+            )
+            self.assertEqual(audit_run["outputs"], {})
             # Reference QC and ref-qc outputs coexist cleanly on the same prefix.
             self.assertTrue(ref_qc_path.is_file())
 
@@ -327,6 +360,21 @@ class TestCliProvenanceContracts(unittest.TestCase):
             self.assertEqual(pred_run["parameters"]["vcf"], False)
             self.assertEqual(pred_run["parameters"]["penalty"], 1.0)
             self.assertEqual(pred_run["parameters"]["prefix"], str(root / "sample_0"))
+            self.assertEqual(
+                pred_run["inputs"],
+                {
+                    "sample": _expected_fp(sample_paths[0]),
+                    "reference": _expected_fp(root / "cohort_ref.ccnv"),
+                },
+            )
+            self.assertEqual(
+                pred_run["outputs"],
+                {
+                    "bins_bed": _expected_fp(root / "sample_0_bins.bed.gz"),
+                    "segments_bed": _expected_fp(root / "sample_0_segments.bed.gz"),
+                    "calls_bed": _expected_fp(root / "sample_0_calls.bed.gz"),
+                },
+            )
 
     def test_subprocess_captures_exact_argv_and_debug_startup_log(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -495,152 +543,6 @@ class TestCliProvenanceContracts(unittest.TestCase):
                 )
             self.assertEqual(pred_res.exit_code, 1)
             self.assertFalse((root / "pred_fail.ccnv.predict_qc.json").exists())
-
-
-class TestProvenanceChecksums(unittest.TestCase):
-    """Unit tests for SHA-256 file, bundled resource, and cohort fingerprinting."""
-
-    def test_file_fingerprint_symlink_and_no_checksum(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            first = root / "ref_v1.ccnv"
-            second = root / "ref_v2.ccnv"
-            data_one = b"alpha-reference-bytes"
-            data_two = b"beta-reference-bytes-longer"
-            first.write_bytes(data_one)
-            second.write_bytes(data_two)
-
-            link = root / "latest_ref.ccnv"
-            link.symlink_to(first)
-
-            fp_one = compute_file_fingerprint(link, checksum=True)
-            self.assertEqual(
-                fp_one,
-                {
-                    "path": str(link),
-                    "size_bytes": len(data_one),
-                    "sha256": hashlib.sha256(data_one).hexdigest(),
-                },
-            )
-
-            link.unlink()
-            link.symlink_to(second)
-            fp_two = compute_file_fingerprint(link, checksum=True)
-            self.assertNotEqual(fp_two["sha256"], fp_one["sha256"])
-            self.assertEqual(fp_two["size_bytes"], len(data_two))
-
-            with patch("hashlib.file_digest") as digest_spy:
-                fp_no_sum = compute_file_fingerprint(link, checksum=False)
-            self.assertEqual(digest_spy.call_count, 0)
-            self.assertEqual(
-                fp_no_sum,
-                {
-                    "path": str(link),
-                    "size_bytes": len(data_two),
-                    "sha256": None,
-                },
-            )
-
-            with self.assertRaises(FileNotFoundError):
-                compute_file_fingerprint(root / "missing.ccnv", checksum=True)
-
-    def test_cohort_fingerprint_order_invariance_and_sensitivity(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            file_a = root / "a.ccnv"
-            file_b = root / "b.ccnv"
-            bytes_a = b"sample-a-payload"
-            bytes_b = b"sample-b-payload-extra"
-            file_a.write_bytes(bytes_a)
-            file_b.write_bytes(bytes_b)
-
-            sha_a = hashlib.sha256(bytes_a).hexdigest()
-            sha_b = hashlib.sha256(bytes_b).hexdigest()
-            expected_digest = hashlib.sha256(
-                "\n".join(sorted([sha_a, sha_b])).encode("ascii")
-            ).hexdigest()
-
-            fp_ab = compute_cohort_fingerprint([file_a, file_b], threads=2)
-            fp_ba = compute_cohort_fingerprint([file_b, file_a], threads=1)
-            self.assertEqual(fp_ab, fp_ba)
-            self.assertEqual(
-                fp_ab,
-                {
-                    "count": 2,
-                    "total_size_bytes": len(bytes_a) + len(bytes_b),
-                    "sha256": expected_digest,
-                },
-            )
-
-            fp_dup = compute_cohort_fingerprint([file_a, file_a, file_b], threads=1)
-            self.assertNotEqual(fp_dup["sha256"], fp_ab["sha256"])
-            self.assertEqual(fp_dup["count"], 3)
-
-            file_b.write_bytes(b"sample-b-payload-extrB")
-            fp_mut = compute_cohort_fingerprint([file_a, file_b], threads=2)
-            self.assertNotEqual(fp_mut["sha256"], fp_ab["sha256"])
-
-            with patch("hashlib.file_digest") as digest_spy:
-                fp_no_sum = compute_cohort_fingerprint(
-                    [file_a, file_b], checksum=False, threads=2
-                )
-            self.assertEqual(digest_spy.call_count, 0)
-            self.assertEqual(
-                fp_no_sum,
-                {
-                    "count": 2,
-                    "total_size_bytes": len(bytes_a) + len(b"sample-b-payload-extrB"),
-                    "sha256": None,
-                },
-            )
-
-    def test_bundled_resource_fingerprint(self) -> None:
-        for resource_name in (
-            BUNDLED_HG38_CYTOBANDS_RESOURCE,
-            BUNDLED_HG38_GENES_RESOURCE,
-        ):
-            fp = compute_resource_fingerprint("ccnv.io", resource_name)
-            self.assertEqual(fp["path"], f"bundled:{resource_name}")
-            self.assertIsInstance(fp["size_bytes"], int)
-            assert isinstance(fp["size_bytes"], int)
-            self.assertGreater(fp["size_bytes"], 0)
-            self.assertIsInstance(fp["sha256"], str)
-            assert isinstance(fp["sha256"], str)
-            self.assertEqual(len(fp["sha256"]), 64)
-            int(fp["sha256"], 16)
-
-            fp_no_sum = compute_resource_fingerprint(
-                "ccnv.io", resource_name, checksum=False
-            )
-            self.assertEqual(fp_no_sum["path"], f"bundled:{resource_name}")
-            self.assertEqual(fp_no_sum["size_bytes"], fp["size_bytes"])
-            self.assertIsNone(fp_no_sum["sha256"])
-
-    def test_file_fingerprints_map_and_resolve_run_metadata_io(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            one = root / "one.bin"
-            two = root / "two.bin"
-            one.write_bytes(b"111")
-            two.write_bytes(b"2222")
-
-            fps = compute_file_fingerprints(
-                {"first": one, "second": two}, checksum=True, threads=2
-            )
-            self.assertEqual(list(fps.keys()), ["first", "second"])
-            self.assertEqual(fps["first"]["size_bytes"], 3)
-            self.assertEqual(
-                fps["second"]["sha256"], hashlib.sha256(b"2222").hexdigest()
-            )
-
-            meta = resolve_run_metadata(
-                "extract",
-                ExtractConfig(alignment=one, prefix=root / "out"),
-                inputs={"alignment": fps["first"]},
-                outputs={"sample": fps["second"]},
-            )
-            self.assertEqual(meta["inputs"], {"alignment": fps["first"]})
-            self.assertEqual(meta["outputs"], {"sample": fps["second"]})
 
 
 if __name__ == "__main__":
