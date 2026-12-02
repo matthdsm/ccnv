@@ -10,6 +10,11 @@ _STARLIGHT_ADMONITION_TYPES: frozenset[str] = frozenset(
 _LINK_DEST_WITH_TITLE_RE = re.compile(
     r'^(\S+?)(?:\s+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\([^)\n]*\)))?$'
 )
+_MAX_CHANGELOG_BULLET_CHARS = 300
+_MAX_CHANGELOG_BULLET_SENTENCES = 2
+_MD_INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_CODE_SPAN_RE = re.compile(r"`[^`]*`")
+_SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)[.!?](?=\s|$)")
 
 
 def _extract_link_destination(raw_target: str) -> str:
@@ -719,3 +724,34 @@ class TestDocsMarkdown(unittest.TestCase):
                     text,
                     f"Stale v1 token {token!r} found in {path.relative_to(self.repo_root)}",
                 )
+
+    def test_changelog_entries_are_concise(self) -> None:
+        """Verify CHANGELOG.md bullets stay concise (<= 2 sentences and <= 300 visible chars)."""
+        changelog = self.repo_root / "CHANGELOG.md"
+        failures: list[str] = []
+        for lineno, line in enumerate(
+            changelog.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            stripped = line.lstrip()
+            if not stripped.startswith("- "):
+                continue
+            body = stripped[2:].strip()
+            visible = _MD_INLINE_LINK_RE.sub(r"\1", body)
+            if len(visible) > _MAX_CHANGELOG_BULLET_CHARS:
+                failures.append(
+                    f"CHANGELOG.md:{lineno} has {len(visible)} visible chars "
+                    f"(max {_MAX_CHANGELOG_BULLET_CHARS})"
+                )
+            prose = _MD_CODE_SPAN_RE.sub("", visible)
+            sentences = _SENTENCE_END_RE.findall(prose)
+            if len(sentences) > _MAX_CHANGELOG_BULLET_SENTENCES:
+                failures.append(
+                    f"CHANGELOG.md:{lineno} has {len(sentences)} sentences "
+                    f"(max {_MAX_CHANGELOG_BULLET_SENTENCES})"
+                )
+        self.assertEqual(
+            failures,
+            [],
+            "CHANGELOG.md bullets must stay concise (1-2 short sentences):\n"
+            + "\n".join(failures),
+        )
