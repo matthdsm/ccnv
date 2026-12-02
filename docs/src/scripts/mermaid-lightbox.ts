@@ -130,6 +130,47 @@ function buildResponsiveClone(svg: SVGSVGElement): SVGSVGElement {
   return clone;
 }
 
+const GENERIC_MERMAID_LABEL_RE = /^Mermaid diagram(?:\s+\d+)?$/i;
+const MERMAID_PREFIX = "Mermaid diagram: ";
+
+function resolveLightboxTitle(
+  container: HTMLElement,
+  svg: SVGSVGElement | null,
+): string {
+  const pageTitle =
+    document.querySelector("h1#_top, main h1")?.textContent?.trim() || "";
+  const rawLabel = container.getAttribute("aria-label")?.trim() || "";
+
+  if (rawLabel.startsWith(MERMAID_PREFIX)) {
+    const section = rawLabel.slice(MERMAID_PREFIX.length).trim();
+    if (section) {
+      if (pageTitle && section.toLowerCase() !== pageTitle.toLowerCase()) {
+        return `${pageTitle} — ${section}`;
+      }
+      return section;
+    }
+  }
+
+  if (rawLabel && !GENERIC_MERMAID_LABEL_RE.test(rawLabel)) {
+    return rawLabel;
+  }
+
+  const svgTitle = svg?.querySelector(":scope > title")?.textContent?.trim();
+  if (svgTitle) {
+    return pageTitle && svgTitle.toLowerCase() !== pageTitle.toLowerCase()
+      ? `${pageTitle} — ${svgTitle}`
+      : svgTitle;
+  }
+
+  if (pageTitle) {
+    return /\boverview\b/i.test(pageTitle)
+      ? pageTitle
+      : `${pageTitle} — Overview`;
+  }
+
+  return "Diagram";
+}
+
 function openDiagram(container: HTMLElement): void {
   const svg = container.querySelector("svg");
   if (!(svg instanceof SVGSVGElement)) {
@@ -140,7 +181,7 @@ function openDiagram(container: HTMLElement): void {
     return;
   }
   lastTrigger = container;
-  title.textContent = container.getAttribute("aria-label") || "Mermaid diagram";
+  title.textContent = resolveLightboxTitle(container, svg);
   body.replaceChildren(buildResponsiveClone(svg));
   dialog.showModal();
 }
@@ -149,7 +190,8 @@ function annotateMermaidTriggers(): void {
   for (const el of document.querySelectorAll<HTMLElement>(MERMAID_SELECTOR)) {
     el.setAttribute("aria-haspopup", "dialog");
     if (!el.hasAttribute("title")) {
-      el.setAttribute("title", "Click or press Enter to expand diagram");
+      const label = resolveLightboxTitle(el, el.querySelector("svg"));
+      el.setAttribute("title", `Click or press Enter to expand: ${label}`);
     }
   }
 }
