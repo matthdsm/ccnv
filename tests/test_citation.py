@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
+import re
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -12,16 +12,9 @@ from types import ModuleType
 import test_release_tasks as release_tests
 import yaml
 
-
-def _load_script_module(repo_root: Path, rel_path: str, mod_name: str) -> ModuleType:
-    path = repo_root / rel_path
-    spec = importlib.util.spec_from_file_location(mod_name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load script module {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = module
-    spec.loader.exec_module(module)
-    return module
+_LATEST_RELEASE_RE = re.compile(
+    r"(?m)^## \[(?!Unreleased\])([^\]]+)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$"
+)
 
 
 class TestCitationCff(unittest.TestCase):
@@ -32,15 +25,11 @@ class TestCitationCff(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.repo_root = Path(__file__).resolve().parent.parent
-        cls.bump_mod = _load_script_module(
-            cls.repo_root, "scripts/bump.py", "_ccnv_citation_bump"
-        )
-        cls.genes_mod = _load_script_module(
-            cls.repo_root, "scripts/update_genes.py", "_ccnv_citation_genes"
-        )
+        cls.bump_mod = release_tests._load_bump_module(cls.repo_root)
+        cls.genes_mod = release_tests._load_update_genes_module(cls.repo_root)
 
     def test_citation_cff_is_valid_cff_1_2_0(self) -> None:
-        """Verify CITATION.cff conforms to CFF 1.2.0 with verified author, ORCID, DOI, and references."""
+        """Verify CITATION.cff conforms to CFF 1.2.0 and tracks the latest published release."""
         cff_path = self.repo_root / "CITATION.cff"
         self.assertTrue(cff_path.is_file(), "Missing root CITATION.cff")
         data = yaml.safe_load(cff_path.read_text(encoding="utf-8"))
@@ -52,8 +41,21 @@ class TestCitationCff(unittest.TestCase):
         self.assertEqual(data["doi"], "10.5281/zenodo.24390872")
         self.assertEqual(data["repository-code"], "https://github.com/matthdsm/ccnv")
         self.assertEqual(data["url"], "https://matthdsm.github.io/ccnv/")
-        self.assertEqual(data["version"], "1.2.0")
-        self.assertEqual(str(data["date-released"]), "2026-11-30")
+
+        changelog = (self.repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
+        latest_match = _LATEST_RELEASE_RE.search(changelog)
+        self.assertIsNotNone(latest_match, "No dated release heading in CHANGELOG.md")
+        assert latest_match is not None
+        expected_version, expected_date = latest_match.group(1), latest_match.group(2)
+        self.assertEqual(data["version"], expected_version)
+        self.assertEqual(str(data["date-released"]), expected_date)
+
+        pyproject = tomllib.loads(
+            (self.repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        pkg_version = str(pyproject["project"]["version"])
+        if "dev" not in pkg_version:
+            self.assertEqual(data["version"], pkg_version)
 
         authors = data["authors"]
         self.assertEqual(len(authors), 1)

@@ -26,7 +26,8 @@
   transition: background-color 120ms ease;
 }
 
-.sl-markdown-content pre.mermaid:hover {
+.sl-markdown-content pre.mermaid:hover,
+.sl-markdown-content pre.mermaid[data-processed]:hover {
   background-color: var(--sl-color-gray-6);
 }
 

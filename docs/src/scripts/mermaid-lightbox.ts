@@ -8,9 +8,10 @@ interface LightboxElements {
 
 let cachedElements: LightboxElements | null = null;
 let lastTrigger: HTMLElement | null = null;
+let initialized = false;
 
 function ensureLightbox(): LightboxElements {
-  if (cachedElements !== null) {
+  if (cachedElements !== null && cachedElements.dialog.isConnected) {
     return cachedElements;
   }
 
@@ -58,16 +59,35 @@ function ensureLightbox(): LightboxElements {
   return cachedElements;
 }
 
+function resolveIntrinsicViewBox(svg: SVGSVGElement): string | null {
+  try {
+    const bbox = svg.getBBox();
+    if (bbox.width > 0 && bbox.height > 0) {
+      return `${bbox.x} ${bbox.y} ${bbox.width} ${bbox.height}`;
+    }
+  } catch {
+    // getBBox throws on detached/hidden SVGs; fall back to SVG length attributes.
+  }
+  const attrW = svg.width.baseVal.value;
+  const attrH = svg.height.baseVal.value;
+  if (attrW > 0 && attrH > 0) {
+    return `0 0 ${Math.ceil(attrW)} ${Math.ceil(attrH)}`;
+  }
+  const rect = svg.getBoundingClientRect();
+  const width = Math.ceil(rect.width);
+  const height = Math.ceil(rect.height);
+  return width > 0 && height > 0 ? `0 0 ${width} ${height}` : null;
+}
+
 function buildResponsiveClone(svg: SVGSVGElement): SVGSVGElement {
   const clone = svg.cloneNode(true) as SVGSVGElement;
   if (!clone.hasAttribute("viewBox")) {
-    const rect = svg.getBoundingClientRect();
-    const width = Math.ceil(rect.width);
-    const height = Math.ceil(rect.height);
-    if (width > 0 && height > 0) {
-      clone.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const viewBox = resolveIntrinsicViewBox(svg);
+    if (viewBox !== null) {
+      clone.setAttribute("viewBox", viewBox);
     }
   }
+  clone.removeAttribute("id");
   clone.removeAttribute("width");
   clone.removeAttribute("height");
   clone.style.removeProperty("max-width");
@@ -92,7 +112,29 @@ function openDiagram(container: HTMLElement): void {
   dialog.showModal();
 }
 
+function annotateMermaidTriggers(): void {
+  for (const el of document.querySelectorAll<HTMLElement>(MERMAID_SELECTOR)) {
+    el.setAttribute("aria-haspopup", "dialog");
+    if (!el.hasAttribute("title")) {
+      el.setAttribute("title", "Click or press Enter to expand diagram");
+    }
+  }
+}
+
 export function initMermaidLightbox(): void {
+  if (initialized) {
+    return;
+  }
+  initialized = true;
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", annotateMermaidTriggers, {
+      once: true,
+    });
+  } else {
+    annotateMermaidTriggers();
+  }
+
   document.addEventListener("click", (event: MouseEvent) => {
     if (!(event.target instanceof Element)) {
       return;

@@ -52,10 +52,14 @@ export default defineConfig({
       plugins: [
         codeblocks(),
         starlightLinksValidator({
-          exclude: (ctx) =>
-            ctx.link === "/ccnv/api" ||
-            ctx.link.startsWith("/ccnv/api/") ||
-            linksValidatorExclude(ctx),
+          exclude: (ctx) => {
+            const path = ctx.link.split(/[?#]/, 1)[0];
+            return (
+              path === "/ccnv/api" ||
+              path.startsWith("/ccnv/api/") ||
+              linksValidatorExclude(ctx)
+            );
+          },
         }),
         starlightLlmsTxt({
           projectName: "ccnv",
