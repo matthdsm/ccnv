@@ -8,6 +8,9 @@ from numpy.typing import NDArray
 
 from ccnv.models.results import ScanAlignmentResult as _ScanAlignmentResult
 
+CORE_VERSION: str
+"""Compiled ``ccnv-core`` Rust extension crate version from ``Cargo.toml``."""
+
 FRAG_BAND_EDGES: tuple[int, ...]
 """25 integer fragment-length boundaries defining the 24 variable-width bands in `[30, 601)`."""
 
@@ -15,6 +18,7 @@ GC_QUANTILE_EDGES: tuple[float, ...]
 """9 GC-fraction breakpoints `(0.0, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.65, 1.0)` defining 8 sub-bin GC quantile bands."""
 
 __all__ = [
+    "CORE_VERSION",
     "FRAG_BAND_EDGES",
     "GC_QUANTILE_EDGES",
     "pelt_weighted_l2",

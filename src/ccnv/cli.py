@@ -1,8 +1,11 @@
 """Thin command-line interface for ccnv pipeline stages."""
 
+import json
 import logging
 import math
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from time import perf_counter
@@ -20,6 +23,7 @@ from ccnv.models.config import (
     AnalysisMode,
     ExtractConfig,
     PredictConfig,
+    QCStage,
     ReadFilters,
     ReferenceConfig,
     ReferenceQCConfig,
@@ -126,6 +130,14 @@ LogLevelOption = Annotated[
     ),
 ]
 
+ChecksumOption = Annotated[
+    bool,
+    typer.Option(
+        "--checksum/--no-checksum",
+        help="Compute SHA-256 checksums for input and output files in QC JSON",
+    ),
+]
+
 ModeOption = Annotated[
     AnalysisMode,
     typer.Option(
@@ -200,6 +212,7 @@ FastaOption = Annotated[
 
 @app.command(cls=_VersionCommand)
 def extract(
+    ctx: typer.Context,
     alignment: Annotated[
         Path,
         typer.Argument(
@@ -215,7 +228,9 @@ def extract(
     ],
     prefix: Annotated[
         Path | None,
-        typer.Option(help="Output path prefix; writes PREFIX.ccnv"),
+        typer.Option(
+            help="Output path prefix; writes PREFIX.ccnv and PREFIX.ccnv.extract_qc.json"
+        ),
     ] = None,
     bin_size: Annotated[
         int, typer.Option(min=1, help="Target bin size in bases")
@@ -261,22 +276,21 @@ def extract(
             ),
         ),
     ] = DEFAULT_THREADS,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Extract binned counts from one alignment into canonical sample Parquet."""
 
-    configure_logging(loglevel)
-    cli_logger.debug(
-        "starting extract: alignment=%s, bin_size=%d, threads=%d",
-        alignment,
-        bin_size,
-        threads,
-    )
-    started = perf_counter()
-    try:
+    resolved_prefix = prefix if prefix is not None else alignment.with_suffix("")
+    with _cli_run_context(
+        ctx,
+        command="extract",
+        prefix=resolved_prefix,
+        loglevel=loglevel,
+    ):
         config = ExtractConfig(
             alignment,
-            prefix if prefix is not None else alignment.with_suffix(""),
+            resolved_prefix,
             bin_size,
             fasta=fasta,
             filters=ReadFilters(
@@ -288,20 +302,21 @@ def extract(
             ),
             threads=threads,
             all_contigs=all_contigs,
+            checksum=checksum,
         )
         from ccnv.extract import run as run_extract
 
         run_extract(config)
-        cli_logger.debug("extract completed in %.3f s", perf_counter() - started)
-    except (CcnvError, ValueError, OSError) as error:
-        _fail(error, 1)
 
 
 @app.command(cls=_VersionCommand)
 def reference(
+    ctx: typer.Context,
     prefix: Annotated[
         Path,
-        typer.Option(help="Output path prefix; writes PREFIX.ccnv"),
+        typer.Option(
+            help="Output path prefix; writes PREFIX.ccnv and PREFIX.ccnv.reference_qc.json"
+        ),
     ],
     samplesheet: Annotated[
         Path | None,
@@ -410,24 +425,22 @@ def reference(
             help="CPU budget for parallel loading and reference modeling",
         ),
     ] = DEFAULT_THREADS,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Build a reference model from control samples or a flat FASTA layout."""
 
-    configure_logging(loglevel)
-    cli_logger.debug(
-        "starting reference: prefix=%s, bin_size=%d, mode=%s, threads=%d",
-        prefix,
-        bin_size,
-        mode.value,
-        threads,
-    )
-    started = perf_counter()
     if samplesheet is None and fasta is None:
         _fail(ValueError("provide exactly one of --samplesheet or --fasta"), 2)
     if samplesheet is not None and fasta is not None:
         _fail(ValueError("provide either --samplesheet or --fasta, not both"), 2)
-    try:
+
+    with _cli_run_context(
+        ctx,
+        command="reference",
+        prefix=prefix,
+        loglevel=loglevel,
+    ):
         from ccnv.reference import run as run_reference
 
         run_reference(
@@ -437,6 +450,7 @@ def reference(
                     tuple(autosomal_contig) if autosomal_contig else None
                 ),
                 bin_size=bin_size,
+                checksum=checksum,
                 fasta=fasta,
                 gc=gc,
                 mappability=mappability,
@@ -456,13 +470,11 @@ def reference(
                 threads=threads,
             )
         )
-        cli_logger.debug("reference completed in %.3f s", perf_counter() - started)
-    except (CcnvError, ValueError, OSError) as error:
-        _fail(error, 1)
 
 
 @app.command(name="ref-qc", cls=_VersionCommand)
 def ref_qc(
+    ctx: typer.Context,
     reference: Annotated[
         Path,
         typer.Argument(
@@ -470,7 +482,6 @@ def ref_qc(
             file_okay=True,
             dir_okay=False,
             readable=True,
-            resolve_path=True,
             help="Reference Parquet file (.ccnv)",
         ),
     ],
@@ -478,29 +489,33 @@ def ref_qc(
         Path | None,
         typer.Option(
             help=(
-                "Prefix for report output; writes PREFIX_qc.json (defaults to "
+                "Prefix for report output; writes PREFIX.ccnv.ref_qc.json (defaults to "
                 "reference path without suffix)"
             ),
         ),
     ] = None,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Analyze an existing reference model and evaluate quality control metrics."""
 
-    configure_logging(loglevel)
-    cli_logger.debug("starting ref-qc: reference=%s", reference)
-    started = perf_counter()
-    try:
+    resolved_prefix = prefix if prefix is not None else reference.with_suffix("")
+    with _cli_run_context(
+        ctx,
+        command="ref-qc",
+        prefix=resolved_prefix,
+        loglevel=loglevel,
+    ):
         from ccnv.ref_qc import run_reference_qc
 
-        run_reference_qc(ReferenceQCConfig(reference=reference, prefix=prefix))
-        cli_logger.debug("ref-qc completed in %.3f s", perf_counter() - started)
-    except (CcnvError, ValueError, OSError) as error:
-        _fail(error, 1)
+        run_reference_qc(
+            ReferenceQCConfig(reference=reference, prefix=prefix, checksum=checksum)
+        )
 
 
 @app.command(cls=_VersionCommand)
 def predict(
+    ctx: typer.Context,
     sample: Annotated[
         Path,
         typer.Argument(
@@ -647,28 +662,25 @@ def predict(
             help="Declare a known twin pregnancy in prenatal mode (--no-twins leaves automatic twin detection enabled)",
         ),
     ] = False,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Predict copy-number events for one sample."""
 
-    configure_logging(loglevel)
-    cli_logger.debug(
-        "starting predict: sample=%s, reference=%s, sex=%s, mode=%s, threads=%d",
-        sample,
-        reference,
-        sex.value,
-        mode.value,
-        threads,
-    )
-    started = perf_counter()
-    try:
+    resolved_prefix = prefix if prefix is not None else sample.with_suffix("")
+    with _cli_run_context(
+        ctx,
+        command="predict",
+        prefix=resolved_prefix,
+        loglevel=loglevel,
+    ):
         from ccnv.predict import run as run_predict
 
         run_predict(
             PredictConfig(
                 sample=sample,
                 reference=reference,
-                prefix=prefix if prefix is not None else sample.with_suffix(""),
+                prefix=resolved_prefix,
                 sex=sex,
                 penalty=penalty,
                 z_threshold=z_threshold,
@@ -688,10 +700,55 @@ def predict(
                 mode=mode,
                 twins=twins,
                 threads=threads,
+                checksum=checksum,
             )
         )
 
-        cli_logger.debug("predict completed in %.3f s", perf_counter() - started)
+
+def _resolve_cli_argv(command: QCStage) -> list[str]:
+    if len(sys.argv) >= 2 and sys.argv[1] == command:
+        return ["ccnv", *sys.argv[1:]]
+    return ["ccnv", command]
+
+
+@contextmanager
+def _cli_run_context(
+    ctx: typer.Context,
+    *,
+    command: QCStage,
+    prefix: Path,
+    loglevel: LogLevel,
+) -> Iterator[None]:
+    configure_logging(loglevel)
+    started = perf_counter()
+    params: dict[str, object] = dict(ctx.params)
+    if "prefix" in params:
+        params["prefix"] = prefix
+    try:
+        from ccnv.qc.sample import run_provenance_scope, sanitize_qc_payload
+
+        with run_provenance_scope(
+            command=command,
+            parameters=params,
+            argv=_resolve_cli_argv(command),
+            loglevel=loglevel.value,
+        ) as base_run:
+            if cli_logger.isEnabledFor(logging.DEBUG):
+                cli_logger.debug(
+                    "starting %s: tool=%s version=%s core_version=%s schema_version=%s parameters=%s",
+                    command,
+                    base_run["tool"],
+                    base_run["version"],
+                    base_run["core_version"],
+                    base_run["schema_version"],
+                    json.dumps(
+                        sanitize_qc_payload(params, round_floats=False), sort_keys=True
+                    ),
+                )
+            yield
+            cli_logger.debug(
+                "%s completed in %.3f s", command, perf_counter() - started
+            )
     except (CcnvError, ValueError, OSError) as error:
         _fail(error, 1)
 

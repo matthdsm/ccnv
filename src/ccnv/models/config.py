@@ -102,6 +102,11 @@ def _require_nonneg_int(val: object, name: str) -> None:
         raise ValueError(f"{name} must be a non-negative integer")
 
 
+def _require_bool(val: object, name: str) -> None:
+    if not isinstance(val, bool):
+        raise TypeError(f"{name} must be a boolean")
+
+
 class AnalysisMode(StrEnum):
     """Allowed pipeline analysis modes."""
 
@@ -117,10 +122,28 @@ class SexBranch(StrEnum):
     male = "male"
 
 
+QCStage = Literal["extract", "reference", "ref-qc", "predict"]
+
+_QC_STAGE_SUFFIX: Final[dict[QCStage, str]] = {
+    "extract": ".ccnv.extract_qc.json",
+    "reference": ".ccnv.reference_qc.json",
+    "ref-qc": ".ccnv.ref_qc.json",
+    "predict": ".ccnv.predict_qc.json",
+}
+
+
 def parquet_path(prefix: Path) -> Path:
     """Canonical sample or reference Parquet path for a CLI prefix."""
 
     return Path(f"{prefix}.ccnv")
+
+
+def qc_json_path(prefix: Path | str, stage: QCStage) -> Path:
+    """Canonical stage-tagged QC JSON path for a CLI prefix."""
+    suffix = _QC_STAGE_SUFFIX.get(stage)
+    if suffix is None:
+        raise ValueError(f"unsupported QC stage: {stage!r}")
+    return Path(f"{prefix}{suffix}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,11 +230,13 @@ class ExtractConfig:
     filters: ReadFilters = ReadFilters()
     threads: int = 1
     all_contigs: bool = False
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate extraction configuration invariants."""
         _require_pos_int(self.bin_size, "bin_size")
         _require_pos_int(self.threads, "threads")
+        _require_bool(self.checksum, "checksum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +265,7 @@ class ReferenceConfig:
     mode: AnalysisMode | Literal["germline", "prenatal"] = AnalysisMode.germline
     prenatal_bin_size: int = 100000
     seed: int = 42
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate reference configuration invariants."""
@@ -260,6 +286,7 @@ class ReferenceConfig:
             raise ValueError(
                 f"mode must be 'germline' or 'prenatal', got {self.mode!r}"
             )
+        _require_bool(self.checksum, "checksum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +295,7 @@ class ReferenceQCConfig:
 
     reference: Path
     prefix: Path | None = None
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate reference QC configuration paths."""
@@ -275,6 +303,7 @@ class ReferenceQCConfig:
             object.__setattr__(self, "reference", Path(self.reference))
         if self.prefix is not None and not isinstance(self.prefix, Path):
             object.__setattr__(self, "prefix", Path(self.prefix))
+        _require_bool(self.checksum, "checksum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,6 +333,7 @@ class PredictConfig:
     mode: AnalysisMode | Literal["germline", "prenatal"] = AnalysisMode.germline
     min_fetal_fraction_warning: float = 0.04
     twins: bool = False
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate prediction configuration invariants."""
@@ -323,8 +353,8 @@ class PredictConfig:
             )
         if not (0.0 <= self.min_fetal_fraction_warning <= 1.0):
             raise ValueError("min_fetal_fraction_warning must be between 0.0 and 1.0")
-        if not isinstance(self.twins, bool):
-            raise TypeError("twins must be a boolean")
+        _require_bool(self.twins, "twins")
+        _require_bool(self.checksum, "checksum")
 
 
 __all__ = [
@@ -334,10 +364,12 @@ __all__ = [
     "AnalysisMode",
     "ExtractConfig",
     "PredictConfig",
+    "QCStage",
     "ReadFilters",
     "ReferenceConfig",
     "ReferenceQCConfig",
     "SexBranch",
     "available_cpu_count",
     "parquet_path",
+    "qc_json_path",
 ]

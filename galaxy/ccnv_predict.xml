@@ -95,7 +95,7 @@
     cmd+=($deliverables.vcf $deliverables.bins_vcf);
     @FASTA_ARG@
     @COVARIATE_ARGS@
-    cmd+=(--threads "\$CCNV_THREADS" --loglevel '$loglevel');
+    cmd+=(--threads "\$CCNV_THREADS" $checksum --loglevel '$loglevel');
     "\${cmd[@]}";
     gzip -dc out_pred_bins.bed.gz > out_pred_bins.bed;
     gzip -dc out_pred_segments.bed.gz > out_pred_segments.bed;
@@ -137,6 +137,7 @@
             <param argument="--vcf" type="boolean" truevalue="--vcf" falsevalue="--no-vcf" checked="true" label="Write VCFv4.2 segment and call outputs"/>
             <param argument="--bins-vcf" type="boolean" truevalue="--bins-vcf" falsevalue="--no-bins-vcf" checked="false" label="Write per-bin VCFv4.2 output (requires VCF output)"/>
         </section>
+        <expand macro="checksum_param"/>
         <expand macro="loglevel_param"/>
     </inputs>
     <outputs>
@@ -152,7 +153,7 @@
         <data name="bins_vcf" format="vcf_bgzip" from_work_dir="out_pred_bins.vcf.gz" label="${tool.name} on ${on_string}: Bins VCF">
             <filter>deliverables['vcf'] and deliverables['bins_vcf']</filter>
         </data>
-        <data name="qc_json" format="json" from_work_dir="out_pred_qc.json" label="${tool.name} on ${on_string}: Prediction QC JSON"/>
+        <data name="qc_json" format="json" from_work_dir="out_pred.ccnv.predict_qc.json" label="${tool.name} on ${on_string}: Prediction QC JSON"/>
         <data name="plot_html" format="html" from_work_dir="out_pred_plot.html" label="${tool.name} on ${on_string}: Genome Plot HTML">
             <filter>deliverables['plot']</filter>
         </data>

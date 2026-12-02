@@ -11,7 +11,7 @@ flowchart LR
     A -.->|ccnv predict| G["Prediction Artifacts (BED.gz, VCF.gz, QC.json, HTML)"]
     C["Control BAMs / CRAMs"] -->|ccnv extract| D["Control Parquets (<ctrl>.ccnv)"]
     D -->|ccnv reference| E["Reference Parquet (<reference>.ccnv)"]
-    D -->|ccnv reference| H["Reference QC (<reference>_qc.json)"]
+    D -->|ccnv reference| H["Reference QC (<reference>.ccnv.reference_qc.json / ref_qc.json)"]
     F["Reference FASTA"] -.->|"ccnv reference (flat)"| E
     E -->|ccnv ref-qc| H
     B -->|ccnv predict| G
@@ -24,6 +24,48 @@ flowchart LR
 - **Header-Authoritative Layouts**: Contig names, ordering, and exact lengths come directly from the BAM/CRAM or FASTA header without assuming a 24-chromosome human karyotype.
 - **Canonical Filtering**: By default, `ccnv` keeps canonical chromosomes (`1` to `22`, `X`, `Y`) and skips mitochondrial, decoy, random, unplaced, ALT, and EBV contigs. Pass `--all-contigs` to include every header contig.
 - **Schema `2.0.0` Parquet Artifacts**: Sample and reference `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables validated against schema version `2.0.0` before computation.
+- **Stage-Tagged QC & SHA-256 Run Provenance**: Every stage writes `<prefix>.ccnv.<stage>_qc.json` embedding `"run"` provenance (versions, resolved CLI parameters, timing, and role-keyed `inputs` and primary `outputs` with byte sizes and SHA-256 checksums, unless `--no-checksum` writes `"sha256": null`). Cohort `reference` runs add an order-invariant aggregate `"cohort"` digest, and GRCh38 `--plot` `predict` runs record `"bundled:cytoBand_hg38.gz"` and `"bundled:genes_hg38.tsv.gz"` when bundled tracks are auto-loaded; QC JSON files and `.tbi`/`.csi` index sidecars are excluded from `outputs`.
+
+<details>
+<summary>Shared QC JSON <code>run</code> provenance schema (<code>inputs</code>, <code>cohort</code>, and <code>outputs</code>)</summary>
+
+```json
+{
+  "tool": "<string>",
+  "version": "<string>",
+  "core_version": "<string>",
+  "schema_version": "<string>",
+  "command": "<string>",
+  "parameters": {
+    "<param_name>": "<string | int | float | bool | list | null>"
+  },
+  "argv": ["<string>"],
+  "loglevel": "<string>",
+  "started_at": "<string>",
+  "duration_s": "<float>",
+  "inputs": {
+    "<role>": {
+      "path": "<string>",
+      "size_bytes": "<int>",
+      "sha256": "<string | null>"
+    },
+    "cohort": {
+      "count": "<int>",
+      "total_size_bytes": "<int>",
+      "sha256": "<string | null>"
+    }
+  },
+  "outputs": {
+    "<role>": {
+      "path": "<string>",
+      "size_bytes": "<int>",
+      "sha256": "<string | null>"
+    }
+  }
+}
+```
+
+</details>
 
 :::caution
 **Human GRCh38 Alternate (`*_alt`) Contigs & Reference Consistency**: Prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware mapper across all control and test samples) for human WGS and cfDNA CNV analysis. Aligning without ALT-awareness against a full GRCh38 build containing `*_alt` scaffolds assigns `MAPQ = 0` across shared sequences in polymorphic loci (`chr6` MHC, `chr19` KIR, `chr17q21.31`), causing depth dropouts under `--min-mapq 1`, whereas `bwa-postalt.js` zeroes primary-contig `MAPQ` on divergent haplotypes while flagging `*_alt` records as supplementary (`0x800`). Because `no_alt` and full GRCh38 builds share identical canonical chromosome lengths, never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` (or pair an ALT-aligned sample with a `--fasta` flat reference), as `MAPQ = 0` troughs produce false-positive deletion calls. Do not pass `--all-contigs` to rescue `*_alt` reads: it bins `*_alt` and decoy scaffolds as independent chromosomes rather than projecting them onto canonical coordinates, distorting super-block scaling, PCA, and off-chromosome prototype matching.
@@ -31,7 +73,7 @@ flowchart LR
 
 ## 1. `extract`
 
-`ccnv extract` streams alignments per contig through the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`), applies deterministic read filters, and writes `<prefix>.ccnv`. Paired-end proper pairs are binned by fragment midpoint (`TLEN > 0`), whereas single-end and deduplicated `TLEN == 0` reads are binned by 0-based `reference_start`.
+`ccnv extract` streams alignments per contig through the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`), applies deterministic read filters, and writes `<prefix>.ccnv` alongside `<prefix>.ccnv.extract_qc.json` (read counters, fragmentomics summary, and `"run"` provenance recording `alignment` / optional `fasta` inputs and `sample_parquet` output fingerprints). Paired-end proper pairs are binned by fragment midpoint (`TLEN > 0`), whereas single-end and deduplicated `TLEN == 0` reads are binned by 0-based `reference_start`.
 
 Each bin stores `count`, `paired_count`, `frag_len_sum`, `short_frag_count` ($[80, 150]\text{ bp}$), `endpoint_count`, `frag_gc_sum`, and 24 fixed-edge variable-width (`20 bp`, `10 bp`, `50 bp`, and `201 bp`) fragment length bands `frag_bands`. Sample-level `ccnv.fragmentomics` metadata records insert-size landmarks, a 571-bin fragment length histogram, and 256-element 5' 4-mer end-motif counts, while `effective_reads_examined`, `effective_reads_kept`, `autosomal_reads_kept`, and `sex_reads_kept` track counts across binned target contigs.
 
@@ -52,7 +94,7 @@ flowchart TD
     LayoutFilter --> Stream["Stream reads via Rust ccnv._core"]
     Stream --> Filter["Filter reads & increment QC counters"]
     Filter --> Binning["Vectorized dyad midpoint & 24-band fragmentomic binning"]
-    Binning --> WriteParquet["Write <prefix>.ccnv (SAMPLE_SCHEMA 2.0.0)"]
+    Binning --> WriteParquet["Write <prefix>.ccnv & <prefix>.ccnv.extract_qc.json"]
 ```
 
 - **Read Filter Precedence**: Reads are checked in order: `filter_unmapped`, `filter_no_start`, `filter_secondary`, `filter_supplementary`, `filter_duplicate`, `filter_improper_pair`, `filter_mapq`. The first failing check increments its QC counter and drops the read.
@@ -88,17 +130,17 @@ flowchart TD
     PrenatalCheck -- Yes --> FitPrenatal["Fit Poisson MSY FFY, coarsened 100 kb FFA, forward RX, & 24-band Fisher weighting"]
     PrenatalCheck -- No --> WriteRef["Write <prefix>.ccnv (REFERENCE_SCHEMA 2.0.0)"]
     FitPrenatal --> WriteRef
-    WriteRef --> WriteQC["Write <prefix>_qc.json (unless --no-qc-report)"]
+    WriteRef --> WriteQC["Write <prefix>.ccnv.reference_qc.json (unless --no-qc-report)"]
 ```
 
 - **In-Memory Rebinning**: Control samples extracted at a finer resolution are coarsened to `--bin-size` when contig lengths match; upsampling finer than the sample bin size raises `BinCompatibilityError`. Integer-multiple coarsening uses a vectorized `np.add.reduceat` path across all 7 channels, whereas non-nested grids redistribute `count` via mass-conserving cumulative knot interpolation, zero fragmentomic channels, and strip `ccnv.fragmentomics` metadata.
 - **Covariate Masking & Bias Removal**: Optional `--mappability` BigWig and `--gc` tracks mask bins with mappability below `--min-mappability` (default `0.5`) or $\gt 50$% `N` bases. Library depth is scaled using DESeq2 median-of-ratios size factors over $1\text{ Mb}$ super-blocks, and multiplicative bias is removed via `PoissonRegressor` over $200\text{ bp}$ GC quantile histograms, mappability B-splines, and cohort fragmentomic covariates.
 - **Between- & Within-Sample Modeling**: Automated PCA rank selection (Gavish & Donoho, 2014) on variance-scaled residuals chooses the rank $P$, separating repeatable cohort batch patterns from random counting noise. Each unmasked bin maps to $k=4$ nearest off-chromosome prototypes from an $M \le 2{,}048$ MiniBatch K-Means Prototype Graph with inverse-distance weights, and cross-bin variance pooling (Empirical Bayes shrinkage, `squeeze_var`; Smyth, 2004) sets per-bin `null_mean` and depth-decomposed `bio_dispersion`.
-- **Schema**: 17 columns `branch`, `contig`, `start`, `end`, `masked`, `gc`, `mappability`, `gc_quantiles: fixed_size_list<float32, 8>`, `ref_frag_len`, `ref_ep_rate`, `pca_mean`, `pca_loadings`, `proto_ids: fixed_size_list<uint16, 4>`, `proto_weights: fixed_size_list<float16, 4>`, `mean_distance`, `null_mean`, and `bio_dispersion`. Branches include `autosomal`, `female_sex`, `male_sex`, `prenatal_autosomal`, and `prenatal_ffy`.
+- **Schema & QC Provenance**: 17 columns `branch`, `contig`, `start`, `end`, `masked`, `gc`, `mappability`, `gc_quantiles: fixed_size_list<float32, 8>`, `ref_frag_len`, `ref_ep_rate`, `pca_mean`, `pca_loadings`, `proto_ids: fixed_size_list<uint16, 4>`, `proto_weights: fixed_size_list<float16, 4>`, `mean_distance`, `null_mean`, and `bio_dispersion`. Branches include `autosomal`, `female_sex`, `male_sex`, `prenatal_autosomal`, and `prenatal_ffy`. When `--qc-report` is enabled, `<prefix>.ccnv.reference_qc.json` records branch metrics alongside `"run"` fingerprints for `samplesheet` and aggregate `cohort` (or `fasta`), optional `gc`/`mappability` tracks, and `reference_parquet`.
 
 ## 3. `ref-qc`
 
-Evaluates reference usability from dimension-normalized prototype distance distributions (`mean_distance` divided by $\sqrt{\max(P + C, 1)}$), masked bin fractions, and sex-signal contig coverage, writing `<prefix>_qc.json` and emitting a summary verdict (`PASS`, `WARN`, `FAIL`) to `stderr`.
+Evaluates reference usability from dimension-normalized prototype distance distributions (`mean_distance` divided by $\sqrt{\max(P + C, 1)}$), masked bin fractions, and sex-signal contig coverage, writing `<prefix>.ccnv.ref_qc.json` (with `"run.inputs.reference"` and `"run.outputs": {}`) and emitting a summary verdict (`PASS`, `WARN`, `FAIL`) to `stderr`.
 
 - **Autosomal / Female Branches**: `FAIL` if no unmasked bins exist or `std_of_means > 10.0`; `WARN` if `std_of_means > 2.0`, outlier bins exceed `1.0%`, or low-prototype bins (`p_low > 0.005`) exceed `0.5%`.
 - **Male Branch**: Evaluates `mean_of_means > 10.0` (`FAIL`) or `mean_of_means > 2.0` (`WARN`) instead of `std_of_means` to allow bimodal `chrX`/`chrY` distance distributions, alongside `n_unmasked == 0` (`FAIL`), outlier and low-prototype warnings (`p_low > 0.005`), and sex-signal contig checks (`FAIL` if unmasked `chrY` bins `< 5%`, usable unmasked `chrY` bins `< 20%` — including `0%` — or normalized mean distance `> 100.0`; `WARN` if usable unmasked bins `< 50%` or normalized mean distance `> 5.0`).
@@ -112,7 +154,7 @@ Evaluates reference usability from dimension-normalized prototype distance distr
 ### Prenatal Analysis Workflow (`--mode prenatal`)
 
 - **Fetal Fraction Estimation & Fusion**: Evaluates `FFY`, `FFX`, `FFA` (with adjusted uncertainty scaling via `effective_ffa_sigma`), and `FF_size`, then combines concordant estimators into `active_ff` via heavy-tailed ($t_4$) precision-weighted regression.
-- **Sex Chromosomes & Twins**: Normalizes `chrX` against the diploid `XX` (`female_sex`) reference branch, classifies singleton sex-chromosome aneuploidies (`XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`, `DISCORDANT_MIXED`) via a joint 4-channel sex-chromosome classifier, and evaluates 2-fetus twin sex composition (`FF`, `FM`, `MM`, `twin_probability`, `male_ff`, `female_ff`) via `classify_twin_pregnancy` (recording both `sca` and `twin` in `<prefix>_qc.json`).
+- **Sex Chromosomes & Twins**: Normalizes `chrX` against the diploid `XX` (`female_sex`) reference branch, classifies singleton sex-chromosome aneuploidies (`XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`, `DISCORDANT_MIXED`) via a joint 4-channel sex-chromosome classifier, and evaluates 2-fetus twin sex composition (`FF`, `FM`, `MM`, `twin_probability`, `male_ff`, `female_ff`) via `classify_twin_pregnancy` (recording both `sca` and `twin` in `<prefix>.ccnv.predict_qc.json`).
 - **Male-Fetus `chrY` Normalization**: Normalizes male-fetus (`fetal_sex == "M"`) $5\text{ kb}$ clean MSY `chrY` bins from `prenatal_ffy` against an FF-calibrated 1-copy Poisson baseline via `normalize_prenatal_chry`, anchoring to `male_ff` bounded by `active_ff` (or intact $80\text{ kb}$ MSY blocks when sub-blocks diverge) in `("F", "M")` twins and omitting `chrY` when `fetal_sex == "F"`.
 - **Discordance & Origin Classification**: Annotates segments with expected ratios, implied fetal fractions, and discordance flags (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, `SUPER_FETAL_RATIO`), then calls biological origin (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE` when max posterior $\lt 0.80$, calibrated to single-fetus and expected twin fetal fractions when `gestation == "twin"`) using a 5-state joint depth and fragment-length origin classifier.
 
@@ -128,7 +170,7 @@ flowchart TD
     IterativeMask --> SegEngine["Pre-split euchromatic arm blocks & segment with compiled Rust PELT + mBIC"]
     SegEngine --> CallEvents["Aggregate precision-weighted segment Z-scores & evaluate integer CN Bayes factors"]
     CallEvents --> PrenatalAnnot["4-channel SCA, active_ff fusion & 5-state origin classifier (if --mode prenatal)"]
-    PrenatalAnnot --> Outputs["Write bgzipped/tabix BED & VCFv4.2 + _qc.json + interactive HTML plot via Rust ccnv._core"]
+    PrenatalAnnot --> Outputs["Write bgzipped/tabix BED & VCFv4.2 + .ccnv.predict_qc.json + interactive HTML plot via Rust ccnv._core"]
 ```
 
 ### Precision Weighting, Segmentation & Calling
@@ -143,5 +185,194 @@ flowchart TD
 
 - **BED & VCF Deliverables**: Single-pass Rust `ccnv._core` writers (`noodles-bgzf`, `noodles-tabix`, `noodles-csi`) emit natural-sorted, bgzip-compressed, `.tbi`/`.csi`-indexed `.bed.gz` and `.vcf.gz` files (`_bins`, `_segments`, `_calls`).
 - **Prenatal Segment Columns & VCF Tags**: In prenatal mode (including `prenatal_ffy` `chrY` records when `fetal_sex == "M"`), `_segments.bed.gz` and `_calls.bed.gz` append `expected_ratio`, `implied_ff`, `discordant`, `discordance_reason`, `frag_short_ratio`, `frag_llr_size`, and `origin_call`. Both `_segments.vcf.gz` and `_calls.vcf.gz` add `INFO` tags (`DISCORDANT`, `DISC_REASON`, `FRAG_SHORT_R`, `FRAG_LLR`, `ORIGIN`, `MOSAIC_FRAC`), `FORMAT` fields (`EXP_LOG2R`, `IMPLIED_FF`), and header metadata (`##fetalSex`, `##fetalFraction`, `##scaCall`).
-- **Quality Control Report (`<prefix>_qc.json`)**: Records predicted `sex`, `lambda_gc`, sample fragmentomic metrics (`paired_end`, `total_paired_fragments`, `chromatosome_mode_bp`, `core_shoulder_bp`, `sizing_shift_bp`, `self_referenced_peak_ratio`, `dinucleosome_fraction`, `high_mw_fraction`, `helical_10bp_amplitude`, `motif_diversity_score`), `WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`, and prenatal `sca`, `twin`, `gestation`, `fetal_sexes`, `male_ff`, `female_ff`, `twin_confidence`, `origin_summary`, `lod_ff_35mb`, and `lod_ff_3mb`.
+- **Quality Control Report (`<prefix>.ccnv.predict_qc.json`)**: Records sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary`, paired-end `fragmentomics` metrics (`WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`), `prenatal` diagnostics (`sca`, `twin`, fused fetal fractions, `origin_summary`, and analytical LODs when `--mode prenatal`), and `"run"` provenance (`inputs` including `"bundled:..."` entries when GRCh38 tracks are auto-loaded under `--plot`, and primary `outputs`).
 - **Interactive Genome Profile (`<prefix>_plot.html`)**: Self-contained offline Plotly WebGL genome viewer with auto-loaded GRCh38 cytobands (or `--cytobands` override), auto-loaded GRCh38 clinical genes (or `--genes` BED/GTF/GFF3 override; see [Bundled Gene Track Provenance](visualization.md#4-bundled-gene-track-provenance)), synchronized collapsible aberrations table and `<sample>_aberrations.tsv` export, and, in prenatal mode, `FF (Y/A/X/Size)` and `Twin FF (M/F)` status banner, male-fetus `chrY` track (omitted when `fetal_sex == "F"`), fetal fraction reference lines, origin tooltips/columns, and `#9333ea` discordant overlays (see [Visualization Overview](visualization.md)).
+
+<details>
+<summary><code>predict_qc.json</code> output schema</summary>
+
+```json
+{
+  "schema_version": "<string>",
+  "mode": "<string>",
+  "sample": "<string>",
+  "sex": "<string | null>",
+  "read_metrics": {
+    "effective_reads_examined": "<int>",
+    "effective_reads_kept": "<int>",
+    "autosomal_reads_kept": "<int>",
+    "sex_reads_kept": "<int>",
+    "filter_drops": {
+      "unmapped": "<int>",
+      "mapq": "<int>",
+      "duplicate": "<int>",
+      "secondary": "<int>",
+      "supplementary": "<int>",
+      "improper_pair": "<int>",
+      "no_start": "<int>"
+    },
+    "total_bins": "<int>",
+    "usable_bins": "<int>",
+    "masked_bins": "<int>",
+    "mean_bin_count": "<float>",
+    "median_bin_count": "<float>",
+    "lambda_gc": "<float | null>"
+  },
+  "cnv_summary": {
+    "total_segments": "<int>",
+    "gain_calls": "<int>",
+    "loss_calls": "<int>",
+    "discordant_segments": "<int>"
+  },
+  "fragmentomics": {
+    "paired_end": "<bool>",
+    "total_paired_fragments": "<int>",
+    "chromatosome_mode_bp": "<float>",
+    "core_shoulder_bp": "<float>",
+    "sizing_shift_bp": "<float>",
+    "self_referenced_peak_ratio": "<float>",
+    "dinucleosome_fraction": "<float>",
+    "high_mw_fraction": "<float>",
+    "helical_10bp_amplitude": "<float>",
+    "motif_diversity_score": "<float>",
+    "warnings": ["<string>"]
+  },
+  "prenatal": {
+    "fetal_sex": "<string>",
+    "gestation": "<string>",
+    "fetal_sexes": ["<string>"],
+    "male_ff": "<float | null>",
+    "female_ff": "<float | null>",
+    "twin_confidence": "<float | null>",
+    "active_ff": "<float>",
+    "effective_ff": "<float>",
+    "active_ff_se": "<float | null>",
+    "active_ff_source": "<string>",
+    "ffy": "<float | null>",
+    "ffx": "<float | null>",
+    "ffa": "<float | null>",
+    "ff_size": "<float | null>",
+    "chrx_ratio": "<float | null>",
+    "chry_score": "<float | null>",
+    "yfrac_threshold": "<float | null>",
+    "sca": {
+      "call": "<string>",
+      "is_aneuploid": "<bool>",
+      "confidence": "<float>",
+      "chrx_zscore": "<float | null>",
+      "ff_delta": "<float | null>"
+    },
+    "twin": {
+      "call": "<string>",
+      "fetal_sexes": ["<string>"],
+      "is_twin": "<bool>",
+      "twin_probability": "<float>",
+      "confidence": "<float>",
+      "posteriors": {
+        "FF": "<float>",
+        "FM": "<float>",
+        "MM": "<float>"
+      },
+      "male_ff": "<float | null>",
+      "female_ff": "<float | null>"
+    },
+    "low_ff_warning": "<bool>",
+    "warnings": ["<string>"],
+    "origin_summary": {
+      "<origin_call>": "<int>"
+    },
+    "lod_ff_35mb": "<float | null>",
+    "lod_ff_3mb": "<float | null>"
+  },
+  "run": {
+    "tool": "<string>",
+    "version": "<string>",
+    "core_version": "<string>",
+    "schema_version": "<string>",
+    "command": "<string>",
+    "parameters": {
+      "<param_name>": "<string | int | float | bool | list | null>"
+    },
+    "argv": ["<string>"],
+    "loglevel": "<string>",
+    "started_at": "<string>",
+    "duration_s": "<float>",
+    "inputs": {
+      "sample": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "reference": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "fasta": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "gc": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "mappability": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "cytobands": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "genes": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      }
+    },
+    "outputs": {
+      "bins_bed": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "segments_bed": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "calls_bed": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "bins_vcf": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "segments_vcf": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "calls_vcf": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "plot_html": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      }
+    }
+  }
+}
+```
+
+</details>

@@ -38,6 +38,10 @@
         </param>
     </xml>
 
+    <xml name="checksum_param">
+        <param argument="--checksum" type="boolean" truevalue="--checksum" falsevalue="--no-checksum" checked="true" label="Compute SHA-256 checksums in QC JSON" help="Compute SHA-256 digests alongside byte sizes for input and output files in the QC JSON run provenance block; disable to skip hashing large files."/>
+    </xml>
+
     <xml name="optional_fasta_macro">
         <conditional name="fasta_cond">
             <param name="fasta_select" type="select" label="Reference FASTA (required for CRAM)">

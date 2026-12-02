@@ -19,7 +19,7 @@ from ccnv.models import (
     SampleBuffers,
     SegmentResult,
 )
-from ccnv.qc.sample import write_qc_json
+from ccnv.qc.sample import summarize_fragmentomics_qc, write_qc_json
 
 __all__ = [
     "build_predict_qc_payload",
@@ -51,6 +51,7 @@ def build_predict_qc_payload(
     bin_results: Sequence[BinResult] | None = None,
     sex: Literal["female", "male"] | None = None,
     sample_name: str | None = None,
+    run: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Construct structured QC metrics for a prediction invocation."""
     resolved_sex: Literal["female", "male"] | None = None
@@ -241,25 +242,9 @@ def build_predict_qc_payload(
             ),
         }
 
-    frag_data: dict[str, object] | None = None
-    if frag_meta is not None:
-        frag_data = {
-            "paired_end": frag_meta.paired_end,
-            "total_paired_fragments": int(frag_meta.total_paired_fragments),
-            "chromatosome_mode_bp": float(frag_meta.chromatosome_mode_bp),
-            "core_shoulder_bp": float(frag_meta.core_shoulder_bp),
-            "sizing_shift_bp": float(frag_meta.sizing_shift_bp),
-            "self_referenced_peak_ratio": float(frag_meta.self_referenced_peak_ratio),
-            "dinucleosome_fraction": float(frag_meta.dinucleosome_fraction),
-            "high_mw_fraction": float(frag_meta.high_mw_fraction),
-            "helical_10bp_amplitude": float(frag_meta.helical_10bp_amplitude),
-            "motif_diversity_score": float(frag_meta.motif_diversity_score),
-            "warnings": (
-                ["WARN_HIGH_LEUKOCYTE_DNA"] if frag_meta.high_mw_fraction > 0.05 else []
-            ),
-        }
+    frag_data = summarize_fragmentomics_qc(frag_meta)
 
-    return {
+    payload: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "mode": str(mode),
         "sample": resolved_sample,
@@ -269,6 +254,9 @@ def build_predict_qc_payload(
         "fragmentomics": frag_data,
         "prenatal": prenatal_data,
     }
+    if run is not None:
+        payload["run"] = dict(run)
+    return payload
 
 
 def write_predict_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:

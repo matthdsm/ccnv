@@ -36,6 +36,7 @@ from ccnv.features.prenatal_origin import annotate_sample_prenatal_segments
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.features.sex import infer_single_sample_sex
 from ccnv.io.genes import (
+    BUNDLED_HG38_GENES_RESOURCE,
     load_default_genes_track,
     load_genes_track,
 )
@@ -45,6 +46,7 @@ from ccnv.io.parquet import (
     read_sample_buffers,
 )
 from ccnv.io.tracks import (
+    BUNDLED_HG38_CYTOBANDS_RESOURCE,
     load_cytobands_track,
     load_default_cytobands_track,
     load_gc_track,
@@ -75,10 +77,16 @@ from ccnv.models import (
     SampleBuffers,
     SchemaError,
     SegmentResult,
+    qc_json_path,
     reconstruct_sample_grid,
     unique_dictionary_contigs,
 )
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
+from ccnv.qc.sample import (
+    compute_stage_fingerprints,
+    resolve_run_metadata,
+    start_run_timer,
+)
 from ccnv.report import write_outputs
 from ccnv.report._common import partition_contig_runs
 from ccnv.report.vcf import _validate_vcf_sample_name
@@ -266,6 +274,7 @@ def _sample_usable_from_bin_results(
 
 def run(config: PredictConfig) -> PredictionOutputs:
     """Run prediction and write bin, segment, call, and optional plot artifacts."""
+    started_at, started = start_run_timer()
     _validate_config(config)
     if config.cytobands is not None and not config.plot:
         logger.warning("--cytobands is ignored when --no-plot is set")
@@ -397,21 +406,9 @@ def run(config: PredictConfig) -> PredictionOutputs:
             raise PredictError(str(err)) from err
         prenatal_result = replace(prenatal_result, lod_metrics=lod_metrics)
 
-    qc_json_path = Path(f"{config.prefix}_qc.json")
+    qc_json = qc_json_path(config.prefix, "predict")
     try:
-        write_predict_qc_json(
-            qc_json_path,
-            build_predict_qc_payload(
-                mode=config.mode,
-                sample_table=raw_sample,
-                segments=segments,
-                prenatal_result=prenatal_result,
-                bin_results=bin_results,
-                sex=inputs.sex,
-                sample_name=config.prefix.name or "SAMPLE",
-            ),
-        )
-        return write_outputs(
+        outputs = write_outputs(
             prefix=config.prefix,
             bins=bin_results,
             segments=segments,
@@ -426,8 +423,65 @@ def run(config: PredictConfig) -> PredictionOutputs:
             ratio_threshold=config.ratio_threshold,
             prenatal_result=prenatal_result,
             mode=config.mode,
-            qc_json_path=qc_json_path,
+            qc_json_path=qc_json,
         )
+        bundled_inputs: dict[str, tuple[str, str]] = {}
+        if config.plot:
+            if config.cytobands is None and cytobands_track is not None:
+                bundled_inputs["cytobands"] = (
+                    "ccnv.io",
+                    BUNDLED_HG38_CYTOBANDS_RESOURCE,
+                )
+            if config.genes is None and genes_track is not None:
+                bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
+        inputs_fp, outputs_fp = compute_stage_fingerprints(
+            {
+                "sample": config.sample,
+                "reference": config.reference,
+                "fasta": (
+                    config.fasta
+                    if config.sample.suffix.lower() in {".bam", ".cram"}
+                    else None
+                ),
+                "gc": config.gc,
+                "mappability": config.mappability,
+                "cytobands": config.cytobands if config.plot else None,
+                "genes": config.genes if config.plot else None,
+            },
+            {
+                "bins_bed": outputs.bins_bed,
+                "segments_bed": outputs.segments_bed,
+                "calls_bed": outputs.calls_bed,
+                "bins_vcf": outputs.bins_vcf,
+                "segments_vcf": outputs.segments_vcf,
+                "calls_vcf": outputs.calls_vcf,
+                "plot_html": outputs.plot_html,
+            },
+            bundled_inputs=bundled_inputs,
+            checksum=config.checksum,
+            threads=config.threads,
+        )
+        write_predict_qc_json(
+            qc_json,
+            build_predict_qc_payload(
+                mode=config.mode,
+                sample_table=raw_sample,
+                segments=segments,
+                prenatal_result=prenatal_result,
+                bin_results=bin_results,
+                sex=inputs.sex,
+                sample_name=config.prefix.name or "SAMPLE",
+                run=resolve_run_metadata(
+                    "predict",
+                    config,
+                    inputs=inputs_fp,
+                    outputs=outputs_fp,
+                    started_at=started_at,
+                    started=started,
+                ),
+            ),
+        )
+        return outputs
     except OSError as err:
         raise PredictError(
             f"failed to write prediction outputs for {config.prefix}: {err}"
