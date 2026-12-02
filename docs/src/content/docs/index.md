@@ -170,3 +170,31 @@ run_predict(
 )
 ```
 :::
+
+---
+
+## Citation
+
+If you use `ccnv` in your research, please cite the software archive on Zenodo ([10.5281/zenodo.24390872](https://doi.org/10.5281/zenodo.24390872)) or export citation metadata directly from GitHub's **Cite this repository** button (`CITATION.cff`):
+
+:::code-tabs{sync="citation"}
+```bibtex label="BibTeX"
+@software{desmet_ccnv,
+  author       = {De Smet, Matthias},
+  title        = {ccnv: Copy-number analysis for whole-genome sequencing},
+  year         = {2026},
+  publisher    = {Zenodo},
+  doi          = {10.5281/zenodo.24390872},
+  url          = {https://github.com/matthdsm/ccnv}
+}
+```
+
+```text label="Plain text"
+De Smet, M. (2026). ccnv: Copy-number analysis for whole-genome sequencing. Zenodo. https://doi.org/10.5281/zenodo.24390872
+```
+:::
+
+`ccnv` builds on published within-sample reference normalization methodology; please also consider citing:
+
+- Straver, R., Sistermans, E. A., Holstege, H., Visser, A., Oudejans, C. B. M., & Reinders, M. J. T. (2014). WISECONDOR: detection of fetal aberrations from shallow sequencing maternal plasma based on a within-sample comparison scheme. *Nucleic Acids Research*, 42(5), e31. https://doi.org/10.1093/nar/gkt992
+- Raman, L., Dheedene, A., De Smet, M., Van Dorpe, J., & Menten, B. (2019). WisecondorX: improved copy number detection for routine shallow whole-genome sequencing. *Nucleic Acids Research*, 47(4), 1605–1614. https://doi.org/10.1093/nar/gky1263

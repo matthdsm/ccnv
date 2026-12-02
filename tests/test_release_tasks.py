@@ -115,6 +115,7 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
         "README.md",
         "AGENTS.md",
         "CHANGELOG.md",
+        "CITATION.cff",
         "LICENSE.md",
         "src/ccnv/io/cytoBand_hg38.gz",
         "src/ccnv/io/genes_hg38.tsv.gz",
