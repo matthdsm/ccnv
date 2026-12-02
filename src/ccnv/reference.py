@@ -65,6 +65,7 @@ from ccnv.qc.reference import run_reference_qc_on_table
 from ccnv.qc.sample import (
     compute_stage_fingerprints,
     resolve_run_metadata,
+    start_run_timer,
 )
 from ccnv.stats import (
     build_exogenous_covariate_basis,
@@ -114,6 +115,7 @@ def _load_cohort(config: ReferenceConfig) -> Cohort:
 
 def run(config: ReferenceConfig) -> Path:
     """Validate a cohort and write a versioned Schema v2.0.0 reference Parquet file."""
+    started_at, started = start_run_timer()
     _validate_config(config)
     if config.samplesheet_path is not None:
         config = replace(config, entries=load_samplesheet(config.samplesheet_path))
@@ -160,6 +162,8 @@ def run(config: ReferenceConfig) -> Path:
                     exclude=("entries",),
                     inputs=inputs_fp,
                     outputs=outputs_fp,
+                    started_at=started_at,
+                    started=started,
                 ),
             )
         except (ReferenceQCError, OSError) as err:

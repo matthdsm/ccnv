@@ -12,13 +12,18 @@ from ccnv.models import (
     SchemaError,
 )
 from ccnv.qc.reference import run_reference_qc_on_table
-from ccnv.qc.sample import compute_stage_fingerprints, resolve_run_metadata
+from ccnv.qc.sample import (
+    compute_stage_fingerprints,
+    resolve_run_metadata,
+    start_run_timer,
+)
 
 __all__ = ["ReferenceQCError", "run_reference_qc"]
 
 
 def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
     """Validate and run reference QC against a reference Parquet file."""
+    started_at, started = start_run_timer()
     expanded_ref = config.reference.expanduser()
     ref_path = expanded_ref.resolve()
     out_prefix = (
@@ -51,6 +56,8 @@ def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
                 config,
                 inputs=inputs_fp,
                 outputs=outputs_fp,
+                started_at=started_at,
+                started=started,
             ),
         )
     except OSError as error:

@@ -544,6 +544,83 @@ class TestCliProvenanceContracts(unittest.TestCase):
             self.assertEqual(pred_res.exit_code, 1)
             self.assertFalse((root / "pred_fail.ccnv.predict_qc.json").exists())
 
+    def test_python_api_captures_entry_start_time_and_cli_preserves_scope_start_time(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            bam = _write_bam(root / "timing.bam", read_count=6)
+            api_prefix = root / "api_timing"
+            with patch(
+                "ccnv.extract.start_run_timer",
+                return_value=("2026-01-01T00:00:00Z", 10.0),
+            ):
+                run_extract(
+                    ExtractConfig(alignment=bam, prefix=api_prefix, bin_size=_BIN_SIZE)
+                )
+            api_qc = json.loads(
+                (root / "api_timing.ccnv.extract_qc.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(api_qc["run"]["started_at"], "2026-01-01T00:00:00Z")
+            self.assertIsInstance(api_qc["run"]["duration_s"], float)
+            self.assertGreaterEqual(api_qc["run"]["duration_s"], 0.0)
+
+            # Active CLI scope preserves its own started_at instead of extract's entry timestamp.
+            cli_prefix = root / "cli_timing"
+            with (
+                patch(
+                    "ccnv.qc.sample.start_run_timer",
+                    return_value=("2026-02-02T00:00:00Z", 20.0),
+                ),
+                patch(
+                    "ccnv.extract.start_run_timer",
+                    return_value=("2099-01-01T00:00:00Z", 30.0),
+                ),
+            ):
+                res = CliRunner().invoke(
+                    app,
+                    [
+                        "extract",
+                        str(bam),
+                        "--prefix",
+                        str(cli_prefix),
+                        "--bin-size",
+                        str(_BIN_SIZE),
+                    ],
+                )
+            self.assertEqual(res.exit_code, 0, res.output)
+            cli_qc = json.loads(
+                (root / "cli_timing.ccnv.extract_qc.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(cli_qc["run"]["started_at"], "2026-02-02T00:00:00Z")
+
+    def test_write_qc_json_preserves_parameter_float_precision_while_rounding_metrics(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            out = root / "precision.json"
+            write_qc_json(
+                out,
+                {
+                    "metric": 1.123456789,
+                    "run": {
+                        "duration_s": 0.123456789,
+                        "parameters": {
+                            "penalty": 1e-7,
+                            "ratio_threshold": 0.00000025,
+                            "non_finite": float("nan"),
+                        },
+                    },
+                },
+            )
+            loaded = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["metric"], 1.123457)
+            self.assertEqual(loaded["run"]["duration_s"], 0.123457)
+            self.assertEqual(loaded["run"]["parameters"]["penalty"], 1e-7)
+            self.assertEqual(loaded["run"]["parameters"]["ratio_threshold"], 2.5e-7)
+            self.assertIsNone(loaded["run"]["parameters"]["non_finite"])
+
 
 if __name__ == "__main__":
     unittest.main()

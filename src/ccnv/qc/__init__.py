@@ -36,6 +36,7 @@ from ccnv.qc.sample import (
     resolve_run_metadata,
     run_provenance_scope,
     sanitize_qc_payload,
+    start_run_timer,
     summarize_fragmentomics_qc,
     write_qc_json,
 )
@@ -70,6 +71,7 @@ __all__ = [
     "run_provenance_scope",
     "run_reference_qc_on_table",
     "sanitize_qc_payload",
+    "start_run_timer",
     "summarize_fragmentomics_qc",
     "write_predict_qc_json",
     "write_qc_json",

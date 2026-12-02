@@ -82,7 +82,11 @@ from ccnv.models import (
     unique_dictionary_contigs,
 )
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
-from ccnv.qc.sample import compute_stage_fingerprints, resolve_run_metadata
+from ccnv.qc.sample import (
+    compute_stage_fingerprints,
+    resolve_run_metadata,
+    start_run_timer,
+)
 from ccnv.report import write_outputs
 from ccnv.report._common import partition_contig_runs
 from ccnv.report.vcf import _validate_vcf_sample_name
@@ -270,6 +274,7 @@ def _sample_usable_from_bin_results(
 
 def run(config: PredictConfig) -> PredictionOutputs:
     """Run prediction and write bin, segment, call, and optional plot artifacts."""
+    started_at, started = start_run_timer()
     _validate_config(config)
     if config.cytobands is not None and not config.plot:
         logger.warning("--cytobands is ignored when --no-plot is set")
@@ -467,7 +472,12 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 sex=inputs.sex,
                 sample_name=config.prefix.name or "SAMPLE",
                 run=resolve_run_metadata(
-                    "predict", config, inputs=inputs_fp, outputs=outputs_fp
+                    "predict",
+                    config,
+                    inputs=inputs_fp,
+                    outputs=outputs_fp,
+                    started_at=started_at,
+                    started=started,
                 ),
             ),
         )

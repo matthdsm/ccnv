@@ -63,28 +63,39 @@ __all__ = [
     "resolve_run_metadata",
     "run_provenance_scope",
     "sanitize_qc_payload",
+    "start_run_timer",
     "summarize_fragmentomics_qc",
     "write_qc_json",
 ]
 
 
-def sanitize_qc_payload(value: object) -> object:
+def sanitize_qc_payload(value: object, *, round_floats: bool = True) -> object:
     """Recursively convert NumPy scalars, Enums, Paths, dataclasses, and non-finite floats to JSON-safe types."""
     if isinstance(value, Mapping):
-        return {str(k): sanitize_qc_payload(v) for k, v in value.items()}
+        return {
+            str(k): sanitize_qc_payload(v, round_floats=round_floats)
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [sanitize_qc_payload(v) for v in value]
+        return [sanitize_qc_payload(v, round_floats=round_floats) for v in value]
     if isinstance(value, Enum):
-        return sanitize_qc_payload(value.value)
+        return sanitize_qc_payload(value.value, round_floats=round_floats)
     if is_dataclass(value) and not isinstance(value, type):
         return {
-            f.name: sanitize_qc_payload(getattr(value, f.name)) for f in fields(value)
+            f.name: sanitize_qc_payload(
+                getattr(value, f.name), round_floats=round_floats
+            )
+            for f in fields(value)
         }
     if isinstance(value, float):
-        return round(value, 6) if math.isfinite(value) else None
+        if not math.isfinite(value):
+            return None
+        return round(value, 6) if round_floats else value
     if isinstance(value, np.floating):
         f = float(value)
-        return round(f, 6) if math.isfinite(f) else None
+        if not math.isfinite(f):
+            return None
+        return round(f, 6) if round_floats else f
     if isinstance(value, np.integer):
         return int(value)
     if isinstance(value, np.bool_):
@@ -92,6 +103,11 @@ def sanitize_qc_payload(value: object) -> object:
     if isinstance(value, Path):
         return str(value)
     return value
+
+
+def start_run_timer() -> tuple[str, float]:
+    """Capture UTC ISO-8601 start timestamp and monotonic clock reading for run provenance."""
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z"), perf_counter()
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +162,7 @@ def run_provenance_scope(
     loglevel: str,
 ) -> Iterator[dict[str, object]]:
     """Bind active CLI run provenance so stages write complete metadata in a single atomic pass."""
-    started_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    started_at, started = start_run_timer()
     base_run = build_run_metadata(
         command=command,
         parameters=parameters,
@@ -155,7 +171,7 @@ def run_provenance_scope(
         started_at=started_at,
     )
     token = _ACTIVE_RUN.set(
-        _RunScope(command=command, base_run=base_run, started=perf_counter())
+        _RunScope(command=command, base_run=base_run, started=started)
     )
     try:
         yield base_run
@@ -371,6 +387,8 @@ def resolve_run_metadata(
     exclude: Sequence[str] = (),
     inputs: Mapping[str, object] | None = None,
     outputs: Mapping[str, object] | None = None,
+    started_at: str | None = None,
+    started: float | None = None,
 ) -> dict[str, object]:
     """Return active CLI provenance with live duration, or fall back to dataclass config metadata."""
     active = _ACTIVE_RUN.get()
@@ -393,7 +411,8 @@ def resolve_run_metadata(
         payload = build_run_metadata(
             command=command,
             parameters=params,
-            started_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            started_at=(started_at if started_at is not None else start_run_timer()[0]),
+            duration_s=(perf_counter() - started) if started is not None else None,
         )
     if inputs is not None:
         payload["inputs"] = dict(inputs)
@@ -404,7 +423,18 @@ def resolve_run_metadata(
 
 def write_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:
     """Atomically write a sanitized QC mapping to a JSON file via sibling temp replacement."""
-    sanitized = sanitize_qc_payload(dict(payload))
+    raw = dict(payload)
+    raw_run = raw.get("run")
+    sanitized = sanitize_qc_payload(raw)
+    if (
+        isinstance(sanitized, dict)
+        and isinstance(raw_run, Mapping)
+        and "parameters" in raw_run
+        and isinstance(sanitized.get("run"), dict)
+    ):
+        sanitized["run"]["parameters"] = sanitize_qc_payload(
+            raw_run["parameters"], round_floats=False
+        )
     return write_text_atomic(path, json.dumps(sanitized, indent=2) + "\n")
 
 

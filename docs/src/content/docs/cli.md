@@ -12,38 +12,35 @@ Every command accepts `-h`/`--help`, `-v`/`--version`, `--checksum / --no-checks
 
 ```json
 {
-  "tool": "ccnv",
-  "version": "<ccnv-version>",
-  "core_version": "<core-version>",
-  "schema_version": "<schema-version>",
-  "command": "reference",
+  "tool": "<string>",
+  "version": "<string>",
+  "core_version": "<string>",
+  "schema_version": "<string>",
+  "command": "<string>",
   "parameters": {
-    "samplesheet": "cohort.yaml",
-    "prefix": "reference",
-    "bin_size": 5000,
-    "checksum": true
+    "<param_name>": "<string | int | float | bool | list | null>"
   },
-  "argv": ["ccnv", "reference", "-s", "cohort.yaml", "--prefix", "reference"],
-  "loglevel": "WARNING",
-  "started_at": "2026-12-02T08:00:00Z",
-  "duration_s": 14.230412,
+  "argv": ["<string>"],
+  "loglevel": "<string>",
+  "started_at": "<string>",
+  "duration_s": "<float>",
   "inputs": {
-    "samplesheet": {
-      "path": "cohort.yaml",
-      "size_bytes": 1024,
-      "sha256": "<64-char-hex-or-null>"
+    "<role>": {
+      "path": "<string>",
+      "size_bytes": "<int>",
+      "sha256": "<string | null>"
     },
     "cohort": {
-      "count": 24,
-      "total_size_bytes": 100663296,
-      "sha256": "<order-invariant-64-char-hex-or-null>"
+      "count": "<int>",
+      "total_size_bytes": "<int>",
+      "sha256": "<string | null>"
     }
   },
   "outputs": {
-    "reference_parquet": {
-      "path": "reference.ccnv",
-      "size_bytes": 25165824,
-      "sha256": "<64-char-hex-or-null>"
+    "<role>": {
+      "path": "<string>",
+      "size_bytes": "<int>",
+      "sha256": "<string | null>"
     }
   }
 }
@@ -92,74 +89,76 @@ flowchart LR
 ```
 
 <details>
-<summary>Example <code>extract_qc.json</code> output structure</summary>
+<summary><code>extract_qc.json</code> output schema</summary>
 
 ```json
 {
-  "schema_version": "<schema-version>",
-  "sample": "sample",
-  "bin_size": 5000,
-  "paired_end": true,
-  "contigs": 24,
-  "num_bins": 606196,
+  "schema_version": "<string>",
+  "sample": "<string>",
+  "bin_size": "<int>",
+  "paired_end": "<bool>",
+  "contigs": "<int>",
+  "num_bins": "<int>",
   "read_metrics": {
-    "reads_seen": 12000000,
-    "reads_kept": 11500000,
-    "mate_dedup_skipped": 5750000,
-    "reads_filtered": 500000,
-    "effective_reads_examined": 12000000,
-    "effective_reads_kept": 11500000,
-    "autosomal_reads_kept": 11000000,
-    "sex_reads_kept": 500000,
-    "filter_unmapped": 100000,
-    "filter_no_start": 0,
-    "filter_secondary": 25000,
-    "filter_supplementary": 15000,
-    "filter_duplicate": 210000,
-    "filter_improper_pair": 50000,
-    "filter_mapq": 100000
+    "reads_seen": "<int>",
+    "reads_kept": "<int>",
+    "mate_dedup_skipped": "<int>",
+    "reads_filtered": "<int>",
+    "effective_reads_examined": "<int>",
+    "effective_reads_kept": "<int>",
+    "autosomal_reads_kept": "<int>",
+    "sex_reads_kept": "<int>",
+    "filter_unmapped": "<int>",
+    "filter_no_start": "<int>",
+    "filter_secondary": "<int>",
+    "filter_supplementary": "<int>",
+    "filter_duplicate": "<int>",
+    "filter_improper_pair": "<int>",
+    "filter_mapq": "<int>"
   },
   "fragmentomics": {
-    "paired_end": true,
-    "total_paired_fragments": 5750000,
-    "chromatosome_mode_bp": 167.0,
-    "core_shoulder_bp": 145.0,
-    "sizing_shift_bp": 0.0,
-    "self_referenced_peak_ratio": 1.42,
-    "dinucleosome_fraction": 0.12,
-    "high_mw_fraction": 0.01,
-    "helical_10bp_amplitude": 0.04,
-    "motif_diversity_score": 0.96,
-    "warnings": []
+    "paired_end": "<bool>",
+    "total_paired_fragments": "<int>",
+    "chromatosome_mode_bp": "<float>",
+    "core_shoulder_bp": "<float>",
+    "sizing_shift_bp": "<float>",
+    "self_referenced_peak_ratio": "<float>",
+    "dinucleosome_fraction": "<float>",
+    "high_mw_fraction": "<float>",
+    "helical_10bp_amplitude": "<float>",
+    "motif_diversity_score": "<float>",
+    "warnings": ["<string>"]
   },
   "run": {
-    "tool": "ccnv",
-    "version": "<ccnv-version>",
-    "core_version": "<core-version>",
-    "schema_version": "<schema-version>",
-    "command": "extract",
+    "tool": "<string>",
+    "version": "<string>",
+    "core_version": "<string>",
+    "schema_version": "<string>",
+    "command": "<string>",
     "parameters": {
-      "alignment": "sample.bam",
-      "prefix": "sample",
-      "bin_size": 5000,
-      "checksum": true
+      "<param_name>": "<string | int | float | bool | list | null>"
     },
-    "argv": ["ccnv", "extract", "sample.bam", "--prefix", "sample"],
-    "loglevel": "WARNING",
-    "started_at": "2026-12-02T08:00:00Z",
-    "duration_s": 8.4123,
+    "argv": ["<string>"],
+    "loglevel": "<string>",
+    "started_at": "<string>",
+    "duration_s": "<float>",
     "inputs": {
       "alignment": {
-        "path": "sample.bam",
-        "size_bytes": 104857600,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "fasta": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       }
     },
     "outputs": {
       "sample_parquet": {
-        "path": "sample.ccnv",
-        "size_bytes": 4194304,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       }
     }
   }
@@ -213,102 +212,110 @@ flowchart LR
 ```
 
 <details>
-<summary>Example <code>reference_qc.json</code> output structure</summary>
+<summary><code>reference_qc.json</code> output schema</summary>
 
 ```json
 {
-  "schema_version": "<schema-version>",
-  "overall_verdict": "PASS",
-  "worst_severity": 0,
-  "messages": [],
+  "schema_version": "<string>",
+  "overall_verdict": "<string>",
+  "worst_severity": "<int>",
+  "messages": ["<string>"],
   "parameters": {
-    "bin_size": 5000,
-    "mode": "germline",
-    "prenatal_bin_size": 100000,
-    "pca_components": 6,
-    "min_ref_bins": 150,
-    "flat": false,
-    "autosomal_contigs": ["chr1", "chr2"],
-    "sex_contigs": ["chrX", "chrY"],
-    "sex_signal_contig": "chrY",
-    "sex_cutoff": 0.005,
-    "sex_source": "inferred",
-    "gc_corrected": true,
-    "mappability_corrected": true,
-    "fragmentomics_corrected": true,
-    "min_mappability": 0.5
+    "bin_size": "<int>",
+    "mode": "<string>",
+    "prenatal_bin_size": "<int | null>",
+    "pca_components": "<int>",
+    "min_ref_bins": "<int>",
+    "flat": "<bool>",
+    "autosomal_contigs": ["<string>"],
+    "sex_contigs": ["<string>"],
+    "sex_signal_contig": "<string | null>",
+    "sex_cutoff": "<float | null>",
+    "sex_source": "<string>",
+    "gc_corrected": "<bool>",
+    "mappability_corrected": "<bool>",
+    "fragmentomics_corrected": "<bool>",
+    "min_mappability": "<float>"
   },
   "cohort": {
-    "sample_count": 24,
-    "sample_sexes": ["female", "male"],
+    "sample_count": "<int>",
+    "sample_sexes": ["<string>"],
     "sex_inference": {
-      "passed": true,
-      "cutoff": 0.005,
-      "fractions": [0.0001, 0.0092],
-      "reason": "ok",
-      "quarantined_indices": []
+      "passed": "<bool>",
+      "cutoff": "<float | null>",
+      "fractions": ["<float>"],
+      "reason": "<string>",
+      "quarantined_indices": ["<int>"]
     }
   },
   "branches": {
-    "autosomal": {
-      "n_bins": 574000,
-      "n_valid": 540000,
-      "n_masked": 34000,
-      "mask_pct": 5.923345,
-      "mean_of_means": 0.92,
-      "std_of_means": 0.34,
-      "n_mean_outlier": 120,
-      "outlier_pct": 0.022222,
-      "n_low_refs": 0,
-      "signal_contig_metrics": null,
-      "verdict": "PASS",
-      "message": ""
+    "<branch>": {
+      "n_bins": "<int>",
+      "n_valid": "<int>",
+      "n_masked": "<int>",
+      "mask_pct": "<float>",
+      "mean_of_means": "<float | null>",
+      "std_of_means": "<float | null>",
+      "n_mean_outlier": "<int>",
+      "outlier_pct": "<float>",
+      "n_low_refs": "<int>",
+      "signal_contig_metrics": "<object | null>",
+      "verdict": "<string>",
+      "message": "<string>"
     }
   },
-  "reference_path": "reference.ccnv",
+  "prenatal": {
+    "usable_autosomal_bins": "<int>",
+    "informative_ffy_bins": "<int>",
+    "yfrac_threshold": "<float | null>",
+    "female_chrx_ratio_std": "<float | null>"
+  },
+  "reference_path": "<string>",
   "run": {
-    "tool": "ccnv",
-    "version": "<ccnv-version>",
-    "core_version": "<core-version>",
-    "schema_version": "<schema-version>",
-    "command": "reference",
+    "tool": "<string>",
+    "version": "<string>",
+    "core_version": "<string>",
+    "schema_version": "<string>",
+    "command": "<string>",
     "parameters": {
-      "samplesheet": "cohort.yaml",
-      "prefix": "reference",
-      "bin_size": 5000,
-      "checksum": true
+      "<param_name>": "<string | int | float | bool | list | null>"
     },
-    "argv": ["ccnv", "reference", "-s", "cohort.yaml", "--prefix", "reference"],
-    "loglevel": "WARNING",
-    "started_at": "2026-12-02T08:00:00Z",
-    "duration_s": 14.230412,
+    "argv": ["<string>"],
+    "loglevel": "<string>",
+    "started_at": "<string>",
+    "duration_s": "<float>",
     "inputs": {
       "samplesheet": {
-        "path": "cohort.yaml",
-        "size_bytes": 1024,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "fasta": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "gc": {
-        "path": "genome.fa",
-        "size_bytes": 3100000000,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "mappability": {
-        "path": "mappability.bw",
-        "size_bytes": 524288000,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "cohort": {
-        "count": 24,
-        "total_size_bytes": 100663296,
-        "sha256": "<order-invariant-64-char-hex-or-null>"
+        "count": "<int>",
+        "total_size_bytes": "<int>",
+        "sha256": "<string | null>"
       }
     },
     "outputs": {
       "reference_parquet": {
-        "path": "reference.ccnv",
-        "size_bytes": 25165824,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       }
     }
   }
@@ -378,169 +385,186 @@ Prediction outputs:
 - `<prefix>_plot.html`: Self-contained offline Plotly WebGL genome-wide copy-number profile (embedding bundled `plotly-gl2d-2.35.2.min.js.gz` with zero external CDN requests) featuring pan/zoom, coordinate/cytoband/gene-symbol search, configurable Z-score and $\log_2$ ratio threshold color-coding, cytoband ideogram track (auto-populated from bundled GRCh38 cytobands when canonical contig lengths match `hg38`, or overridden via `--cytobands`), synchronized bottom clinical `Genes` track (auto-populated from bundled GRCh38 ClinGen + GenCC clinical genes or overridden via `--genes`, with zoom-adaptive gene symbol labels at $\le 250\text{ Mb}$), collapsible bottom aberrations table (with `Genes` column, sortable headers, filter pills, click-row locus zoom, and offline `<sample>_aberrations.tsv` export), and, in `prenatal` mode, prenatal status banner (`FF (Y/A/X/Size)`, displaying the resolved twin sex pair such as `Twins (F/M)` when `gestation == "twin"` and per-sex `Twin FF (M/F)` when both `male_ff` and `female_ff` are available), male-fetus `chrY` profile when `fetal_sex == "M"` (omitted when `fetal_sex == "F"`), fetal fraction reference lines, fragmentomic origin hover and table columns, and high-contrast purple `#9333ea` discordant segment overlays. See [Visualization Overview](visualization.md) (including [Bundled Gene Track Provenance](visualization.md#4-bundled-gene-track-provenance)) for track details and provenance.
 
 <details>
-<summary>Example <code>predict_qc.json</code> output structure</summary>
+<summary><code>predict_qc.json</code> output schema</summary>
 
 ```json
 {
-  "schema_version": "<schema-version>",
-  "mode": "prenatal",
-  "sample": "sample",
-  "sex": "male",
+  "schema_version": "<string>",
+  "mode": "<string>",
+  "sample": "<string>",
+  "sex": "<string | null>",
   "read_metrics": {
-    "effective_reads_examined": 12000000,
-    "effective_reads_kept": 11500000,
-    "autosomal_reads_kept": 11000000,
-    "sex_reads_kept": 500000,
+    "effective_reads_examined": "<int>",
+    "effective_reads_kept": "<int>",
+    "autosomal_reads_kept": "<int>",
+    "sex_reads_kept": "<int>",
     "filter_drops": {
-      "unmapped": 100000,
-      "mapq": 100000,
-      "duplicate": 210000,
-      "secondary": 25000,
-      "supplementary": 15000,
-      "improper_pair": 50000,
-      "no_start": 0
+      "unmapped": "<int>",
+      "mapq": "<int>",
+      "duplicate": "<int>",
+      "secondary": "<int>",
+      "supplementary": "<int>",
+      "improper_pair": "<int>",
+      "no_start": "<int>"
     },
-    "total_bins": 574000,
-    "usable_bins": 540000,
-    "masked_bins": 34000,
-    "mean_bin_count": 20.034843,
-    "median_bin_count": 19.0,
-    "lambda_gc": 1.021
+    "total_bins": "<int>",
+    "usable_bins": "<int>",
+    "masked_bins": "<int>",
+    "mean_bin_count": "<float>",
+    "median_bin_count": "<float>",
+    "lambda_gc": "<float | null>"
   },
   "cnv_summary": {
-    "total_segments": 48,
-    "gain_calls": 1,
-    "loss_calls": 0,
-    "discordant_segments": 0
+    "total_segments": "<int>",
+    "gain_calls": "<int>",
+    "loss_calls": "<int>",
+    "discordant_segments": "<int>"
   },
   "fragmentomics": {
-    "paired_end": true,
-    "total_paired_fragments": 5750000,
-    "chromatosome_mode_bp": 167.0,
-    "core_shoulder_bp": 145.0,
-    "sizing_shift_bp": 0.0,
-    "self_referenced_peak_ratio": 1.42,
-    "dinucleosome_fraction": 0.12,
-    "high_mw_fraction": 0.01,
-    "helical_10bp_amplitude": 0.04,
-    "motif_diversity_score": 0.96,
-    "warnings": []
+    "paired_end": "<bool>",
+    "total_paired_fragments": "<int>",
+    "chromatosome_mode_bp": "<float>",
+    "core_shoulder_bp": "<float>",
+    "sizing_shift_bp": "<float>",
+    "self_referenced_peak_ratio": "<float>",
+    "dinucleosome_fraction": "<float>",
+    "high_mw_fraction": "<float>",
+    "helical_10bp_amplitude": "<float>",
+    "motif_diversity_score": "<float>",
+    "warnings": ["<string>"]
   },
   "prenatal": {
-    "fetal_sex": "M",
-    "gestation": "singleton",
-    "fetal_sexes": null,
-    "male_ff": null,
-    "female_ff": null,
-    "twin_confidence": null,
-    "active_ff": 0.095,
-    "effective_ff": 0.095,
-    "active_ff_se": 0.008,
-    "active_ff_source": "FUSED",
-    "ffy": 0.094,
-    "ffx": 0.091,
-    "ffa": 0.098,
-    "ff_size": 0.096,
-    "chrx_ratio": 0.9545,
-    "chry_score": 0.0041,
-    "yfrac_threshold": 0.0012,
+    "fetal_sex": "<string>",
+    "gestation": "<string>",
+    "fetal_sexes": ["<string>"],
+    "male_ff": "<float | null>",
+    "female_ff": "<float | null>",
+    "twin_confidence": "<float | null>",
+    "active_ff": "<float>",
+    "effective_ff": "<float>",
+    "active_ff_se": "<float | null>",
+    "active_ff_source": "<string>",
+    "ffy": "<float | null>",
+    "ffx": "<float | null>",
+    "ffa": "<float | null>",
+    "ff_size": "<float | null>",
+    "chrx_ratio": "<float | null>",
+    "chry_score": "<float | null>",
+    "yfrac_threshold": "<float | null>",
     "sca": {
-      "call": "XY",
-      "is_aneuploid": false,
-      "confidence": 0.999,
-      "chrx_zscore": -4.2,
-      "ff_delta": 0.003
+      "call": "<string>",
+      "is_aneuploid": "<bool>",
+      "confidence": "<float>",
+      "chrx_zscore": "<float | null>",
+      "ff_delta": "<float | null>"
     },
     "twin": {
-      "call": "MM",
-      "fetal_sexes": ["M", "M"],
-      "is_twin": false,
-      "twin_probability": 0.01,
-      "confidence": 0.99,
+      "call": "<string>",
+      "fetal_sexes": ["<string>"],
+      "is_twin": "<bool>",
+      "twin_probability": "<float>",
+      "confidence": "<float>",
       "posteriors": {
-        "FF": 0.0001,
-        "FM": 0.0099,
-        "MM": 0.99
+        "FF": "<float>",
+        "FM": "<float>",
+        "MM": "<float>"
       },
-      "male_ff": 0.095,
-      "female_ff": 0.0
+      "male_ff": "<float | null>",
+      "female_ff": "<float | null>"
     },
-    "low_ff_warning": false,
-    "warnings": [],
+    "low_ff_warning": "<bool>",
+    "warnings": ["<string>"],
     "origin_summary": {
-      "FETAL_CONSTITUTIONAL": 1
+      "<origin_call>": "<int>"
     },
-    "lod_ff_35mb": 0.025,
-    "lod_ff_3mb": 0.065
+    "lod_ff_35mb": "<float | null>",
+    "lod_ff_3mb": "<float | null>"
   },
   "run": {
-    "tool": "ccnv",
-    "version": "<ccnv-version>",
-    "core_version": "<core-version>",
-    "schema_version": "<schema-version>",
-    "command": "predict",
+    "tool": "<string>",
+    "version": "<string>",
+    "core_version": "<string>",
+    "schema_version": "<string>",
+    "command": "<string>",
     "parameters": {
-      "sample": "sample.ccnv",
-      "reference": "reference.ccnv",
-      "prefix": "results/sample",
-      "checksum": true
+      "<param_name>": "<string | int | float | bool | list | null>"
     },
-    "argv": ["ccnv", "predict", "sample.ccnv", "reference.ccnv", "--prefix", "results/sample"],
-    "loglevel": "WARNING",
-    "started_at": "2026-12-02T08:00:00Z",
-    "duration_s": 5.125,
+    "argv": ["<string>"],
+    "loglevel": "<string>",
+    "started_at": "<string>",
+    "duration_s": "<float>",
     "inputs": {
       "sample": {
-        "path": "sample.ccnv",
-        "size_bytes": 4194304,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "reference": {
-        "path": "reference.ccnv",
-        "size_bytes": 25165824,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "fasta": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "gc": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "mappability": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "cytobands": {
-        "path": "bundled:cytoBand_hg38.gz",
-        "size_bytes": 32768,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "genes": {
-        "path": "bundled:genes_hg38.tsv.gz",
-        "size_bytes": 131072,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       }
     },
     "outputs": {
       "bins_bed": {
-        "path": "results/sample_bins.bed.gz",
-        "size_bytes": 8388608,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "segments_bed": {
-        "path": "results/sample_segments.bed.gz",
-        "size_bytes": 4096,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "calls_bed": {
-        "path": "results/sample_calls.bed.gz",
-        "size_bytes": 512,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      },
+      "bins_vcf": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "segments_vcf": {
-        "path": "results/sample_segments.vcf.gz",
-        "size_bytes": 4096,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "calls_vcf": {
-        "path": "results/sample_calls.vcf.gz",
-        "size_bytes": 512,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       },
       "plot_html": {
-        "path": "results/sample_plot.html",
-        "size_bytes": 2097152,
-        "sha256": "<64-char-hex-or-null>"
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
       }
     }
   }

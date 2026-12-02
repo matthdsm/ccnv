@@ -38,6 +38,7 @@ from ccnv.qc.sample import (
     build_sample_qc,
     compute_stage_fingerprints,
     resolve_run_metadata,
+    start_run_timer,
     write_qc_json,
 )
 from ccnv.stats.fragmentomics import estimate_sample_landmarks
@@ -231,6 +232,7 @@ def extract_sample_table(config: ExtractConfig) -> pa.Table:
 
 def run(config: ExtractConfig) -> None:
     """Extract binned counts from one BAM/CRAM into canonical sample Parquet."""
+    started_at, started = start_run_timer()
     table = extract_sample_table(config)
     output = parquet_path(config.prefix)
     logger.debug("writing sample parquet %s (%d bins)", output, table.num_rows)
@@ -262,6 +264,8 @@ def run(config: ExtractConfig) -> None:
                     config,
                     inputs=inputs_fp,
                     outputs=outputs_fp,
+                    started_at=started_at,
+                    started=started,
                 ),
             ),
         )

@@ -741,7 +741,9 @@ def _cli_run_context(
                     base_run["version"],
                     base_run["core_version"],
                     base_run["schema_version"],
-                    json.dumps(sanitize_qc_payload(params), sort_keys=True),
+                    json.dumps(
+                        sanitize_qc_payload(params, round_floats=False), sort_keys=True
+                    ),
                 )
             yield
             cli_logger.debug(
