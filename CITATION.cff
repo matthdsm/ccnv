@@ -1,0 +1,66 @@
+cff-version: 1.2.0
+title: ccnv
+message: "If you use ccnv in your research, please cite this software using the metadata below."
+type: software
+authors:
+  - given-names: Matthias
+    family-names: De Smet
+    affiliation: Ghent University
+    orcid: "https://orcid.org/0000-0003-2555-3114"
+version: "1.2.0"
+date-released: "2026-11-30"
+doi: "10.5281/zenodo.24390872"
+url: "https://matthdsm.github.io/ccnv/"
+repository-code: "https://github.com/matthdsm/ccnv"
+license: AGPL-3.0-or-later
+abstract: "Organism-agnostic Python and Rust toolkit for copy-number variation (CNV) detection in germline and prenatal cell-free DNA whole-genome sequencing data at any coverage, building on within-sample reference normalization."
+keywords:
+  - copy-number variation
+  - CNV
+  - whole-genome sequencing
+  - WGS
+  - cell-free DNA
+  - NIPT
+  - bioinformatics
+references:
+  - type: article
+    title: "WISECONDOR: detection of fetal aberrations from shallow sequencing maternal plasma based on a within-sample comparison scheme"
+    authors:
+      - given-names: Roy
+        family-names: Straver
+      - given-names: Erik A.
+        family-names: Sistermans
+      - given-names: Henne
+        family-names: Holstege
+      - given-names: Allerdien
+        family-names: Visser
+      - given-names: Cees B. M.
+        family-names: Oudejans
+      - given-names: Marcel J. T.
+        family-names: Reinders
+    journal: "Nucleic Acids Research"
+    volume: 42
+    issue: 5
+    start: e31
+    year: 2014
+    doi: "10.1093/nar/gkt992"
+  - type: article
+    title: "WisecondorX: improved copy number detection for routine shallow whole-genome sequencing"
+    authors:
+      - given-names: Lennart
+        family-names: Raman
+      - given-names: Annelies
+        family-names: Dheedene
+      - given-names: Matthias
+        family-names: De Smet
+      - given-names: Jo
+        family-names: Van Dorpe
+      - given-names: Björn
+        family-names: Menten
+    journal: "Nucleic Acids Research"
+    volume: 47
+    issue: 4
+    start: 1605
+    end: 1614
+    year: 2019
+    doi: "10.1093/nar/gky1263"

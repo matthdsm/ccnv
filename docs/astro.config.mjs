@@ -4,6 +4,7 @@ import starlight from "@astrojs/starlight";
 import mermaid from "astro-mermaid";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
+import codeblocks, { linksValidatorExclude } from "starlight-codeblocks";
 import starlightLinksValidator from "starlight-links-validator";
 import starlightLlmsTxt from "starlight-llms-txt";
 import starlightPydocs, { pydocsSidebarGroup } from "starlight-pydocs";
@@ -27,7 +28,7 @@ export default defineConfig({
       enableLog: false,
       mermaidConfig: {
         flowchart: {
-          useMaxWidth: false,
+          useMaxWidth: true,
         },
       },
     }),
@@ -49,8 +50,16 @@ export default defineConfig({
         Head: "./src/components/Head.astro",
       },
       plugins: [
+        codeblocks(),
         starlightLinksValidator({
-          exclude: ["/ccnv/api/**"],
+          exclude: (ctx) => {
+            const path = ctx.link.split(/[?#]/, 1)[0];
+            return (
+              path === "/ccnv/api" ||
+              path.startsWith("/ccnv/api/") ||
+              linksValidatorExclude(ctx)
+            );
+          },
         }),
         starlightLlmsTxt({
           projectName: "ccnv",
@@ -58,6 +67,7 @@ export default defineConfig({
             "Copy-number variation (CNV) analysis toolkit for germline and prenatal cell-free DNA whole-genome sequencing at any coverage.",
           rawContent: true,
           exclude: ["methodology"],
+          customSelectors: { all: [".scb-deco"] },
           optionalLinks: [
             {
               label: "ccnv Python & Rust API Reference (llms.txt)",

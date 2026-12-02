@@ -441,6 +441,28 @@ def bump_version(
         allow_empty=allow_empty,
     )
     if not parsed.is_dev:
+        citation_path = repo_root / "CITATION.cff"
+        if citation_path.is_file():
+            cff_text = citation_path.read_text(encoding="utf-8")
+            cff_text, ver_count = re.subn(
+                r'(?m)^(version:\s*)"?[^"\r\n]+"?',
+                rf'\g<1>"{parsed.raw}"',
+                cff_text,
+                count=1,
+            )
+            if ver_count != 1:
+                raise ValueError("missing top-level version field in CITATION.cff")
+            cff_text, date_count = re.subn(
+                r'(?m)^(date-released:\s*)"?[^"\r\n]+"?',
+                rf'\g<1>"{resolved_date}"',
+                cff_text,
+                count=1,
+            )
+            if date_count != 1:
+                raise ValueError(
+                    "missing top-level date-released field in CITATION.cff"
+                )
+            writes[citation_path] = cff_text
         _verify_and_stamp_gene_provenance(repo_root, parsed, resolved_date, writes)
 
     return parsed.raw, _commit_planned_writes(writes)

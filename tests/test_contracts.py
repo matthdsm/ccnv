@@ -146,7 +146,7 @@ class TestPackagingContracts(unittest.TestCase):
             self.assertIn("https://img.shields.io/pypi/v/ccnv.svg", doc_txt)
             self.assertIn("https://zenodo.org/badge/github/1340649924.svg", doc_txt)
             self.assertIn("https://doi.org/10.5281/zenodo.24390872", doc_txt)
-            self.assertIn("### PyPI (pip / uv)", doc_txt)
+            self.assertIn("PyPI (pip / uv)", doc_txt)
             self.assertIn("pip install ccnv", doc_txt)
             self.assertIn("uv tool install ccnv", doc_txt)
 

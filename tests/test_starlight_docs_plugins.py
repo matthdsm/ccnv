@@ -190,6 +190,61 @@ class TestStarlightDocsPlugins(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 suite.test_starlight_docs_rendering()
 
+    def test_starlight_code_tabs_directive_validation(self) -> None:
+        """Verify :::code-tabs directives with attributes pass while prose inside code-tabs or unknown directives fail."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            docs_dir = root / "docs"
+            sl_dir = docs_dir / "src" / "content" / "docs"
+            sl_dir.mkdir(parents=True)
+            (docs_dir / "src" / "rehype-accessible-mermaid.mjs").write_text(
+                "export function rehypeAccessibleMermaid() {}\n", encoding="utf-8"
+            )
+            (docs_dir / "src" / "remark-internal-md-links.mjs").write_text(
+                "export function remarkInternalMdLinks() {}\n", encoding="utf-8"
+            )
+            extra_stems = [f"extra_{idx}" for idx in range(5)]
+            extra_files = [sl_dir / f"{stem}.md" for stem in extra_stems]
+            for extra in extra_files:
+                extra.write_text("---\ntitle: Extra\n---\n\nText.\n", encoding="utf-8")
+            sidebar = ", ".join(f'{{ slug: "{s}" }}' for s in ["", *extra_stems])
+            (docs_dir / "astro.config.mjs").write_text(
+                f"export default {{ remarkInternalMdLinks: true, rehypeAccessibleMermaid: true, sidebar: [{sidebar}] }};\n",
+                encoding="utf-8",
+            )
+            idx_md = sl_dir / "index.md"
+            idx_md.write_text(
+                "---\ntitle: Overview\n---\n\n"
+                ':::code-tabs{sync="install"}\n'
+                '```console label="PyPI"\n$ pip install ccnv\n```\n'
+                '```console label="Bioconda"\n$ conda install ccnv\n```\n'
+                ":::\n",
+                encoding="utf-8",
+            )
+            suite = self._new_md_suite(root)
+            suite.starlight_md_files = [idx_md, *extra_files]
+            suite.test_starlight_docs_rendering()
+
+            idx_md.write_text(
+                "---\ntitle: Overview\n---\n\n"
+                ':::code-tabs{sync="install"}\n'
+                "Stray paragraph inside code-tabs.\n\n"
+                '```console label="PyPI"\n$ pip install ccnv\n```\n'
+                ":::\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssertionError, "code-tabs"):
+                suite.test_starlight_docs_rendering()
+
+            idx_md.write_text(
+                "---\ntitle: Overview\n---\n\n:::bogus\nUnknown directive.\n:::\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                AssertionError, "unsupported Starlight directive"
+            ):
+                suite.test_starlight_docs_rendering()
+
     def test_param_tokens_enforce_default_presence_parity(self) -> None:
         """Verify _param_tokens and _runtime_param_tokens distinguish required vs optional parameters."""
 
@@ -696,6 +751,7 @@ console.log(JSON.stringify({{
         for required_dep in (
             "astro-og-canvas",
             "sharp",
+            "starlight-codeblocks",
             "starlight-links-validator",
             "starlight-llms-txt",
             "starlight-pydocs",
@@ -707,6 +763,9 @@ console.log(JSON.stringify({{
             encoding="utf-8"
         )
         for required_token in (
+            "codeblocks(",
+            "linksValidatorExclude",
+            ".scb-deco",
             "starlightLinksValidator(",
             "starlightLlmsTxt(",
             "rawContent: true",
@@ -719,6 +778,11 @@ console.log(JSON.stringify({{
             "collapsed: true",
         ):
             self.assertIn(required_token, astro_cfg)
+        self.assertLess(
+            astro_cfg.index("codeblocks("),
+            astro_cfg.index("starlightPydocs("),
+            "codeblocks() must be registered before starlightPydocs()",
+        )
         self.assertNotIn("starlightPageActions", astro_cfg)
 
         self.assertFalse((self.repo_root / "docs" / "src" / "og-pages.ts").exists())
@@ -748,6 +812,8 @@ console.log(JSON.stringify({{
         self.assertIn(r"\frac{", llms_full)
         self.assertIn("```mermaid\n", llms_full)
         self.assertNotIn("[Section titled", llms_full)
+        self.assertNotIn("scb-deco", llms_full)
+        self.assertNotIn("Copy commands", llms_full)
 
         index_md = (dist / "index.md").read_text(encoding="utf-8")
         self.assertTrue(index_md.startswith("# ccnv\n"))
@@ -775,3 +841,43 @@ console.log(JSON.stringify({{
                 )
                 md_file = dist / alt_hrefs[0].removeprefix("/ccnv/")
                 self.assertTrue(md_file.is_file(), f"{rel} -> missing {alt_hrefs[0]}")
+
+    def test_mermaid_fit_to_screen_and_lightbox_contract(self) -> None:
+        """Verify Mermaid diagrams fit the container without horizontal scroll and load the fullscreen lightbox."""
+        astro_cfg = (self.repo_root / "docs" / "astro.config.mjs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("useMaxWidth: true", astro_cfg)
+        self.assertNotIn("useMaxWidth: false", astro_cfg)
+
+        css = (self.repo_root / "docs" / "src" / "styles" / "custom.css").read_text(
+            encoding="utf-8"
+        )
+        mermaid_rule = re.search(
+            r"\.sl-markdown-content\s+pre\.mermaid\s*\{([^}]+)\}", css
+        )
+        self.assertIsNotNone(mermaid_rule)
+        assert mermaid_rule is not None
+        self.assertNotIn("overflow-x: auto", mermaid_rule.group(1))
+
+        svg_rule = re.search(
+            r"\.sl-markdown-content\s+pre\.mermaid\s+svg\s*\{([^}]+)\}", css
+        )
+        self.assertIsNotNone(svg_rule)
+        assert svg_rule is not None
+        self.assertIn("max-width: 100%", svg_rule.group(1))
+        self.assertNotIn("max-width: none", svg_rule.group(1))
+        self.assertIn(".mermaid-lightbox", css)
+
+        lightbox_script = (
+            self.repo_root / "docs" / "src" / "scripts" / "mermaid-lightbox.ts"
+        )
+        self.assertTrue(lightbox_script.is_file())
+        lightbox_src = lightbox_script.read_text(encoding="utf-8")
+        self.assertNotIn('removeAttribute("id")', lightbox_src)
+        self.assertIn("rewriteClonedSvgIds", lightbox_src)
+        self.assertIn('querySelectorAll("style")', lightbox_src)
+        head_astro = (
+            self.repo_root / "docs" / "src" / "components" / "Head.astro"
+        ).read_text(encoding="utf-8")
+        self.assertIn("mermaid-lightbox.ts", head_astro)

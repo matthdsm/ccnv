@@ -26,10 +26,7 @@ flowchart LR
 - **Schema `2.0.0` Parquet Artifacts**: Sample and reference `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables validated against schema version `2.0.0` before computation.
 - **Stage-Tagged QC & SHA-256 Run Provenance**: Every stage writes `<prefix>.ccnv.<stage>_qc.json` embedding `"run"` provenance (versions, resolved CLI parameters, timing, and role-keyed `inputs` and primary `outputs` with byte sizes and SHA-256 checksums, unless `--no-checksum` writes `"sha256": null`). Cohort `reference` runs add an order-invariant aggregate `"cohort"` digest, and GRCh38 `--plot` `predict` runs record `"bundled:cytoBand_hg38.gz"` and `"bundled:genes_hg38.tsv.gz"` when bundled tracks are auto-loaded; QC JSON files and `.tbi`/`.csi` index sidecars are excluded from `outputs`.
 
-<details>
-<summary>Shared QC JSON <code>run</code> provenance schema (<code>inputs</code>, <code>cohort</code>, and <code>outputs</code>)</summary>
-
-```json
+```json title="run_provenance.json" expandable={16}
 {
   "tool": "<string>",
   "version": "<string>",
@@ -64,8 +61,6 @@ flowchart LR
   }
 }
 ```
-
-</details>
 
 :::caution
 **Human GRCh38 Alternate (`*_alt`) Contigs & Reference Consistency**: Prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware mapper across all control and test samples) for human WGS and cfDNA CNV analysis. Aligning without ALT-awareness against a full GRCh38 build containing `*_alt` scaffolds assigns `MAPQ = 0` across shared sequences in polymorphic loci (`chr6` MHC, `chr19` KIR, `chr17q21.31`), causing depth dropouts under `--min-mapq 1`, whereas `bwa-postalt.js` zeroes primary-contig `MAPQ` on divergent haplotypes while flagging `*_alt` records as supplementary (`0x800`). Because `no_alt` and full GRCh38 builds share identical canonical chromosome lengths, never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` (or pair an ALT-aligned sample with a `--fasta` flat reference), as `MAPQ = 0` troughs produce false-positive deletion calls. Do not pass `--all-contigs` to rescue `*_alt` reads: it bins `*_alt` and decoy scaffolds as independent chromosomes rather than projecting them onto canonical coordinates, distorting super-block scaling, PCA, and off-chromosome prototype matching.
@@ -188,10 +183,7 @@ flowchart TD
 - **Quality Control Report (`<prefix>.ccnv.predict_qc.json`)**: Records sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary`, paired-end `fragmentomics` metrics (`WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`), `prenatal` diagnostics (`sca`, `twin`, fused fetal fractions, `origin_summary`, and analytical LODs when `--mode prenatal`), and `"run"` provenance (`inputs` including `"bundled:..."` entries when GRCh38 tracks are auto-loaded under `--plot`, and primary `outputs`).
 - **Interactive Genome Profile (`<prefix>_plot.html`)**: Self-contained offline Plotly WebGL genome viewer with auto-loaded GRCh38 cytobands (or `--cytobands` override), auto-loaded GRCh38 clinical genes (or `--genes` BED/GTF/GFF3 override; see [Bundled Gene Track Provenance](visualization.md#4-bundled-gene-track-provenance)), synchronized collapsible aberrations table and `<sample>_aberrations.tsv` export, and, in prenatal mode, `FF (Y/A/X/Size)` and `Twin FF (M/F)` status banner, male-fetus `chrY` track (omitted when `fetal_sex == "F"`), fetal fraction reference lines, origin tooltips/columns, and `#9333ea` discordant overlays (see [Visualization Overview](visualization.md)).
 
-<details>
-<summary><code>predict_qc.json</code> output schema</summary>
-
-```json
+```json title="<prefix>.ccnv.predict_qc.json" expandable={18}
 {
   "schema_version": "<string>",
   "mode": "<string>",
@@ -374,5 +366,3 @@ flowchart TD
   }
 }
 ```
-
-</details>

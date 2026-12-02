@@ -8,11 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Citation Metadata & Citing Guides**: Added CFF 1.2.0 `CITATION.cff` (synced automatically on releases via `pixi run bump-version`) alongside Citation sections with BibTeX and Zenodo DOI in `README.md` and the documentation site.
 - **Structured Run Provenance & `extract` QC JSON**: Every stage QC JSON now embeds a `"run"` block recording tool/core/schema versions, resolved parameters (including defaults), and timing. Added QC JSON output to `ccnv extract` and its Galaxy wrapper.
 - **SHA-256 Input/Output Fingerprints**: Added streaming SHA-256 input and output fingerprints inside every stage QC JSON `"run"` block. Exposed `--checksum / --no-checksum` across all CLI commands and Galaxy tools.
 
 ### Changed
 
+- **Interactive Code Blocks & Fit-to-Screen Mermaid Diagrams**: Coupled `starlight-codeblocks` with `starlight-pydocs` (API hover cards, code tabs, fill-in placeholders, and expandable schemas) and fit Mermaid diagrams to screen width with a fullscreen click-to-expand overlay.
 - **Stage-Tagged QC JSON Filenames**: Renamed QC JSON outputs across the CLI and Galaxy wrappers to `<prefix>.ccnv.<stage>_qc.json` (`extract`, `reference`, `ref_qc`, `predict`) so outputs self-identify without prefix collisions.
 - **Astro Starlight Documentation Site (#32)**: Migrated documentation from Zensical to Astro Starlight with static API reference pages, build-time link validation, `llms.txt` indexes, and a `docs` Pixi environment.
 - **Galaxy ToolShed Compliance**: Updated Galaxy tool definitions for ToolShed publishing and added an isolated `galaxy` Pixi environment with `planemo`.
