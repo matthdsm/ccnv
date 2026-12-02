@@ -11,7 +11,7 @@ flowchart LR
     A -.->|ccnv predict| G["Prediction Artifacts (BED.gz, VCF.gz, QC.json, HTML)"]
     C["Control BAMs / CRAMs"] -->|ccnv extract| D["Control Parquets (<ctrl>.ccnv)"]
     D -->|ccnv reference| E["Reference Parquet (<reference>.ccnv)"]
-    D -->|ccnv reference| H["Reference QC (<reference>_qc.json)"]
+    D -->|ccnv reference| H["Reference QC (<reference>.ccnv.reference_qc.json / ref_qc.json)"]
     F["Reference FASTA"] -.->|"ccnv reference (flat)"| E
     E -->|ccnv ref-qc| H
     B -->|ccnv predict| G
@@ -31,7 +31,7 @@ flowchart LR
 
 ## 1. `extract`
 
-`ccnv extract` streams alignments per contig through the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`), applies deterministic read filters, and writes `<prefix>.ccnv`. Paired-end proper pairs are binned by fragment midpoint (`TLEN > 0`), whereas single-end and deduplicated `TLEN == 0` reads are binned by 0-based `reference_start`.
+`ccnv extract` streams alignments per contig through the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`), applies deterministic read filters, and writes `<prefix>.ccnv` alongside `<prefix>.ccnv.extract_qc.json` (read counters, fragmentomics summary, and structured `"run"` provenance). Paired-end proper pairs are binned by fragment midpoint (`TLEN > 0`), whereas single-end and deduplicated `TLEN == 0` reads are binned by 0-based `reference_start`.
 
 Each bin stores `count`, `paired_count`, `frag_len_sum`, `short_frag_count` ($[80, 150]\text{ bp}$), `endpoint_count`, `frag_gc_sum`, and 24 fixed-edge variable-width (`20 bp`, `10 bp`, `50 bp`, and `201 bp`) fragment length bands `frag_bands`. Sample-level `ccnv.fragmentomics` metadata records insert-size landmarks, a 571-bin fragment length histogram, and 256-element 5' 4-mer end-motif counts, while `effective_reads_examined`, `effective_reads_kept`, `autosomal_reads_kept`, and `sex_reads_kept` track counts across binned target contigs.
 
@@ -52,7 +52,7 @@ flowchart TD
     LayoutFilter --> Stream["Stream reads via Rust ccnv._core"]
     Stream --> Filter["Filter reads & increment QC counters"]
     Filter --> Binning["Vectorized dyad midpoint & 24-band fragmentomic binning"]
-    Binning --> WriteParquet["Write <prefix>.ccnv (SAMPLE_SCHEMA 2.0.0)"]
+    Binning --> WriteParquet["Write <prefix>.ccnv & <prefix>.ccnv.extract_qc.json"]
 ```
 
 - **Read Filter Precedence**: Reads are checked in order: `filter_unmapped`, `filter_no_start`, `filter_secondary`, `filter_supplementary`, `filter_duplicate`, `filter_improper_pair`, `filter_mapq`. The first failing check increments its QC counter and drops the read.
@@ -88,7 +88,7 @@ flowchart TD
     PrenatalCheck -- Yes --> FitPrenatal["Fit Poisson MSY FFY, coarsened 100 kb FFA, forward RX, & 24-band Fisher weighting"]
     PrenatalCheck -- No --> WriteRef["Write <prefix>.ccnv (REFERENCE_SCHEMA 2.0.0)"]
     FitPrenatal --> WriteRef
-    WriteRef --> WriteQC["Write <prefix>_qc.json (unless --no-qc-report)"]
+    WriteRef --> WriteQC["Write <prefix>.ccnv.reference_qc.json (unless --no-qc-report)"]
 ```
 
 - **In-Memory Rebinning**: Control samples extracted at a finer resolution are coarsened to `--bin-size` when contig lengths match; upsampling finer than the sample bin size raises `BinCompatibilityError`. Integer-multiple coarsening uses a vectorized `np.add.reduceat` path across all 7 channels, whereas non-nested grids redistribute `count` via mass-conserving cumulative knot interpolation, zero fragmentomic channels, and strip `ccnv.fragmentomics` metadata.
@@ -98,7 +98,7 @@ flowchart TD
 
 ## 3. `ref-qc`
 
-Evaluates reference usability from dimension-normalized prototype distance distributions (`mean_distance` divided by $\sqrt{\max(P + C, 1)}$), masked bin fractions, and sex-signal contig coverage, writing `<prefix>_qc.json` and emitting a summary verdict (`PASS`, `WARN`, `FAIL`) to `stderr`.
+Evaluates reference usability from dimension-normalized prototype distance distributions (`mean_distance` divided by $\sqrt{\max(P + C, 1)}$), masked bin fractions, and sex-signal contig coverage, writing `<prefix>.ccnv.ref_qc.json` (with structured `"run"` provenance) and emitting a summary verdict (`PASS`, `WARN`, `FAIL`) to `stderr`.
 
 - **Autosomal / Female Branches**: `FAIL` if no unmasked bins exist or `std_of_means > 10.0`; `WARN` if `std_of_means > 2.0`, outlier bins exceed `1.0%`, or low-prototype bins (`p_low > 0.005`) exceed `0.5%`.
 - **Male Branch**: Evaluates `mean_of_means > 10.0` (`FAIL`) or `mean_of_means > 2.0` (`WARN`) instead of `std_of_means` to allow bimodal `chrX`/`chrY` distance distributions, alongside `n_unmasked == 0` (`FAIL`), outlier and low-prototype warnings (`p_low > 0.005`), and sex-signal contig checks (`FAIL` if unmasked `chrY` bins `< 5%`, usable unmasked `chrY` bins `< 20%` — including `0%` — or normalized mean distance `> 100.0`; `WARN` if usable unmasked bins `< 50%` or normalized mean distance `> 5.0`).
@@ -112,7 +112,7 @@ Evaluates reference usability from dimension-normalized prototype distance distr
 ### Prenatal Analysis Workflow (`--mode prenatal`)
 
 - **Fetal Fraction Estimation & Fusion**: Evaluates `FFY`, `FFX`, `FFA` (with adjusted uncertainty scaling via `effective_ffa_sigma`), and `FF_size`, then combines concordant estimators into `active_ff` via heavy-tailed ($t_4$) precision-weighted regression.
-- **Sex Chromosomes & Twins**: Normalizes `chrX` against the diploid `XX` (`female_sex`) reference branch, classifies singleton sex-chromosome aneuploidies (`XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`, `DISCORDANT_MIXED`) via a joint 4-channel sex-chromosome classifier, and evaluates 2-fetus twin sex composition (`FF`, `FM`, `MM`, `twin_probability`, `male_ff`, `female_ff`) via `classify_twin_pregnancy` (recording both `sca` and `twin` in `<prefix>_qc.json`).
+- **Sex Chromosomes & Twins**: Normalizes `chrX` against the diploid `XX` (`female_sex`) reference branch, classifies singleton sex-chromosome aneuploidies (`XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`, `DISCORDANT_MIXED`) via a joint 4-channel sex-chromosome classifier, and evaluates 2-fetus twin sex composition (`FF`, `FM`, `MM`, `twin_probability`, `male_ff`, `female_ff`) via `classify_twin_pregnancy` (recording both `sca` and `twin` in `<prefix>.ccnv.predict_qc.json`).
 - **Male-Fetus `chrY` Normalization**: Normalizes male-fetus (`fetal_sex == "M"`) $5\text{ kb}$ clean MSY `chrY` bins from `prenatal_ffy` against an FF-calibrated 1-copy Poisson baseline via `normalize_prenatal_chry`, anchoring to `male_ff` bounded by `active_ff` (or intact $80\text{ kb}$ MSY blocks when sub-blocks diverge) in `("F", "M")` twins and omitting `chrY` when `fetal_sex == "F"`.
 - **Discordance & Origin Classification**: Annotates segments with expected ratios, implied fetal fractions, and discordance flags (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, `SUPER_FETAL_RATIO`), then calls biological origin (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE` when max posterior $\lt 0.80$, calibrated to single-fetus and expected twin fetal fractions when `gestation == "twin"`) using a 5-state joint depth and fragment-length origin classifier.
 
@@ -128,7 +128,7 @@ flowchart TD
     IterativeMask --> SegEngine["Pre-split euchromatic arm blocks & segment with compiled Rust PELT + mBIC"]
     SegEngine --> CallEvents["Aggregate precision-weighted segment Z-scores & evaluate integer CN Bayes factors"]
     CallEvents --> PrenatalAnnot["4-channel SCA, active_ff fusion & 5-state origin classifier (if --mode prenatal)"]
-    PrenatalAnnot --> Outputs["Write bgzipped/tabix BED & VCFv4.2 + _qc.json + interactive HTML plot via Rust ccnv._core"]
+    PrenatalAnnot --> Outputs["Write bgzipped/tabix BED & VCFv4.2 + .ccnv.predict_qc.json + interactive HTML plot via Rust ccnv._core"]
 ```
 
 ### Precision Weighting, Segmentation & Calling
@@ -143,5 +143,5 @@ flowchart TD
 
 - **BED & VCF Deliverables**: Single-pass Rust `ccnv._core` writers (`noodles-bgzf`, `noodles-tabix`, `noodles-csi`) emit natural-sorted, bgzip-compressed, `.tbi`/`.csi`-indexed `.bed.gz` and `.vcf.gz` files (`_bins`, `_segments`, `_calls`).
 - **Prenatal Segment Columns & VCF Tags**: In prenatal mode (including `prenatal_ffy` `chrY` records when `fetal_sex == "M"`), `_segments.bed.gz` and `_calls.bed.gz` append `expected_ratio`, `implied_ff`, `discordant`, `discordance_reason`, `frag_short_ratio`, `frag_llr_size`, and `origin_call`. Both `_segments.vcf.gz` and `_calls.vcf.gz` add `INFO` tags (`DISCORDANT`, `DISC_REASON`, `FRAG_SHORT_R`, `FRAG_LLR`, `ORIGIN`, `MOSAIC_FRAC`), `FORMAT` fields (`EXP_LOG2R`, `IMPLIED_FF`), and header metadata (`##fetalSex`, `##fetalFraction`, `##scaCall`).
-- **Quality Control Report (`<prefix>_qc.json`)**: Records predicted `sex`, `lambda_gc`, sample fragmentomic metrics (`paired_end`, `total_paired_fragments`, `chromatosome_mode_bp`, `core_shoulder_bp`, `sizing_shift_bp`, `self_referenced_peak_ratio`, `dinucleosome_fraction`, `high_mw_fraction`, `helical_10bp_amplitude`, `motif_diversity_score`), `WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`, and prenatal `sca`, `twin`, `gestation`, `fetal_sexes`, `male_ff`, `female_ff`, `twin_confidence`, `origin_summary`, `lod_ff_35mb`, and `lod_ff_3mb`.
+- **Quality Control Report (`<prefix>.ccnv.predict_qc.json`)**: Records structured `"run"` provenance, predicted `sex`, `lambda_gc`, sample fragmentomic metrics (`paired_end`, `total_paired_fragments`, `chromatosome_mode_bp`, `core_shoulder_bp`, `sizing_shift_bp`, `self_referenced_peak_ratio`, `dinucleosome_fraction`, `high_mw_fraction`, `helical_10bp_amplitude`, `motif_diversity_score`), `WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`, and prenatal `sca`, `twin`, `gestation`, `fetal_sexes`, `male_ff`, `female_ff`, `twin_confidence`, `origin_summary`, `lod_ff_35mb`, and `lod_ff_3mb`.
 - **Interactive Genome Profile (`<prefix>_plot.html`)**: Self-contained offline Plotly WebGL genome viewer with auto-loaded GRCh38 cytobands (or `--cytobands` override), auto-loaded GRCh38 clinical genes (or `--genes` BED/GTF/GFF3 override; see [Bundled Gene Track Provenance](visualization.md#4-bundled-gene-track-provenance)), synchronized collapsible aberrations table and `<sample>_aberrations.tsv` export, and, in prenatal mode, `FF (Y/A/X/Size)` and `Twin FF (M/F)` status banner, male-fetus `chrY` track (omitted when `fetal_sex == "F"`), fetal fraction reference lines, origin tooltips/columns, and `#9333ea` discordant overlays (see [Visualization Overview](visualization.md)).

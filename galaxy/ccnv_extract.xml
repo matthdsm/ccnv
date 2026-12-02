@@ -65,14 +65,21 @@
     </inputs>
     <outputs>
         <data name="sample_parquet" format="parquet" from_work_dir="out_sample.ccnv" label="${tool.name} on ${on_string}: Sample Parquet (.ccnv)"/>
+        <data name="qc_json" format="json" from_work_dir="out_sample.ccnv.extract_qc.json" label="${tool.name} on ${on_string}: Extract QC JSON"/>
     </outputs>
     <tests>
-        <test expect_num_outputs="1">
+        <test expect_num_outputs="2">
             <param name="alignment" value="sample.bam" ftype="bam"/>
             <param name="bin_size" value="5000"/>
             <output name="sample_parquet" ftype="parquet">
                 <assert_contents>
                     <has_size min="200"/>
+                </assert_contents>
+            </output>
+            <output name="qc_json" ftype="json">
+                <assert_contents>
+                    <has_text text="core_version"/>
+                    <has_text text="read_metrics"/>
                 </assert_contents>
             </output>
         </test>
@@ -92,6 +99,7 @@ Paired-end proper pairs are assigned by their fragment dyad midpoint (``TLEN > 0
 **Outputs**
 
 - **Sample Parquet (.ccnv)**: Compact coordinate-free sample sketch ready for ``ccnv reference`` or ``ccnv predict``.
+- **Extract QC JSON**: Structured read-counting, fragmentomics, and run-provenance JSON report (``<prefix>.ccnv.extract_qc.json``).
     ]]></help>
     <expand macro="citations"/>
 </tool>

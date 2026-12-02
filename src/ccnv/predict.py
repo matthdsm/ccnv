@@ -75,10 +75,12 @@ from ccnv.models import (
     SampleBuffers,
     SchemaError,
     SegmentResult,
+    qc_json_path,
     reconstruct_sample_grid,
     unique_dictionary_contigs,
 )
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
+from ccnv.qc.sample import resolve_run_metadata
 from ccnv.report import write_outputs
 from ccnv.report._common import partition_contig_runs
 from ccnv.report.vcf import _validate_vcf_sample_name
@@ -397,21 +399,9 @@ def run(config: PredictConfig) -> PredictionOutputs:
             raise PredictError(str(err)) from err
         prenatal_result = replace(prenatal_result, lod_metrics=lod_metrics)
 
-    qc_json_path = Path(f"{config.prefix}_qc.json")
+    qc_json = qc_json_path(config.prefix, "predict")
     try:
-        write_predict_qc_json(
-            qc_json_path,
-            build_predict_qc_payload(
-                mode=config.mode,
-                sample_table=raw_sample,
-                segments=segments,
-                prenatal_result=prenatal_result,
-                bin_results=bin_results,
-                sex=inputs.sex,
-                sample_name=config.prefix.name or "SAMPLE",
-            ),
-        )
-        return write_outputs(
+        outputs = write_outputs(
             prefix=config.prefix,
             bins=bin_results,
             segments=segments,
@@ -426,8 +416,22 @@ def run(config: PredictConfig) -> PredictionOutputs:
             ratio_threshold=config.ratio_threshold,
             prenatal_result=prenatal_result,
             mode=config.mode,
-            qc_json_path=qc_json_path,
+            qc_json_path=qc_json,
         )
+        write_predict_qc_json(
+            qc_json,
+            build_predict_qc_payload(
+                mode=config.mode,
+                sample_table=raw_sample,
+                segments=segments,
+                prenatal_result=prenatal_result,
+                bin_results=bin_results,
+                sex=inputs.sex,
+                sample_name=config.prefix.name or "SAMPLE",
+                run=resolve_run_metadata("predict", config),
+            ),
+        )
+        return outputs
     except OSError as err:
         raise PredictError(
             f"failed to write prediction outputs for {config.prefix}: {err}"

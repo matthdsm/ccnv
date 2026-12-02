@@ -117,10 +117,28 @@ class SexBranch(StrEnum):
     male = "male"
 
 
+QCStage = Literal["extract", "reference", "ref-qc", "predict"]
+
+_QC_STAGE_SUFFIX: Final[dict[QCStage, str]] = {
+    "extract": ".ccnv.extract_qc.json",
+    "reference": ".ccnv.reference_qc.json",
+    "ref-qc": ".ccnv.ref_qc.json",
+    "predict": ".ccnv.predict_qc.json",
+}
+
+
 def parquet_path(prefix: Path) -> Path:
     """Canonical sample or reference Parquet path for a CLI prefix."""
 
     return Path(f"{prefix}.ccnv")
+
+
+def qc_json_path(prefix: Path | str, stage: QCStage) -> Path:
+    """Canonical stage-tagged QC JSON path for a CLI prefix."""
+    suffix = _QC_STAGE_SUFFIX.get(stage)
+    if suffix is None:
+        raise ValueError(f"unsupported QC stage: {stage!r}")
+    return Path(f"{prefix}{suffix}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,10 +352,12 @@ __all__ = [
     "AnalysisMode",
     "ExtractConfig",
     "PredictConfig",
+    "QCStage",
     "ReadFilters",
     "ReferenceConfig",
     "ReferenceQCConfig",
     "SexBranch",
     "available_cpu_count",
     "parquet_path",
+    "qc_json_path",
 ]

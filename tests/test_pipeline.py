@@ -275,7 +275,7 @@ class TestInstalledPipelineContract(unittest.TestCase):
             )
             for seg in called_segs:
                 self.assertGreater(min(seg.end, 800) - max(seg.start, 400), 0, seg)
-            self.assertTrue((root / "reference_qc.json").is_file())
+            self.assertTrue((root / "reference.ccnv.reference_qc.json").is_file())
             for bed_p in (outputs.bins_bed, outputs.segments_bed, outputs.calls_bed):
                 self.assertTrue(bed_p.is_file())
                 self.assertTrue(Path(f"{bed_p}.tbi").is_file())
@@ -494,7 +494,7 @@ class TestReferencePublishedCrams(unittest.TestCase):
                 )
                 self.assertEqual(qc_res.exit_code, 0, qc_res.output)
                 qc_json = json.loads(
-                    Path(f"{qc_pfx}_qc.json").read_text(encoding="utf-8")
+                    Path(f"{qc_pfx}.ccnv.ref_qc.json").read_text(encoding="utf-8")
                 )
                 expected_entry = pf.require_dict(ref_truth, key)
                 self.assertEqual(
@@ -542,13 +542,13 @@ class TestPredictPublishedCrams(unittest.TestCase):
             ):
                 self.assertTrue(Path(f"{pred_pfx}{stem}.gz").is_file())
                 self.assertTrue(Path(f"{pred_pfx}{stem}.gz.tbi").is_file())
-            for sfx in ("_plot.html", "_qc.json"):
+            for sfx in ("_plot.html", ".ccnv.predict_qc.json"):
                 self.assertTrue(Path(f"{pred_pfx}{sfx}").is_file())
             for sfx in ("_bins.vcf.gz", "_bins.vcf.gz.tbi"):
                 self.assertFalse(Path(f"{pred_pfx}{sfx}").exists())
 
             qc_data = json.loads(
-                Path(f"{pred_pfx}_qc.json").read_text(encoding="utf-8")
+                Path(f"{pred_pfx}.ccnv.predict_qc.json").read_text(encoding="utf-8")
             )
             self.assertEqual(qc_data["mode"], "germline")
             self.assertEqual(qc_data["schema_version"], "2.0.0")
@@ -713,7 +713,7 @@ class TestStreamingBamPipeline(unittest.TestCase):
             self.assertEqual(res.exit_code, 0, res.output)
             self.assertTrue(Path(f"{out_pfx}_bins.bed.gz").is_file())
             self.assertTrue(Path(f"{out_pfx}_segments.bed.gz").is_file())
-            self.assertTrue(Path(f"{out_pfx}_qc.json").is_file())
+            self.assertTrue(Path(f"{out_pfx}.ccnv.predict_qc.json").is_file())
             self.assertEqual(list((tmp_path / "pred").glob("*.ccnv")), [])
 
 
@@ -777,7 +777,7 @@ class TestEndToEndCalibration(unittest.TestCase):
         target_cram = root / "target.cram"
         _bam_to_cram(target_bam, target_cram, fasta)
 
-        cls.qc_path = root / "pred_bam_qc.json"
+        cls.qc_path = root / "pred_bam.ccnv.predict_qc.json"
         for attr, aln, tag in (
             ("pred_bam", target_bam, "pred_bam"),
             ("pred_cram", target_cram, "pred_cram"),

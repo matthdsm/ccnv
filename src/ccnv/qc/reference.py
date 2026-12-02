@@ -6,7 +6,7 @@ import logging
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 import pyarrow as pa
@@ -20,6 +20,7 @@ from ccnv.models import (
     BRANCH_PRENATAL_AUTOSOMAL,
     BRANCH_PRENATAL_FFY,
     NUM_PROTOTYPES_PER_BIN,
+    SCHEMA_VERSION,
     ReferenceMetadata,
     ReferenceQCError,
     ReferenceQCOutputs,
@@ -27,6 +28,7 @@ from ccnv.models import (
     canonical_dictionary_array,
     decode_dictionary_contigs,
     fixed_size_list_to_numpy,
+    qc_json_path,
 )
 from ccnv.qc.sample import write_qc_json
 from ccnv.stats.neighbors import compute_loco_prototype_support
@@ -436,6 +438,8 @@ def run_reference_qc_on_table(
     reference_path: Path | None = None,
     write_json: bool = True,
     emit_stderr: bool = True,
+    stage: Literal["reference", "ref-qc"] = "reference",
+    run: Mapping[str, object] | None = None,
 ) -> ReferenceQCOutputs:
     """Analyze an in-memory or loaded reference table, evaluate verdict, and write JSON."""
     raw_meta = table.schema.metadata
@@ -553,10 +557,11 @@ def run_reference_qc_on_table(
         }
 
     json_path: Path | None = (
-        Path(f"{prefix}_qc.json") if (prefix is not None and write_json) else None
+        qc_json_path(prefix, stage) if (prefix is not None and write_json) else None
     )
 
     qc_data: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
         "overall_verdict": overall_verdict,
         "worst_severity": worst,
         "messages": messages,
@@ -592,6 +597,8 @@ def run_reference_qc_on_table(
         qc_data["prenatal"] = prenatal_qc
     if reference_path is not None:
         qc_data["reference_path"] = str(reference_path)
+    if run is not None:
+        qc_data["run"] = dict(run)
 
     if json_path is not None:
         write_reference_qc_json(json_path, qc_data)

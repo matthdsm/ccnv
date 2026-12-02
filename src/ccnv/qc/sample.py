@@ -1,16 +1,28 @@
-"""Sample-level read counting, quality control summary assembly, and atomic JSON writing."""
+"""Sample-level read counting, quality control summary assembly, run provenance, and atomic JSON writing."""
 
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, fields, is_dataclass
+from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
-from typing import Final
+from time import perf_counter
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 
 from ccnv.io.parquet import write_text_atomic
+from ccnv.models.config import QCStage
+
+if TYPE_CHECKING:
+    import pyarrow as pa
+
+    from ccnv.models.metadata import FragmentomicsMetadata
 
 QC_COUNTERS: Final[tuple[str, ...]] = (
     "reads_seen",
@@ -32,19 +44,30 @@ QC_COUNTERS: Final[tuple[str, ...]] = (
 
 __all__ = [
     "QC_COUNTERS",
+    "build_extract_qc_payload",
+    "build_run_metadata",
     "build_sample_qc",
     "empty_qc",
+    "resolve_run_metadata",
+    "run_provenance_scope",
     "sanitize_qc_payload",
+    "summarize_fragmentomics_qc",
     "write_qc_json",
 ]
 
 
 def sanitize_qc_payload(value: object) -> object:
-    """Recursively convert NumPy scalars and non-finite floats to JSON-safe types."""
+    """Recursively convert NumPy scalars, Enums, Paths, dataclasses, and non-finite floats to JSON-safe types."""
     if isinstance(value, Mapping):
         return {str(k): sanitize_qc_payload(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [sanitize_qc_payload(v) for v in value]
+    if isinstance(value, Enum):
+        return sanitize_qc_payload(value.value)
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            f.name: sanitize_qc_payload(getattr(value, f.name)) for f in fields(value)
+        }
     if isinstance(value, float):
         return round(value, 6) if math.isfinite(value) else None
     if isinstance(value, np.floating):
@@ -59,10 +82,155 @@ def sanitize_qc_payload(value: object) -> object:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class _RunScope:
+    command: QCStage
+    base_run: dict[str, object]
+    started: float
+
+
+_ACTIVE_RUN: ContextVar[_RunScope | None] = ContextVar("_ccnv_active_run", default=None)
+
+
+def build_run_metadata(
+    *,
+    command: QCStage,
+    parameters: Mapping[str, object],
+    argv: Sequence[str] | None = None,
+    loglevel: str | None = None,
+    started_at: str | None = None,
+    duration_s: float | None = None,
+) -> dict[str, object]:
+    """Build structured JSON run provenance metadata including tool, core, and schema versions."""
+    from ccnv import __version__
+    from ccnv._core import CORE_VERSION
+    from ccnv.models.metadata import SCHEMA_VERSION
+
+    payload: dict[str, object] = {
+        "tool": "ccnv",
+        "version": __version__,
+        "core_version": CORE_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "command": command,
+        "parameters": dict(parameters),
+    }
+    if argv is not None:
+        payload["argv"] = [str(tok) for tok in argv]
+    if loglevel is not None:
+        payload["loglevel"] = str(loglevel)
+    if started_at is not None:
+        payload["started_at"] = started_at
+    if duration_s is not None:
+        payload["duration_s"] = round(float(duration_s), 6)
+    return payload
+
+
+@contextmanager
+def run_provenance_scope(
+    *,
+    command: QCStage,
+    parameters: Mapping[str, object],
+    argv: Sequence[str],
+    loglevel: str,
+) -> Iterator[dict[str, object]]:
+    """Bind active CLI run provenance so stages write complete metadata in a single atomic pass."""
+    started_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    base_run = build_run_metadata(
+        command=command,
+        parameters=parameters,
+        argv=argv,
+        loglevel=loglevel,
+        started_at=started_at,
+    )
+    token = _ACTIVE_RUN.set(
+        _RunScope(command=command, base_run=base_run, started=perf_counter())
+    )
+    try:
+        yield base_run
+    finally:
+        _ACTIVE_RUN.reset(token)
+
+
+def resolve_run_metadata(
+    command: QCStage,
+    config: object,
+    *,
+    exclude: Sequence[str] = (),
+) -> dict[str, object]:
+    """Return active CLI provenance with live duration, or fall back to dataclass config metadata."""
+    active = _ACTIVE_RUN.get()
+    if active is not None and active.command == command:
+        return {
+            **active.base_run,
+            "duration_s": round(perf_counter() - active.started, 6),
+        }
+    if not is_dataclass(config) or isinstance(config, type):
+        raise TypeError(f"expected a dataclass instance, got {type(config).__name__}")
+    excluded = set(exclude)
+    params = {
+        f.name: getattr(config, f.name)
+        for f in fields(config)
+        if f.name not in excluded
+    }
+    return build_run_metadata(
+        command=command,
+        parameters=params,
+        started_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    )
+
+
 def write_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:
     """Atomically write a sanitized QC mapping to a JSON file via sibling temp replacement."""
     sanitized = sanitize_qc_payload(dict(payload))
     return write_text_atomic(path, json.dumps(sanitized, indent=2) + "\n")
+
+
+def summarize_fragmentomics_qc(
+    frag_meta: FragmentomicsMetadata | None,
+) -> dict[str, object] | None:
+    """Summarize sample-level fragmentomics landmarks and pre-analytical warnings for QC JSON."""
+    if frag_meta is None:
+        return None
+    return {
+        "paired_end": frag_meta.paired_end,
+        "total_paired_fragments": int(frag_meta.total_paired_fragments),
+        "chromatosome_mode_bp": float(frag_meta.chromatosome_mode_bp),
+        "core_shoulder_bp": float(frag_meta.core_shoulder_bp),
+        "sizing_shift_bp": float(frag_meta.sizing_shift_bp),
+        "self_referenced_peak_ratio": float(frag_meta.self_referenced_peak_ratio),
+        "dinucleosome_fraction": float(frag_meta.dinucleosome_fraction),
+        "high_mw_fraction": float(frag_meta.high_mw_fraction),
+        "helical_10bp_amplitude": float(frag_meta.helical_10bp_amplitude),
+        "motif_diversity_score": float(frag_meta.motif_diversity_score),
+        "warnings": (
+            ["WARN_HIGH_LEUKOCYTE_DNA"] if frag_meta.high_mw_fraction > 0.05 else []
+        ),
+    }
+
+
+def build_extract_qc_payload(
+    table: pa.Table,
+    *,
+    sample_name: str | None = None,
+    run: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Construct structured QC metrics for an extract stage invocation."""
+    from ccnv.models.metadata import SCHEMA_VERSION, SampleMetadata
+
+    meta = SampleMetadata.from_table(table)
+    payload: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "sample": sample_name or "SAMPLE",
+        "bin_size": int(meta.bin_size),
+        "paired_end": bool(meta.paired_end),
+        "contigs": len(meta.contig_lengths),
+        "num_bins": int(table.num_rows),
+        "read_metrics": dict(meta.qc),
+        "fragmentomics": summarize_fragmentomics_qc(meta.fragmentomics),
+    }
+    if run is not None:
+        payload["run"] = dict(run)
+    return payload
 
 
 def empty_qc() -> dict[str, int]:

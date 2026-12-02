@@ -62,6 +62,7 @@ from ccnv.models import (
     parquet_path,
 )
 from ccnv.qc.reference import run_reference_qc_on_table
+from ccnv.qc.sample import resolve_run_metadata
 from ccnv.stats import (
     build_exogenous_covariate_basis,
     build_whitened_subspace_features,
@@ -137,6 +138,8 @@ def run(config: ReferenceConfig) -> Path:
                 reference_path=path,
                 write_json=True,
                 emit_stderr=True,
+                stage="reference",
+                run=resolve_run_metadata("reference", config, exclude=("entries",)),
             )
         except (ReferenceQCError, OSError) as err:
             raise ReferenceError(str(err)) from err

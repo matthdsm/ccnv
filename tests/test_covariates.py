@@ -278,7 +278,7 @@ class TestEndToEndCovariatePipeline(unittest.TestCase):
             self.assertTrue(model_meta["mappability_corrected"])
             self.assertAlmostEqual(float(model_meta["min_mappability"]), 0.5)
 
-            with open(root / "ref_cov_qc.json", encoding="utf-8") as f:
+            with open(root / "ref_cov.ccnv.reference_qc.json", encoding="utf-8") as f:
                 qc_json = json.load(f)
             self.assertTrue(qc_json["parameters"]["gc_corrected"])
             self.assertTrue(qc_json["parameters"]["mappability_corrected"])

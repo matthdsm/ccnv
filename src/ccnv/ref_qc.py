@@ -12,6 +12,7 @@ from ccnv.models import (
     SchemaError,
 )
 from ccnv.qc.reference import run_reference_qc_on_table
+from ccnv.qc.sample import resolve_run_metadata
 
 __all__ = ["ReferenceQCError", "run_reference_qc"]
 
@@ -38,6 +39,8 @@ def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
             reference_path=ref_path,
             write_json=True,
             emit_stderr=True,
+            stage="ref-qc",
+            run=resolve_run_metadata("ref-qc", config),
         )
     except OSError as error:
         raise ReferenceQCError(

@@ -641,7 +641,9 @@ class TestGalaxyToolSuite(unittest.TestCase):
             ) as vcf_h:
                 self.assertTrue(vcf_h.readline().startswith("##fileformat=VCFv4.2"))
             pred_qc = json.loads(
-                (pred_work / "out_pred_qc.json").read_text(encoding="utf-8")
+                (pred_work / "out_pred.ccnv.predict_qc.json").read_text(
+                    encoding="utf-8"
+                )
             )
             self.assertIn("sex", pred_qc)
             self.assertIn(

@@ -668,7 +668,7 @@ class TestReferenceSampleExpansion(unittest.TestCase):
             ref_path = _write_reference(root / "my_ref.ccnv")
             result = CliRunner().invoke(app, ["ref-qc", str(ref_path)])
             self.assertEqual(result.exit_code, 0, result.output)
-            expected_json = root / "my_ref_qc.json"
+            expected_json = root / "my_ref.ccnv.ref_qc.json"
             self.assertTrue(expected_json.is_file())
             self.assertIn("Reference QC: PASS", result.output)
 
@@ -681,7 +681,7 @@ class TestReferenceSampleExpansion(unittest.TestCase):
                 app, ["ref-qc", str(ref_path), "--prefix", str(custom_prefix)]
             )
             self.assertEqual(result.exit_code, 0, result.output)
-            expected_json = root / "custom_report_qc.json"
+            expected_json = root / "custom_report.ccnv.ref_qc.json"
             self.assertTrue(expected_json.is_file())
 
     def test_cli_predict_vcf_flags(self) -> None:

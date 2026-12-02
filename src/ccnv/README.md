@@ -69,10 +69,10 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 
 - [`__init__.py`](./__init__.py): Top-level public API exporting `run_extract`, `run_reference`, `run_reference_qc`, `run_predict`, configuration dataclasses (`ExtractConfig`, `ReferenceConfig`, `ReferenceQCConfig`, `PredictConfig`, `ReadFilters`), stage exceptions (`AlignmentError`, `ExtractError`, `ReferenceError`, `ReferenceQCError`, `PredictError`), and `__version__`.
 - [`cli.py:app`](./cli.py): Typer CLI application hosting `extract`, `reference`, `ref-qc`, and `predict`.
-- [`extract.py:run`](./extract.py) (`run_extract`): Streams BAM/CRAM alignments across contigs, accumulates 7-channel counts and fragmentomics, and writes sample `.ccnv` Parquet.
-- [`reference.py:run`](./reference.py) (`run_reference`): Builds cohort or flat FASTA germline and prenatal reference `.ccnv` Parquet tables and writes `<prefix>_qc.json`.
-- [`ref_qc.py:run_reference_qc`](./ref_qc.py): Audits reference `.ccnv` Parquet tables, prints usability verdicts to `stderr`, and writes `<prefix>_qc.json`.
-- [`predict.py:run`](./predict.py) (`run_predict`): Executes single-sample normalization, PCA projection, compiled Rust PELT segmentation, BLUE scoring, Bayes factor calling, prenatal/fragmentomic annotation, BED/VCF/HTML reporting, and `<prefix>_qc.json` serialization.
+- [`extract.py:run`](./extract.py) (`run_extract`): Streams BAM/CRAM alignments across contigs, accumulates 7-channel counts and fragmentomics, and writes sample `.ccnv` Parquet plus `<prefix>.ccnv.extract_qc.json`.
+- [`reference.py:run`](./reference.py) (`run_reference`): Builds cohort or flat FASTA germline and prenatal reference `.ccnv` Parquet tables and writes `<prefix>.ccnv.reference_qc.json`.
+- [`ref_qc.py:run_reference_qc`](./ref_qc.py): Audits reference `.ccnv` Parquet tables, prints usability verdicts to `stderr`, and writes `<prefix>.ccnv.ref_qc.json`.
+- [`predict.py:run`](./predict.py) (`run_predict`): Executes single-sample normalization, PCA projection, compiled Rust PELT segmentation, BLUE scoring, Bayes factor calling, prenatal/fragmentomic annotation, BED/VCF/HTML reporting, and `<prefix>.ccnv.predict_qc.json` serialization.
 
 ## Invariants
 
@@ -88,7 +88,7 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 
 - [`extract.py`](./extract.py) & [`io/alignments.py`](./io/alignments.py): Stream BAM/CRAM handles via compiled Rust `ccnv._core`.
 - [`features/cohort.py:load_and_assemble_cohort`](./features/cohort.py) & [`io/parquet.py`](./io/parquet.py): Spawn worker threads during parallel cohort streaming (spilling to temporary `np.memmap` files above `max_batch_memory_mb`) and write Zstandard-compressed Parquet files.
-- [`reference.py`](./reference.py), [`ref_qc.py`](./ref_qc.py), & [`predict.py`](./predict.py): Atomically write `<prefix>_qc.json` payloads via [`qc/sample.py:write_qc_json`](./qc/sample.py) and emit reference QC usability verdicts to `sys.stderr`.
+- [`extract.py`](./extract.py), [`reference.py`](./reference.py), [`ref_qc.py`](./ref_qc.py), & [`predict.py`](./predict.py): Atomically write stage-tagged `<prefix>.ccnv.<stage>_qc.json` payloads with embedded `"run"` provenance via [`qc/sample.py:write_qc_json`](./qc/sample.py) and emit reference QC usability verdicts to `sys.stderr`.
 - [`report/__init__.py:write_outputs`](./report/__init__.py) & [`report/html.py:render_genome_plot`](./report/html.py): Atomically write single-pass bgzipped/tabix-indexed BED and VCF deliverables via `ccnv._core` and standalone HTML viewer `<prefix>_plot.html`.
 
 ## Verification

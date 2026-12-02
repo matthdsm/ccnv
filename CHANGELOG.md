@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Structured Run Provenance in QC JSON, Rust `CORE_VERSION` & `extract` QC Output**: Exported compiled Rust crate version `ccnv._core.CORE_VERSION` (`env!("CARGO_PKG_VERSION")`), embedded a structured `"run"` provenance object (`tool`, `version`, `core_version`, `schema_version`, `command`, `argv`, `loglevel`, resolved `parameters` including all defaults captured dynamically from `ctx.params`, `started_at`, `duration_s`) in every stage's QC JSON report (and logged tool/core/schema versions plus parameters on `--loglevel DEBUG`), added `<prefix>.ccnv.extract_qc.json` output to `ccnv extract` (including the `qc_json` output dataset in `galaxy/ccnv_extract.xml`), and added dynamic CLI provenance contract tests (`tests/test_cli_provenance.py`) ensuring all future CLI subcommands and options are captured automatically.
+
 ### Changed
 
+- **Stage-Tagged QC JSON Filenames (`<prefix>.ccnv.<stage>_qc.json`)**: Renamed QC JSON outputs across all CLI stages and Galaxy wrappers (`ccnv_extract.xml`, `ccnv_reference.xml`, `ccnv_ref_qc.xml`, `ccnv_predict.xml`) to `<prefix>.ccnv.extract_qc.json`, `<prefix>.ccnv.reference_qc.json`, `<prefix>.ccnv.ref_qc.json`, and `<prefix>.ccnv.predict_qc.json` via `qc_json_path` so outputs are self-identifying by tool and stage without collision on default prefixes.
 - **Astro Starlight & `starlight-pydocs` Documentation Site (#32)**: Migrated the documentation site from Zensical to an Astro Starlight workspace under `docs/` ([docs/astro.config.mjs](docs/astro.config.mjs), [docs/package.json](docs/package.json)) with static API extraction and Sphinx cross-reference inventories via `starlight-pydocs` and Griffe, machine-readable `llms.txt` indexes (`starlight-llms-txt`) and raw `.md` page endpoints, offline `og:image` share cards (`astro-og-canvas`), build-time link/anchor validation (`starlight-links-validator`), and Pixi `docs` tasks (`nodejs` + `griffe`).
 - **Galaxy ToolShed Publishing Metadata, Test Fixtures & `galaxy` Pixi Environment**: Made existing galaxy tool definition `toolshed` compliant and added an isolated `galaxy` Pixi environment containing `planemo`.
 

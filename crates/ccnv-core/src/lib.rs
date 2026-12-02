@@ -95,6 +95,7 @@ impl ContigLookup {
 fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     let frag_edges = PyTuple::new(py, FRAG_BAND_EDGES_ARR)?;
     let gc_edges = PyTuple::new(py, GC_QUANTILE_EDGES_ARR)?;
+    m.add("CORE_VERSION", env!("CARGO_PKG_VERSION"))?;
     m.add("FRAG_BAND_EDGES", frag_edges)?;
     m.add("GC_QUANTILE_EDGES", gc_edges)?;
 

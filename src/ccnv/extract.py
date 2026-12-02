@@ -30,9 +30,15 @@ from ccnv.models import (
     SampleMetadata,
     SchemaError,
     parquet_path,
+    qc_json_path,
     select_layout,
 )
-from ccnv.qc.sample import build_sample_qc
+from ccnv.qc.sample import (
+    build_extract_qc_payload,
+    build_sample_qc,
+    resolve_run_metadata,
+    write_qc_json,
+)
 from ccnv.stats.fragmentomics import estimate_sample_landmarks
 
 logger = logging.getLogger(__name__)
@@ -237,6 +243,21 @@ def run(config: ExtractConfig) -> None:
         output,
         size_kb,
     )
+    qc_path = qc_json_path(config.prefix, "extract")
+    try:
+        write_qc_json(
+            qc_path,
+            build_extract_qc_payload(
+                table,
+                sample_name=config.prefix.name or "SAMPLE",
+                run=resolve_run_metadata("extract", config),
+            ),
+        )
+    except OSError as err:
+        raise ExtractError(
+            f"failed to write extract QC report {qc_path}: {err}"
+        ) from err
+    logger.debug("wrote extract QC report to %s", qc_path)
 
 
 run_extract: Final = run
