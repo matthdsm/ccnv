@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 
 _STARLIGHT_ADMONITION_TYPES: frozenset[str] = frozenset(
-    {"note", "tip", "caution", "danger"}
+    {"note", "tip", "caution", "danger", "code-tabs"}
 )
 _LINK_DEST_WITH_TITLE_RE = re.compile(
     r'^(\S+?)(?:\s+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\([^)\n]*\)))?$'
@@ -446,19 +446,19 @@ class TestDocsMarkdown(unittest.TestCase):
                 )
 
             lines = no_fences.splitlines()
-            in_admonition = False
+            active_directive: str | None = None
             open_line = 0
             for idx, line in enumerate(lines, 1):
                 stripped_line = line.strip()
                 if stripped_line.startswith(":::"):
                     rest = stripped_line[3:].strip()
-                    if not in_admonition:
+                    if active_directive is None:
                         if not rest:
                             errors.append(
                                 f"{rel}:{idx} unexpected closing ':::' without open directive"
                             )
                         else:
-                            kind = rest.split("[", 1)[0].strip()
+                            kind = re.split(r"[\[{]", rest, maxsplit=1)[0].strip()
                             if kind not in _STARLIGHT_ADMONITION_TYPES:
                                 errors.append(
                                     f"{rel}:{idx} unsupported Starlight directive ':::{kind}' "
@@ -468,7 +468,7 @@ class TestDocsMarkdown(unittest.TestCase):
                                 errors.append(
                                     f"{rel}:{idx} missing blank line before ':::{kind}' directive"
                                 )
-                            in_admonition = True
+                            active_directive = kind
                             open_line = idx
                     else:
                         if rest:
@@ -479,8 +479,12 @@ class TestDocsMarkdown(unittest.TestCase):
                             errors.append(
                                 f"{rel}:{idx} missing blank line after closing ':::'"
                             )
-                        in_admonition = False
-            if in_admonition:
+                        active_directive = None
+                elif active_directive == "code-tabs" and stripped_line:
+                    errors.append(
+                        f"{rel}:{idx} prose inside ':::code-tabs' directive fails starlight-codeblocks build"
+                    )
+            if active_directive is not None:
                 errors.append(f"{rel}:{open_line} unclosed Starlight ':::' directive")
 
             masked = self._mask_non_math_code(body)

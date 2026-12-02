@@ -7,10 +7,7 @@ description: Command-line options, defaults, input requirements, outputs, and ex
 
 Every command accepts `-h`/`--help`, `-v`/`--version`, `--checksum / --no-checksum` (default `--checksum`), and `--loglevel` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`; default `WARNING`). Each stage writes a self-identifying JSON QC report (`<prefix>.ccnv.extract_qc.json`, `<prefix>.ccnv.reference_qc.json`, `<prefix>.ccnv.ref_qc.json`, or `<prefix>.ccnv.predict_qc.json`) containing an embedded `"run"` provenance block with tool/Rust/schema versions, resolved parameters (including defaults), execution timing, and role-keyed input/output file sizes and SHA-256 digests (`--no-checksum` skips hashing and writes `"sha256": null`); `--loglevel DEBUG` also logs version metadata and resolved parameters to `stderr`. See [Pipeline Architecture](pipeline.md) for stage details.
 
-<details>
-<summary>Shared <code>run</code> provenance schema across stage QC JSON reports</summary>
-
-```json
+```json title="run_provenance.json" expandable={16}
 {
   "tool": "<string>",
   "version": "<string>",
@@ -46,13 +43,11 @@ Every command accepts `-h`/`--help`, `-v`/`--version`, `--checksum / --no-checks
 }
 ```
 
-</details>
-
 ## `extract`
 
 Stream a BAM or CRAM alignment into binned sample Parquet sketches (`<prefix>.ccnv`) and `<prefix>.ccnv.extract_qc.json` using the compiled Rust `ccnv._core` scanner, binning paired-end proper pairs by dyad midpoint (`TLEN > 0`) and single-end reads by 0-based `reference_start`. Populates per-bin `count`, `paired_count`, `frag_len_sum`, `short_frag_count`, `endpoint_count`, `frag_gc_sum`, and 24 fixed-edge variable-width (`20 bp`, `10 bp`, `50 bp`, and `201 bp`) fragment length bands `frag_bands` along with `ccnv.qc` and `ccnv.fragmentomics` Parquet metadata. Single-threaded extraction streams sequentially without an index; multi-threaded tile extraction requires an existing `.bai`/`.csi`/`.crai` index.
 
-```console
+```console placeholder="ALIGNMENT,PREFIX"
 ccnv extract ALIGNMENT [--prefix PREFIX] [options]
 ```
 
@@ -88,10 +83,7 @@ flowchart LR
     F --> G["<prefix>.ccnv (Schema 2.0.0) & <prefix>.ccnv.extract_qc.json"]
 ```
 
-<details>
-<summary><code>extract_qc.json</code> output schema</summary>
-
-```json
+```json title="<prefix>.ccnv.extract_qc.json" expandable={16}
 {
   "schema_version": "<string>",
   "sample": "<string>",
@@ -165,13 +157,11 @@ flowchart LR
 }
 ```
 
-</details>
-
 ## `reference`
 
 Build a reference model from a cohort of control sample `.ccnv` files described by a root-list YAML/JSON samplesheet, or a flat uniform-depth model from a single FASTA file when no control cohort is available.
 
-```console
+```console placeholder="SAMPLESHEET.yaml,GENOME.fa,PREFIX"
 ccnv reference --samplesheet SAMPLESHEET.yaml --prefix PREFIX [options]
 ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 ```
@@ -211,10 +201,7 @@ flowchart LR
     F --> G["<prefix>.ccnv & <prefix>.ccnv.reference_qc.json"]
 ```
 
-<details>
-<summary><code>reference_qc.json</code> output schema</summary>
-
-```json
+```json title="<prefix>.ccnv.reference_qc.json" expandable={16}
 {
   "schema_version": "<string>",
   "overall_verdict": "<string>",
@@ -322,13 +309,11 @@ flowchart LR
 }
 ```
 
-</details>
-
 ## `ref-qc`
 
 Check reference quality metrics and branch usability verdicts (`PASS`, `WARN`, `FAIL`) on an existing reference `.ccnv` file, writing `<prefix>.ccnv.ref_qc.json` (including a `prenatal` summary block for prenatal references) and printing a summary verdict to `stderr`.
 
-```console
+```console placeholder="REFERENCE,PREFIX"
 ccnv ref-qc REFERENCE [--prefix PREFIX] [options]
 ```
 
@@ -345,7 +330,7 @@ ccnv ref-qc REFERENCE [--prefix PREFIX] [options]
 
 Normalize a sample against a reference model, segment with compiled Rust PELT change-point detection and a modified BIC penalty, score segments with precision-weighted Z-scores adjusted for neighboring-bin correlation, and call integer copy-number events via Bayes factors ($CN \in \{0, 1, 2, 3, 4+\}$).
 
-```console
+```console placeholder="SAMPLE,REFERENCE,PREFIX"
 ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 ```
 
@@ -384,10 +369,7 @@ Prediction outputs:
 - `<prefix>.ccnv.predict_qc.json`: Structured QC report covering predicted sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary`, paired-end `fragmentomics` metrics (`WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`), `prenatal` diagnostics (`null` in germline mode; fetal fraction estimators, `sca`, `twin`, `origin_summary`, and analytical LODs in prenatal mode), and `"run"` provenance (`inputs` including `"bundled:..."` entries when GRCh38 cytobands/genes are auto-loaded under `--plot`, and `outputs` listing generated deliverables while excluding QC JSON and `.tbi`/`.csi` index sidecars).
 - `<prefix>_plot.html`: Self-contained offline Plotly WebGL genome-wide copy-number profile (embedding bundled `plotly-gl2d-2.35.2.min.js.gz` with zero external CDN requests) featuring pan/zoom, coordinate/cytoband/gene-symbol search, configurable Z-score and $\log_2$ ratio threshold color-coding, cytoband ideogram track (auto-populated from bundled GRCh38 cytobands when canonical contig lengths match `hg38`, or overridden via `--cytobands`), synchronized bottom clinical `Genes` track (auto-populated from bundled GRCh38 ClinGen + GenCC clinical genes or overridden via `--genes`, with zoom-adaptive gene symbol labels at $\le 250\text{ Mb}$), collapsible bottom aberrations table (with `Genes` column, sortable headers, filter pills, click-row locus zoom, and offline `<sample>_aberrations.tsv` export), and, in `prenatal` mode, prenatal status banner (`FF (Y/A/X/Size)`, displaying the resolved twin sex pair such as `Twins (F/M)` when `gestation == "twin"` and per-sex `Twin FF (M/F)` when both `male_ff` and `female_ff` are available), male-fetus `chrY` profile when `fetal_sex == "M"` (omitted when `fetal_sex == "F"`), fetal fraction reference lines, fragmentomic origin hover and table columns, and high-contrast purple `#9333ea` discordant segment overlays. See [Visualization Overview](visualization.md) (including [Bundled Gene Track Provenance](visualization.md#4-bundled-gene-track-provenance)) for track details and provenance.
 
-<details>
-<summary><code>predict_qc.json</code> output schema</summary>
-
-```json
+```json title="<prefix>.ccnv.predict_qc.json" expandable={18}
 {
   "schema_version": "<string>",
   "mode": "<string>",
@@ -570,8 +552,6 @@ Prediction outputs:
   }
 }
 ```
-
-</details>
 
 ```mermaid
 flowchart LR

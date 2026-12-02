@@ -190,6 +190,61 @@ class TestStarlightDocsPlugins(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 suite.test_starlight_docs_rendering()
 
+    def test_starlight_code_tabs_directive_validation(self) -> None:
+        """Verify :::code-tabs directives with attributes pass while prose inside code-tabs or unknown directives fail."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            docs_dir = root / "docs"
+            sl_dir = docs_dir / "src" / "content" / "docs"
+            sl_dir.mkdir(parents=True)
+            (docs_dir / "src" / "rehype-accessible-mermaid.mjs").write_text(
+                "export function rehypeAccessibleMermaid() {}\n", encoding="utf-8"
+            )
+            (docs_dir / "src" / "remark-internal-md-links.mjs").write_text(
+                "export function remarkInternalMdLinks() {}\n", encoding="utf-8"
+            )
+            extra_stems = [f"extra_{idx}" for idx in range(5)]
+            extra_files = [sl_dir / f"{stem}.md" for stem in extra_stems]
+            for extra in extra_files:
+                extra.write_text("---\ntitle: Extra\n---\n\nText.\n", encoding="utf-8")
+            sidebar = ", ".join(f'{{ slug: "{s}" }}' for s in ["", *extra_stems])
+            (docs_dir / "astro.config.mjs").write_text(
+                f"export default {{ remarkInternalMdLinks: true, rehypeAccessibleMermaid: true, sidebar: [{sidebar}] }};\n",
+                encoding="utf-8",
+            )
+            idx_md = sl_dir / "index.md"
+            idx_md.write_text(
+                "---\ntitle: Overview\n---\n\n"
+                ':::code-tabs{sync="install"}\n'
+                '```console label="PyPI"\n$ pip install ccnv\n```\n'
+                '```console label="Bioconda"\n$ conda install ccnv\n```\n'
+                ":::\n",
+                encoding="utf-8",
+            )
+            suite = self._new_md_suite(root)
+            suite.starlight_md_files = [idx_md, *extra_files]
+            suite.test_starlight_docs_rendering()
+
+            idx_md.write_text(
+                "---\ntitle: Overview\n---\n\n"
+                ':::code-tabs{sync="install"}\n'
+                "Stray paragraph inside code-tabs.\n\n"
+                '```console label="PyPI"\n$ pip install ccnv\n```\n'
+                ":::\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssertionError, "code-tabs"):
+                suite.test_starlight_docs_rendering()
+
+            idx_md.write_text(
+                "---\ntitle: Overview\n---\n\n:::bogus\nUnknown directive.\n:::\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                AssertionError, "unsupported Starlight directive"
+            ):
+                suite.test_starlight_docs_rendering()
+
     def test_param_tokens_enforce_default_presence_parity(self) -> None:
         """Verify _param_tokens and _runtime_param_tokens distinguish required vs optional parameters."""
 
