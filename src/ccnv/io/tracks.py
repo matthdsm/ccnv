@@ -38,12 +38,15 @@ from ccnv.models import (
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BUNDLED_HG38_CYTOBANDS_RESOURCE",
     "load_cytobands_track",
     "load_default_cytobands_track",
     "load_gc_track",
     "load_mappability_track",
     "read_fasta_contigs",
 ]
+
+BUNDLED_HG38_CYTOBANDS_RESOURCE: Final[str] = "cytoBand_hg38.gz"
 
 _MAX_N_FRACTION: Final[float] = 0.5
 
@@ -642,7 +645,9 @@ def _load_bundled_hg38_cytobands() -> tuple[
     Mapping[str, tuple[Cytoband, ...]], Mapping[str, int], ContigLookup
 ]:
     """Load and index the bundled UCSC GRCh38 cytoband table once per process."""
-    resource = importlib.resources.files("ccnv.io").joinpath("cytoBand_hg38.gz")
+    resource = importlib.resources.files("ccnv.io").joinpath(
+        BUNDLED_HG38_CYTOBANDS_RESOURCE
+    )
     try:
         with (
             resource.open("rb") as raw_stream,

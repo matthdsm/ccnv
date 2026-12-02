@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.resources
 import json
 import math
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, is_dataclass
@@ -47,6 +50,10 @@ __all__ = [
     "build_extract_qc_payload",
     "build_run_metadata",
     "build_sample_qc",
+    "compute_cohort_fingerprint",
+    "compute_file_fingerprint",
+    "compute_file_fingerprints",
+    "compute_resource_fingerprint",
     "empty_qc",
     "resolve_run_metadata",
     "run_provenance_scope",
@@ -151,32 +158,142 @@ def run_provenance_scope(
         _ACTIVE_RUN.reset(token)
 
 
+def _measure_file(path: Path | str, *, checksum: bool) -> tuple[int, str | None]:
+    target = Path(path)
+    size_bytes = int(target.stat().st_size)
+    if not checksum:
+        return size_bytes, None
+    with target.open("rb") as fh:
+        digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    return size_bytes, digest
+
+
+def compute_file_fingerprint(
+    path: Path | str,
+    *,
+    checksum: bool = True,
+    display_path: str | None = None,
+) -> dict[str, object]:
+    """Return path, byte size, and optional full-file SHA-256 hex digest for a file."""
+    size_bytes, digest = _measure_file(path, checksum=checksum)
+    return {
+        "path": display_path if display_path is not None else str(Path(path)),
+        "size_bytes": size_bytes,
+        "sha256": digest,
+    }
+
+
+def compute_resource_fingerprint(
+    package: str,
+    resource: str,
+    *,
+    checksum: bool = True,
+) -> dict[str, object]:
+    """Return bundled resource identifier, byte size, and optional SHA-256 hex digest."""
+    raw = importlib.resources.files(package).joinpath(resource).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest() if checksum else None
+    return {
+        "path": f"bundled:{resource}",
+        "size_bytes": len(raw),
+        "sha256": digest,
+    }
+
+
+def compute_file_fingerprints(
+    files: Mapping[str, Path | str],
+    *,
+    checksum: bool = True,
+    threads: int = 1,
+) -> dict[str, dict[str, object]]:
+    """Compute file fingerprints for a named mapping while preserving key order."""
+    items = list(files.items())
+    if not items:
+        return {}
+    if checksum and threads > 1 and len(items) > 1:
+        with ThreadPoolExecutor(max_workers=min(threads, len(items))) as executor:
+            results = list(
+                executor.map(
+                    lambda item: compute_file_fingerprint(item[1], checksum=True),
+                    items,
+                )
+            )
+        return {key: result for (key, _), result in zip(items, results, strict=True)}
+    return {
+        key: compute_file_fingerprint(path, checksum=checksum) for key, path in items
+    }
+
+
+def compute_cohort_fingerprint(
+    paths: Sequence[Path | str],
+    *,
+    checksum: bool = True,
+    threads: int = 1,
+) -> dict[str, object]:
+    """Compute order-invariant cohort file count, total byte size, and aggregate SHA-256."""
+    if not paths:
+        return {
+            "count": 0,
+            "total_size_bytes": 0,
+            "sha256": hashlib.sha256(b"").hexdigest() if checksum else None,
+        }
+    if checksum and threads > 1 and len(paths) > 1:
+        with ThreadPoolExecutor(max_workers=min(threads, len(paths))) as executor:
+            measurements = list(
+                executor.map(lambda p: _measure_file(p, checksum=True), paths)
+            )
+    else:
+        measurements = [_measure_file(p, checksum=checksum) for p in paths]
+    total_bytes = sum(size for size, _ in measurements)
+    if not checksum:
+        agg_digest: str | None = None
+    else:
+        digests = [digest for _, digest in measurements if digest is not None]
+        agg_digest = hashlib.sha256(
+            "\n".join(sorted(digests)).encode("ascii")
+        ).hexdigest()
+    return {
+        "count": len(paths),
+        "total_size_bytes": total_bytes,
+        "sha256": agg_digest,
+    }
+
+
 def resolve_run_metadata(
     command: QCStage,
     config: object,
     *,
     exclude: Sequence[str] = (),
+    inputs: Mapping[str, object] | None = None,
+    outputs: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Return active CLI provenance with live duration, or fall back to dataclass config metadata."""
     active = _ACTIVE_RUN.get()
     if active is not None and active.command == command:
-        return {
+        payload: dict[str, object] = {
             **active.base_run,
             "duration_s": round(perf_counter() - active.started, 6),
         }
-    if not is_dataclass(config) or isinstance(config, type):
-        raise TypeError(f"expected a dataclass instance, got {type(config).__name__}")
-    excluded = set(exclude)
-    params = {
-        f.name: getattr(config, f.name)
-        for f in fields(config)
-        if f.name not in excluded
-    }
-    return build_run_metadata(
-        command=command,
-        parameters=params,
-        started_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-    )
+    else:
+        if not is_dataclass(config) or isinstance(config, type):
+            raise TypeError(
+                f"expected a dataclass instance, got {type(config).__name__}"
+            )
+        excluded = set(exclude)
+        params = {
+            f.name: getattr(config, f.name)
+            for f in fields(config)
+            if f.name not in excluded
+        }
+        payload = build_run_metadata(
+            command=command,
+            parameters=params,
+            started_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        )
+    if inputs is not None:
+        payload["inputs"] = dict(inputs)
+    if outputs is not None:
+        payload["outputs"] = dict(outputs)
+    return payload
 
 
 def write_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:
