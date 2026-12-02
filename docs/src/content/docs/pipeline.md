@@ -1,4 +1,7 @@
-# Pipeline Architecture
+---
+title: Pipeline Architecture
+description: Data flow, coordinate contracts, and pipeline stages for ccnv
+---
 
 `ccnv` runs copy-number variation (CNV) analysis across four stages: [`extract`](#1-extract) (bins alignments into sample Parquet sketches), [`reference`](#2-reference) (builds cohort or flat FASTA reference models), [`ref-qc`](#3-ref-qc) (audits reference quality), and [`predict`](#4-predict) (normalizes coverage against prototype graphs, segments with compiled Rust PELT change-point solvers, and calls copy-number aberrations).
 
@@ -22,8 +25,9 @@ flowchart LR
 - **Canonical Filtering**: By default, `ccnv` keeps canonical chromosomes (`1` to `22`, `X`, `Y`) and skips mitochondrial, decoy, random, unplaced, ALT, and EBV contigs. Pass `--all-contigs` to include every header contig.
 - **Schema `2.0.0` Parquet Artifacts**: Sample and reference `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables validated against schema version `2.0.0` before computation.
 
-!!! warning
-    **Human GRCh38 Alternate (`*_alt`) Contigs & Reference Consistency**: Prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware mapper across all control and test samples) for human WGS and cfDNA CNV analysis. Aligning without ALT-awareness against a full GRCh38 build containing `*_alt` scaffolds assigns `MAPQ = 0` across shared sequences in polymorphic loci (`chr6` MHC, `chr19` KIR, `chr17q21.31`), causing depth dropouts under `--min-mapq 1`, whereas `bwa-postalt.js` zeroes primary-contig `MAPQ` on divergent haplotypes while flagging `*_alt` records as supplementary (`0x800`). Because `no_alt` and full GRCh38 builds share identical canonical chromosome lengths, never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` (or pair an ALT-aligned sample with a `--fasta` flat reference), as `MAPQ = 0` troughs produce false-positive deletion calls. Do not pass `--all-contigs` to rescue `*_alt` reads: it bins `*_alt` and decoy scaffolds as independent chromosomes rather than projecting them onto canonical coordinates, distorting super-block scaling, PCA, and off-chromosome prototype matching.
+:::caution
+**Human GRCh38 Alternate (`*_alt`) Contigs & Reference Consistency**: Prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware mapper across all control and test samples) for human WGS and cfDNA CNV analysis. Aligning without ALT-awareness against a full GRCh38 build containing `*_alt` scaffolds assigns `MAPQ = 0` across shared sequences in polymorphic loci (`chr6` MHC, `chr19` KIR, `chr17q21.31`), causing depth dropouts under `--min-mapq 1`, whereas `bwa-postalt.js` zeroes primary-contig `MAPQ` on divergent haplotypes while flagging `*_alt` records as supplementary (`0x800`). Because `no_alt` and full GRCh38 builds share identical canonical chromosome lengths, never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` (or pair an ALT-aligned sample with a `--fasta` flat reference), as `MAPQ = 0` troughs produce false-positive deletion calls. Do not pass `--all-contigs` to rescue `*_alt` reads: it bins `*_alt` and decoy scaffolds as independent chromosomes rather than projecting them onto canonical coordinates, distorting super-block scaling, PCA, and off-chromosome prototype matching.
+:::
 
 ## 1. `extract`
 

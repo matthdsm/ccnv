@@ -76,6 +76,10 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("polars-runtime-compat; platform_machine == 'x86_64'", proj_deps)
         self.assertNotIn("polars-runtime-compat", pixi_deps)
         self.assertIn("polars-runtime-compat", linux64_deps)
+        root_tasks = set(pyproject["tool"]["pixi"]["tasks"])
+        docs_tasks = set(pyproject["tool"]["pixi"]["feature"]["docs"]["tasks"])
+        self.assertEqual(root_tasks & docs_tasks, set())
+        self.assertTrue({"docs-install", "docs-build", "docs-serve"} <= docs_tasks)
 
         proj_urls = pyproject["project"].get("urls", {})
         for url_key in (
@@ -137,7 +141,7 @@ class TestPackagingContracts(unittest.TestCase):
             wheel_steps.index("Build wheel"),
         )
 
-        for doc_rel in ("README.md", "docs/index.md"):
+        for doc_rel in ("README.md", "docs/src/content/docs/index.md"):
             doc_txt = (self.repo_root / doc_rel).read_text(encoding="utf-8")
             self.assertIn("https://img.shields.io/pypi/v/ccnv.svg", doc_txt)
             self.assertIn("https://zenodo.org/badge/github/1340649924.svg", doc_txt)
@@ -145,6 +149,16 @@ class TestPackagingContracts(unittest.TestCase):
             self.assertIn("### PyPI (pip / uv)", doc_txt)
             self.assertIn("pip install ccnv", doc_txt)
             self.assertIn("uv tool install ccnv", doc_txt)
+
+        docs_wf = (self.repo_root / ".github/workflows/docs.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("actions/checkout@v7", docs_wf)
+        self.assertIn("actions/cache@v6", docs_wf)
+        self.assertIn("actions/upload-pages-artifact@v5", docs_wf)
+        self.assertIn("actions/deploy-pages@v5", docs_wf)
+        self.assertIn("path: docs/dist", docs_wf)
+        self.assertNotIn("path: site", docs_wf)
 
     def test_tracked_files_readable_and_obsolete_schemas_removed(self) -> None:
         from ccnv.io.parquet import write_text_atomic
@@ -205,12 +219,14 @@ class TestPackagingContracts(unittest.TestCase):
             hashlib.sha256(genes_res.read_bytes()).hexdigest(),
             prov["bundle_sha256"],
         )
-        vis_doc = (self.repo_root / "docs" / "visualization.md").read_text(
-            encoding="utf-8"
-        )
+        vis_doc = (
+            self.repo_root / "docs" / "src" / "content" / "docs" / "visualization.md"
+        ).read_text(encoding="utf-8")
         self.assertIn("## 4. Bundled Gene Track Provenance", vis_doc)
         self.assertIn(str(prov["bundle_sha256"]), vis_doc)
         self.assertFalse((self.repo_root / "docs" / "gene_provenance.md").exists())
+        self.assertFalse((self.repo_root / "zensical.toml").exists())
+        self.assertFalse((self.repo_root / "docs" / "api.md").exists())
 
         git_bin = shutil.which("git")
         if git_bin is not None and (self.repo_root / ".git").exists():
@@ -219,14 +235,28 @@ class TestPackagingContracts(unittest.TestCase):
                 "src/ccnv/io/genes_hg38.tsv.gz",
                 "src/ccnv/io/genes_hg38_provenance.json",
                 "src/ccnv/report/templates/gene_track.js",
-                "docs/visualization.md",
+                "docs/package.json",
+                "docs/package-lock.json",
+                "docs/astro.config.mjs",
+                "docs/src/content/docs/visualization.md",
             ):
                 proc = subprocess.run(
-                    [git_bin, "check-ignore", "-q", tracked_rel],
+                    [git_bin, "check-ignore", "--no-index", "-q", tracked_rel],
                     cwd=self.repo_root,
                     check=False,
                 )
                 self.assertEqual(proc.returncode, 1, msg=tracked_rel)
+            for ignored_rel in (
+                "docs/dist/ignore-probe",
+                "docs/node_modules/ignore-probe",
+                "docs/.astro/ignore-probe",
+            ):
+                proc = subprocess.run(
+                    [git_bin, "check-ignore", "--no-index", "-q", ignored_rel],
+                    cwd=self.repo_root,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=ignored_rel)
 
     def test_bundled_plotly_gz_resource_packaged_inside_ccnv_report(self) -> None:
         for mod in (report_mod, html_mod):
@@ -338,8 +368,10 @@ class TestRepositoryCodebaseContracts(unittest.TestCase):
             ".cache",
             "__pycache__",
             ".venv",
+            "node_modules",
+            ".astro",
         }
-        checked_suffixes = {".py", ".rs", ".j2", ".js", ".css"}
+        checked_suffixes = {".py", ".rs", ".j2", ".js", ".mjs", ".ts", ".css"}
         long_files: list[tuple[str, int]] = []
 
         for root, dirnames, filenames in os.walk(self.repo_root):
@@ -367,24 +399,32 @@ class TestRepositoryCodebaseContracts(unittest.TestCase):
         assert_violations: list[tuple[str, int]] = []
         type_ignore_violations: list[tuple[str, int, str]] = []
 
-        for base_dir in ("src", "scripts"):
-            for py_path in (self.repo_root / base_dir).glob("**/*.py"):
-                rel_path = str(py_path.relative_to(self.repo_root))
-                text = py_path.read_text(encoding="utf-8")
-                for idx, line in enumerate(text.splitlines(), start=1):
-                    if "# type: ignore" in line:
-                        type_ignore_violations.append((rel_path, idx, line.strip()))
+        ast_skip_dirs = {"__pycache__", "node_modules", "dist", ".astro"}
+        py_targets: list[Path] = []
+        for base_dir in ("src", "scripts", "docs"):
+            for root_dir, dirnames, filenames in os.walk(self.repo_root / base_dir):
+                dirnames[:] = sorted(d for d in dirnames if d not in ast_skip_dirs)
+                for fname in sorted(filenames):
+                    if fname.endswith(".py"):
+                        py_targets.append(Path(root_dir) / fname)
 
-                tree = ast.parse(text, filename=str(py_path))
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Assert):
-                        assert_violations.append((rel_path, node.lineno))
-                    elif isinstance(node, ast.ImportFrom) and node.module == "typing":
-                        for alias in node.names:
-                            if alias.name == "Any":
-                                any_violations.append((rel_path, node.lineno))
-                            elif alias.name == "cast":
-                                cast_violations.append((rel_path, node.lineno))
+        for py_path in py_targets:
+            rel_path = str(py_path.relative_to(self.repo_root))
+            text = py_path.read_text(encoding="utf-8")
+            for idx, line in enumerate(text.splitlines(), start=1):
+                if "# type: ignore" in line:
+                    type_ignore_violations.append((rel_path, idx, line.strip()))
+
+            tree = ast.parse(text, filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assert):
+                    assert_violations.append((rel_path, node.lineno))
+                elif isinstance(node, ast.ImportFrom) and node.module == "typing":
+                    for alias in node.names:
+                        if alias.name == "Any":
+                            any_violations.append((rel_path, node.lineno))
+                        elif alias.name == "cast":
+                            cast_violations.append((rel_path, node.lineno))
 
         self.assertEqual(
             any_violations,

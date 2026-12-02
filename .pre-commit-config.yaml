@@ -14,7 +14,7 @@ repos:
         types_or: [python, pyi]
       - id: docs-markdown-contracts
         name: docs and API markdown contracts
-        entry: pytest -q tests/test_docs_markdown.py
+        entry: pytest -q tests/test_docs_markdown.py tests/test_api_docs_contracts.py tests/test_starlight_docs_plugins.py
         language: system
         pass_filenames: false
-        types_or: [python, pyi, markdown, toml]
+        files: ^(docs/|scripts/|src/|tests/|.*\.md$|pyproject\.toml$)

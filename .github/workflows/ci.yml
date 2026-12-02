@@ -36,12 +36,19 @@ jobs:
           fi
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
+          environments: default docs
           cache: true
           frozen: true
+      - uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-docs-${{ runner.os }}-${{ hashFiles('docs/package-lock.json') }}
+          restore-keys: |
+            npm-docs-${{ runner.os }}-
       - run: pixi run lint
+      - run: pixi run docs-build
       - run: pixi run test
       - run: pixi run hooks
-      - run: pixi run docs-build
 
   docker:
     needs: checks

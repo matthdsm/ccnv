@@ -266,6 +266,7 @@ class BranchQCStatus:
         return self.data[key]
 
     def get(self, key: str, default: object = None) -> object:
+        """Return branch QC metric `key` if present, otherwise `default`."""
         return self.data.get(key, default)
 
 

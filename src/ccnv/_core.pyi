@@ -9,7 +9,10 @@ from numpy.typing import NDArray
 from ccnv.models.results import ScanAlignmentResult as _ScanAlignmentResult
 
 FRAG_BAND_EDGES: tuple[int, ...]
+"""25 integer fragment-length boundaries defining the 24 variable-width bands in `[30, 601)`."""
+
 GC_QUANTILE_EDGES: tuple[float, ...]
+"""9 GC-fraction breakpoints `(0.0, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.65, 1.0)` defining 8 sub-bin GC quantile bands."""
 
 __all__ = [
     "FRAG_BAND_EDGES",
@@ -28,11 +31,33 @@ def pelt_weighted_l2(
     penalty: float,
     min_size: int = 2,
     jump: int = 1,
-) -> list[int]: ...
+) -> list[int]:
+    """Run compiled Rust weighted L2 PELT change-point segmentation.
+
+    Args:
+        signal: ``(N, 2)`` float64 matrix of ``(values, weights)``.
+        penalty: Per-changepoint penalty constant (e.g. mBIC).
+        min_size: Minimum segment length in bins.
+        jump: Candidate breakpoint stride in bins.
+
+    Returns:
+        Sorted 0-based right-endpoint breakpoints ending at ``N`` (or ``[]`` when ``N == 0``).
+    """
+
 def read_alignment_header(
     path: str,
     fasta_path: str | None = None,
-) -> list[tuple[str, int]]: ...
+) -> list[tuple[str, int]]:
+    """Read ordered ``(contig_name, contig_length)`` pairs from a BAM or CRAM header.
+
+    Args:
+        path: Filesystem path to the BAM or CRAM alignment file.
+        fasta_path: Optional reference FASTA path when required by CRAM headers.
+
+    Returns:
+        Ordered list of ``(contig_name, contig_length)`` tuples from the alignment header.
+    """
+
 def scan_alignment_bins(
     path: str,
     contigs: Sequence[tuple[str, int]],
@@ -48,19 +73,46 @@ def scan_alignment_bins(
     exclude_secondary: bool = True,
     exclude_supplementary: bool = True,
     exclude_unmapped: bool = True,
-) -> _ScanAlignmentResult: ...
-def read_fasta_contigs_core(fasta_path: str) -> list[tuple[str, int]]: ...
+) -> _ScanAlignmentResult:
+    """Stream BAM/CRAM reads sequentially or across parallel 50 Mb indexed tiles.
+
+    Args:
+        path: Filesystem path to the BAM or CRAM file.
+        contigs: Ordered target ``(contig_name, contig_length)`` pairs to bin.
+        bin_size: Fixed genomic window width in base pairs.
+        min_mapq: Minimum mapping quality threshold.
+        require_proper_pair: Require SAM proper-pair flag for paired-end dyad midpoint binning.
+        threads: Worker thread budget for parallel tile scanning and decompression.
+        fasta_path: Reference FASTA path (required for CRAM decoding and fragment GC).
+        collect_bands: Populate the 24-band per-bin fragment length histogram matrix.
+        se_fragment_length: Optional single-end fragment extension length in base pairs.
+        exclude_duplicates: Skip PCR/optical duplicate reads.
+        exclude_secondary: Skip secondary alignments.
+        exclude_supplementary: Skip supplementary chimeric alignments.
+        exclude_unmapped: Skip unmapped reads.
+
+    Returns:
+        Structured dictionary of per-bin count/fragmentomic arrays, histograms, motifs, and QC tallies.
+    """
+
+def read_fasta_contigs_core(fasta_path: str) -> list[tuple[str, int]]:
+    """Read ordered ``(contig_name, length)`` records from a FASTA index or raw FASTA file."""
+
 def scan_fasta_gc_quantiles(
     fasta_path: str,
     contigs: Sequence[tuple[str, int]],
     bin_size: int,
-) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]: ...
+) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+    """Scan a FASTA file and compute per-bin GC fraction, N/ambiguous-base fraction, and 8-quantile GC compositions."""
+
 def scan_bigwig_means(
     bw_path: str,
     contigs: Sequence[tuple[str, int]],
     bin_size: int,
     full_bin_denominator: bool = False,
-) -> NDArray[np.float32]: ...
+) -> NDArray[np.float32]:
+    """Compute per-bin mean track values from a BigWig file across target contigs with UCSC/plain alias resolution."""
+
 def write_bgzf_indexed(
     gz_path: str,
     preset: Literal["bed", "vcf"],
@@ -68,4 +120,5 @@ def write_bgzf_indexed(
     max_contig_len: int,
     chunks: Iterable[bytes],
     threads: int = 1,
-) -> str: ...
+) -> str:
+    """Stream byte chunks through a multi-threaded BGZF encoder while building a ``.tbi`` or ``.csi`` index."""

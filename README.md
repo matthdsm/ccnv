@@ -126,9 +126,10 @@ Outputs include bgzipped/indexed BED tables, VCFv4.2 files, self-contained offli
 Visit the [documentation site](https://matthdsm.github.io/ccnv/) for detailed guides:
 
 - [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 4-stage execution model and storage contracts.
+- [Architecture & Call Graphs](https://matthdsm.github.io/ccnv/architecture/): Package tier hierarchy and stage-level call-graph DAGs.
 - [CLI Reference](https://matthdsm.github.io/ccnv/cli/): Flag specification, inputs, outputs, and exit codes.
 - [Visualization Overview](https://matthdsm.github.io/ccnv/visualization/): Self-contained offline HTML genome viewer tracks, clinical gene annotations and bundled catalog provenance, aberrations table, TSV export, controls, and color legends.
-- [API Reference](https://matthdsm.github.io/ccnv/api/): Module-by-module function reference and call-graph DAGs.
+- [API Reference](https://matthdsm.github.io/ccnv/api/ccnv/): Module-by-module Python and compiled Rust API reference.
 - [Mathematical Methodology](https://matthdsm.github.io/ccnv/methodology/): Statistical models, assumptions, and citations.
 
 ---
@@ -140,7 +141,7 @@ pixi run format      # Format code with Ruff
 pixi run lint        # Lint code with Ruff
 pixi run test        # Run unit & contract test suite
 pixi run hooks       # Run pre-commit hooks with Prek
-pixi run docs-build  # Build documentation site with Zensical
+pixi run docs-build  # Build documentation site with Astro Starlight
 pixi run docs-serve  # Serve documentation site locally
 ```
 

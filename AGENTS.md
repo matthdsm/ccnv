@@ -14,7 +14,7 @@ This document provides project-specific instructions and architectural context f
 - **Data Science:** NumPy, SciPy, Polars, Scikit-learn, PyArrow (`ruptures>=1.1.10` is a `dev`-only optional dependency used solely as a segmentation parity test oracle)
 - **Serialization & Validation:** PyYAML (with direct typed Python schema validation)
 - **Templating:** Jinja2
-- **Environment & Dependency Management:** [Pixi](https://pixi.sh). The `default` environment includes the `dev` feature; `prod` contains the runtime dependencies without test/lint tools and is installed in the Docker image; `docs` is an isolated documentation environment containing Zensical.
+- **Environment & Dependency Management:** [Pixi](https://pixi.sh). The `default` environment includes the `dev` feature; `prod` contains the runtime dependencies without test/lint tools and is installed in the Docker image; `docs` is an isolated documentation environment containing Node.js and Griffe for the Astro Starlight documentation site (`docs/`).
 - **Linting:** Prek & Ruff
 - **Testing:** Pytest (using `unittest` style tests)
 
@@ -71,10 +71,10 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
 - `pixi run test`: Run the test suite.
 - `pixi run hooks`: Run pre-commit hooks (managed by `prek`).
 - `pixi run docker-build`: Build the local `linux/amd64` Docker image (`ghcr.io/matthdsm/ccnv:dev`).
-- `pixi run docs-build`: Build the documentation site in the `docs` environment with Zensical (`pixi run -e docs zensical build --clean --strict`).
-- `pixi run docs-serve`: Serve the documentation site locally in the `docs` environment with Zensical (`pixi run -e docs zensical serve`).
-- `pixi run update-genes [--date YYYY-MM-DD]`: Fetch open-license clinical gene curations (ClinGen + GenCC + HGNC + NCBI RefSeq Select/Curated), regenerate `src/ccnv/io/genes_hg38.tsv.gz` and `src/ccnv/io/genes_hg38_provenance.json`, and update Section 4 of `docs/visualization.md` (mandatory before cutting any new release).
-- `pixi run bump-version <version> [--date YYYY-MM-DD] [--allow-empty]`: Verify and stamp refreshed bundled gene provenance, bump application version across `pyproject.toml`, `src/ccnv/__init__.py`, `Cargo.toml`, `Cargo.lock`, `galaxy/macros.xml`, and pre-1.0 alpha banners (`README.md`, `CHANGELOG.md`, `docs/index.md`), and finalize `CHANGELOG.md`.
+- `pixi run docs-build`: Install locked npm dependencies and build the static documentation site (`docs/dist/`) in the `docs` environment with Astro Starlight and `starlight-pydocs` (`pixi run -e docs docs-build`).
+- `pixi run docs-serve`: Serve the documentation site locally with hot reload in the `docs` environment (`pixi run -e docs docs-serve`).
+- `pixi run update-genes [--date YYYY-MM-DD]`: Fetch open-license clinical gene curations (ClinGen + GenCC + HGNC + NCBI RefSeq Select/Curated), regenerate `src/ccnv/io/genes_hg38.tsv.gz` and `src/ccnv/io/genes_hg38_provenance.json`, and update Section 4 of `docs/src/content/docs/visualization.md` (mandatory before cutting any new release).
+- `pixi run bump-version <version> [--date YYYY-MM-DD] [--allow-empty]`: Verify and stamp refreshed bundled gene provenance, bump application version across `pyproject.toml`, `src/ccnv/__init__.py`, `Cargo.toml`, `Cargo.lock`, `galaxy/macros.xml`, and pre-1.0 alpha banners (`README.md`, `CHANGELOG.md`, `docs/src/content/docs/index.md`), and finalize `CHANGELOG.md`.
 - `pixi run bump-schema <version|major|minor|patch> [--keep-previous]`: Bump Parquet `SCHEMA_VERSION` and `SUPPORTED_SCHEMA_VERSIONS` across `src/ccnv/models/metadata.py`, docstrings, Markdown documentation, and contract tests.
 
 ### Code Style
@@ -86,12 +86,12 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
 ### Code Changes and Versioning
 
 - **Code Changes:** All changes should be made through a pull request. Each pull request needs to be recorded in `CHANGELOG.md`, following best practices found [here](https://keepachangelog.com/en/1.1.0/#how).
-- **API Reference Synchronization:** Any relevant code change under `src/ccnv/` or `crates/ccnv-core/` (adding, removing, moving, or renaming modules, classes, public or internal (`_`) functions, methods, properties, or `ccnv._core` bindings, altering parameter signatures or return/behavioral contracts, or modifying cross-module call-graph edges) must be reflected in `docs/api.md` (both the module symbol reference and the Section 1 Mermaid call-graph DAGs) in the same pull request.
+- **API Docstring & Call-Graph Synchronization:** Per-module API pages (`/ccnv/api/ccnv/...`) are extracted statically from Python docstrings and `src/ccnv/_core.pyi` via `starlight-pydocs` (Griffe). Any relevant code change under `src/ccnv/` or `crates/ccnv-core/` (adding, removing, moving, or renaming modules, public classes, functions, methods, properties, or `ccnv._core` bindings, altering parameter signatures or behavioral contracts, or modifying cross-module call-graph edges) must update the corresponding docstrings (and `src/ccnv/_core.pyi` for Rust bindings) and `docs/src/content/docs/architecture.md` (for the 5 Mermaid call-graph DAGs) in the same pull request.
 - **Versioning:** Follow semantic versioning for releases, using `pixi run bump-version <version>` to synchronize `pyproject.toml`, `src/ccnv/__init__.py`, `Cargo.toml`, `Cargo.lock`, `galaxy/macros.xml`, and `CHANGELOG.md`, and `pixi run bump-schema <version|major|minor|patch>` when evolving the Parquet storage schema.
 
 ### Testing Guidelines
 
-- **Contract Tests:** When adding features that change how data is stored or processed, or when modifying modules, callables, signatures, or call graphs, update the contract tests in `tests/` (`tests/test_contracts.py` and `tests/test_docs_markdown.py`, which enforces bidirectional AST module, symbol, parameter-signature, and Mermaid DAG parity with `docs/api.md`).
+- **Contract Tests:** When adding features that change how data is stored or processed, or when modifying modules, callables, signatures, or call graphs, update the contract tests in `tests/` (`tests/test_contracts.py`, `tests/test_docs_markdown.py`, `tests/test_starlight_docs_plugins.py`, and `tests/test_api_docs_contracts.py`, which enforces 100% module/public symbol docstring coverage, `ccnv._core` stub signature parity, and AST Mermaid DAG parity with `docs/src/content/docs/architecture.md`).
 - **Functional Tests:** Aim for high coverage of the computational logic (with `ruptures` retained solely in `dev` optional dependencies as a segmentation parity test oracle against `ccnv._core.pelt_weighted_l2`).
 - **Pipeline Tests:** Keep BAM and CRAM end-to-end coverage in `tests/test_pipeline.py`.
 
@@ -100,7 +100,7 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
 - **Environment Awareness:** Always prefer `pixi run <command>` over direct execution if a pixi task exists.
 - **GitHub Actions:** Ensure github actions are using the latest version at all times, updating the workflow files as needed. Reverting to older versions is strictly forbidden.
 - **Surgical Updates:** When fixing bugs, prioritize small, targeted changes and adding a corresponding test case.
-- **Documentation:** Update this document, `README.md`, `docs/api.md`, and the documentation site in `docs/` whenever you make changes that affect modules, functions, classes, signatures, call graphs, architecture, CLI, or development workflow. All documentation amendments must be integrated into the site (`docs/`), registered in `zensical.toml` navigation where appropriate, and verified for strict Zensical build compatibility (`pixi run docs-build` or `pixi run -e docs zensical build --clean --strict`) and Markdown/API contract compliance (`tests/test_docs_markdown.py`).
+- **Documentation:** Update this document, `README.md`, Python/`.pyi` docstrings, and the documentation site in `docs/src/content/docs/` whenever you make changes that affect modules, functions, classes, signatures, call graphs, architecture, CLI, or development workflow. All prose pages must include YAML frontmatter, be registered in `docs/astro.config.mjs` `sidebar`, and pass `pixi run docs-build`, `tests/test_docs_markdown.py`, `tests/test_starlight_docs_plugins.py`, and `tests/test_api_docs_contracts.py`.
 - **Markdown Formatting & Dual-Target Rendering Rules:** Markdown files in this repository target two distinct renderers enforced by `tests/test_docs_markdown.py`:
   - **Shared Rules (All `.md` Files):**
     - Do not hard-wrap lines in Markdown files; rely on editor soft-wrapping for line length. Keep paragraphs and list items on a single logical line.
@@ -111,13 +111,13 @@ Use `pixi run` for all standard development tasks to ensure environment consiste
     - Use `\lt` and `\gt` instead of bare `<` and `>` inside LaTeX math to prevent HTML tag parsing collisions.
     - Always place display math `$$` delimiters on their own separate lines at column 0 (never inline `$$expr$$` and never indented inside lists) and separate block-level elements (headings, tables, blockquotes, admonitions, code blocks, lists, and `$$` blocks) from surrounding prose by blank lines.
     - Use valid repository-relative links for internal files and anchors; never include absolute local filesystem paths, `file:///` URLs, or unlinked `` `[src/ccnv/...]` `` pseudo-links.
-  - **Zensical Site Markdown (`docs/**/*.md`):**
-    - Must render cleanly under Zensical (`pymdownx.arithmatex` + MathJax v3 + `admonition`).
-    - Use standard `$...$` (or `\(...\)`) for inline math. Never use GitHub's backtick-dollar syntax (`` $`...`$ ``) inside `docs/`, because Python-Markdown parses backticks into `<code>` tags before `arithmatex` runs and corrupts surrounding prose.
-    - Inside `$$...$$` `\begin{cases}` environments, use standard single row breaks `\\` (never `\\\\`, which renders empty extra rows in Zensical).
-    - Use Zensical admonition blocks (`!!! note`, `!!! warning`, `!!! tip`, `!!! important`) instead of GitHub blockquote alerts (`> [!NOTE]`).
+  - **Astro Starlight Site Markdown (`docs/src/content/docs/**/*.md`):**
+    - Must render cleanly under Astro Starlight (`remark-math` + `rehype-katex` + `astro-mermaid`) with valid YAML frontmatter (`title`, optional `description`) and no duplicate `# ` H1 heading in the body.
+    - Use standard `$...$` for inline math. Never use GitHub's backtick-dollar syntax (`` $`...`$ ``) inside `docs/src/content/docs/`, because `remark-math` expects `$...$` delimiters.
+    - Inside `$$...$$` `\begin{cases}` environments, use standard single row breaks `\\` (never `\\\\`).
+    - Use Starlight directive blocks (`:::note`, `:::tip`, `:::caution`, `:::danger`, closed with `:::` and separated from adjacent blocks by blank lines) instead of GitHub blockquote alerts (`> [!NOTE]`) or legacy `!!!` admonitions.
   - **GitHub Flavored Markdown (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE.md`, `src/**/README.md`, `tests/**/README.md`):**
     - Must render cleanly on GitHub (`cmark-gfm` + MathJax).
     - Use GitHub's backtick-dollar syntax (`` $`...`$ ``) whenever inline math is adjacent to hyphens, en-dashes, or parentheses (e.g. ``inverse-$`\chi^2`$``, ``$`(P+2)`$-dimensional``) or contains braces, underscores, or asterisks (`{`, `}`, `_`, `*`) that could trigger CommonMark emphasis (`<em>`).
     - Inside `$$...$$` display math, use `\lbrace`/`\rbrace` instead of `\\{`/`\\}`, `^{\ast}` instead of `^{*}`, `\quad` instead of `\;`, and `\\\\` for row breaks inside `\begin{cases}` so CommonMark backslash-unescaping does not strip TeX tokens.
-    - Use GitHub blockquote alerts (`> [!NOTE]`, `> [!WARNING]`, etc.) instead of Zensical `!!!` admonitions.
+    - Use GitHub blockquote alerts (`> [!NOTE]`, `> [!WARNING]`, etc.) instead of Starlight `:::` directives.

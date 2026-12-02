@@ -27,6 +27,8 @@ _MISSING: Final[object] = object()
 
 
 class ArtifactKind(StrEnum):
+    """Discriminator for persisted ``.ccnv`` Parquet artifact tables."""
+
     SAMPLE = "sample"
     REFERENCE = "reference"
 
