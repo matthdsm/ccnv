@@ -1,0 +1,36 @@
+%%metro title: ccnv predict Command Flow
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: germline | Germline Mode | #2db572
+%%metro line: prenatal | Prenatal Mode | #9b59b6
+%%metro file: in_smp | BAM/CRAM/.ccnv | Sample & Reference
+%%metro file: out_all | BED/VCF/HTML | Calls, QC & HTML
+
+graph LR
+    subgraph norm_sec [Streaming & Normalization]
+        in_smp[ ]
+        stream[Stream & Branch Select]
+        cov[GC & Huber PCA]
+        proto[Prototype Norm & EB]
+        in_smp -->|germline,prenatal| stream
+        stream -->|germline,prenatal| cov
+        cov -->|germline,prenatal| proto
+    end
+
+    subgraph seg_sec [Segmentation & Calling]
+        pelt[PELT + mBIC]
+        call[BLUE Z-Scores]
+        germ[Integer CN Calls]
+        pren[SCA, Twin & Origin]
+        pelt -->|germline,prenatal| call
+        call -->|germline| germ
+        call -->|prenatal| pren
+    end
+
+    subgraph out_sec [Deliverables]
+        out_all[ ]
+    end
+
+    proto -->|germline,prenatal| pelt
+    germ -->|germline| out_all
+    pren -->|prenatal| out_all

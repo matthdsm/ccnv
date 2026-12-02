@@ -5,18 +5,7 @@ description: Data flow, coordinate contracts, and pipeline stages for ccnv
 
 `ccnv` runs copy-number variation (CNV) analysis across four stages: [`extract`](#1-extract) (bins alignments into sample Parquet sketches), [`reference`](#2-reference) (builds cohort or flat FASTA reference models), [`ref-qc`](#3-ref-qc) (audits reference quality), and [`predict`](#4-predict) (normalizes coverage against prototype graphs, segments with compiled Rust PELT change-point solvers, and calls copy-number aberrations). For all generated file formats, schemas, MultiQC-compatible QC reports, and visualization details, see [Outputs](outputs/index.md).
 
-```mermaid
-flowchart LR
-    A["BAM / CRAM Alignment"] -->|ccnv extract| B["Sample Parquet (<sample>.ccnv)"]
-    A -.->|ccnv predict| G["Prediction Artifacts (BED.gz, VCF.gz, QC.json, HTML)"]
-    C["Control BAMs / CRAMs"] -->|ccnv extract| D["Control Parquets (<ctrl>.ccnv)"]
-    D -->|ccnv reference| E["Reference Parquet (<reference>.ccnv)"]
-    D -->|ccnv reference| H["Reference QC (<reference>.ccnv.reference_qc.json / ref_qc.json)"]
-    F["Reference FASTA"] -.->|"ccnv reference (flat)"| E
-    E -->|ccnv ref-qc| H
-    B -->|ccnv predict| G
-    E -->|ccnv predict| G
-```
+![ccnv end-to-end pipeline metro map](/ccnv/diagrams/pipeline-overview.svg)
 
 ## Coordinate & Storage Contracts
 
@@ -33,25 +22,7 @@ flowchart LR
 
 `ccnv extract` streams alignments per contig through the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`), applies deterministic read filters, bins paired-end proper pairs by fragment midpoint (`TLEN > 0`) and single-end or deduplicated `TLEN == 0` reads by 0-based `reference_start`, and collects per-bin and sample-level fragmentomic profiles (see [Sample Parquet](outputs/index.md#sample-parquet-extract) and [`extract` QC](outputs/qc-reports.md#extract)).
 
-```mermaid
-flowchart TD
-    InAlign["BAM or CRAM alignment"] --> CheckMode{"Single-threaded or Multi-threaded?"}
-    CheckMode -- "threads == 1" --> SeqStream["Sequential scan (no index required)"]
-    CheckMode -- "threads > 1" --> CheckIdx{"Index (.bai/.csi/.crai) present?"}
-    CheckIdx -- No --> RaiseErr["Raise AlignmentError with actionable message"]
-    CheckIdx -- Yes --> ParStream["Partition contigs into 50 Mb tiles & parallel scan"]
-    InAlign --> CheckCRAM{"Is CRAM?"}
-    CheckCRAM -- Yes --> CheckFai["Require indexed FASTA (--fasta)"]
-    CheckFai --> CheckMode
-    CheckCRAM -- No --> CheckMode
-    SeqStream --> ParseHeader["Read header contigs & lengths"]
-    ParStream --> ParseHeader
-    ParseHeader --> LayoutFilter["Select canonical contigs (unless --all-contigs)"]
-    LayoutFilter --> Stream["Stream reads via Rust ccnv._core"]
-    Stream --> Filter["Filter reads & increment QC counters"]
-    Filter --> Binning["Vectorized dyad midpoint & 24-band fragmentomic binning"]
-    Binning --> WriteParquet["Write Sample Parquet & Extract QC"]
-```
+![ccnv extract stage metro map](/ccnv/diagrams/pipeline-extract.svg)
 
 - **Read Filter Precedence**: Reads are checked in order: `filter_unmapped`, `filter_no_start`, `filter_secondary`, `filter_supplementary`, `filter_duplicate`, `filter_improper_pair`, `filter_mapq`. The first failing check increments its QC counter and drops the read.
 - **Thread Budget**: `-t/--threads` splits CPU cores across contig streaming and decompression tasks. Single-threaded extraction streams sequentially without requiring an index; multi-threaded extraction partitions contigs into bin-aligned $50\text{ Mb}$ tiles scheduled across worker threads using `.bai`/`.csi`/`.crai` indexes.
@@ -67,26 +38,7 @@ In `--mode prenatal`, the reference builder adds four maternal cfDNA models:
 - **Fragment-Size Densities & Weighting**: Estimates fetal and maternal fragment length densities $\hat{p}_F(L)$ and $\hat{p}_M(L)$, computes reference-side 24-band Fisher read weights $w^{\ast}_{0.08}$, and fits a 36-feature standardized logit-link `FF_size` ensemble.
 - **Prenatal Sex Partitioning**: Separates diploid `XX` (`female_sex`) and male (`male_sex`) branches using prenatal MSY sex classification before persisting `prenatal_autosomal` and `prenatal_ffy` alongside `ccnv.prenatal` hyperparameters.
 
-```mermaid
-flowchart TD
-    InputArg["Input: --samplesheet or --fasta"] --> ModeDecision{"Single FASTA provided?"}
-    ModeDecision -- Yes --> FlatMode["Flat Mode: uniform depth + FASTA GC & N-masking"]
-    ModeDecision -- No --> CohortMode["Cohort Mode: load & validate sample Parquets from samplesheet"]
-    CohortMode --> RebinCheck["Rebin in memory via vectorized NumPy reduceat or cumulative knots"]
-    FlatMode --> CovTrack["Load optional --gc & --mappability tracks via noodles/bigtools"]
-    RebinCheck --> CovTrack
-    CovTrack --> DepthNorm["1 Mb super-block DESeq2 size factors, per-contig coverage masking & 200 bp PoissonRegressor GC correction"]
-    DepthNorm --> SexInference["Infer sex from non-PAR dosage or prenatal MSY Poisson EM"]
-    SexInference --> BranchPartition["Build autosomal, female_sex, and male_sex branches"]
-    BranchPartition --> FitPCA["Fit Gavish-Donoho SVHT PCA & subtract systemic bias"]
-    FitPCA --> FitPrototypes["Build compact Prototype Graph (M <= 2,048) & query k=4 nearest prototypes"]
-    FitPrototypes --> FitNull["Pool variance (Empirical Bayes squeeze_var) for null_mean & bio_dispersion"]
-    FitNull --> PrenatalCheck{"--mode prenatal?"}
-    PrenatalCheck -- Yes --> FitPrenatal["Fit Poisson MSY FFY, coarsened 100 kb FFA, forward RX, & 24-band Fisher weighting"]
-    PrenatalCheck -- No --> WriteRef["Write Reference Parquet (REFERENCE_SCHEMA 2.0.0)"]
-    FitPrenatal --> WriteRef
-    WriteRef --> WriteQC["Write Reference QC (unless --no-qc-report)"]
-```
+![ccnv reference stage metro map](/ccnv/diagrams/pipeline-reference.svg)
 
 - **In-Memory Rebinning**: Control samples extracted at a finer resolution are coarsened to `--bin-size` when contig lengths match; upsampling finer than the sample bin size raises `BinCompatibilityError`. Integer-multiple coarsening uses a vectorized `np.add.reduceat` path across all 7 channels, whereas non-nested grids redistribute `count` via mass-conserving cumulative knot interpolation, zero fragmentomic channels, and strip `ccnv.fragmentomics` metadata.
 - **Covariate Masking & Bias Removal**: Optional `--mappability` BigWig and `--gc` tracks mask bins with mappability below `--min-mappability` (default `0.5`) or $\gt 50$% `N` bases. Library depth is scaled using DESeq2 median-of-ratios size factors over $1\text{ Mb}$ super-blocks, and multiplicative bias is removed via `PoissonRegressor` over $200\text{ bp}$ GC quantile histograms, mappability B-splines, and cohort fragmentomic covariates.
@@ -112,20 +64,7 @@ Evaluates reference usability from dimension-normalized prototype distance distr
 - **Male-Fetus `chrY` Normalization**: Normalizes male-fetus (`fetal_sex == "M"`) $5\text{ kb}$ clean MSY `chrY` bins from `prenatal_ffy` against an FF-calibrated 1-copy Poisson baseline via `normalize_prenatal_chry`, anchoring to `male_ff` bounded by `active_ff` (or intact $80\text{ kb}$ MSY blocks when sub-blocks diverge) in `("F", "M")` twins and omitting `chrY` when `fetal_sex == "F"`.
 - **Discordance & Origin Classification**: Annotates segments with expected ratios, implied fetal fractions, and discordance flags (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, `SUPER_FETAL_RATIO`), then calls biological origin (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE` when max posterior $\lt 0.80$, calibrated to single-fetus and expected twin fetal fractions when `gestation == "twin"`) using a 5-state joint depth and fragment-length origin classifier.
 
-```mermaid
-flowchart TD
-    InSample["Sample (.bam, .cram, .ccnv)"] --> LoadCompat["Validate schema 2.0.0 & contig compatibility"]
-    InRef["Reference Parquet (<reference>.ccnv)"] --> LoadCompat
-    LoadCompat --> RebinCheck["Stream or rebin sample counts in memory"]
-    RebinCheck --> BranchSelect["Select autosomal and sex branches (XX + male-fetus 5 kb chrY in prenatal mode)"]
-    BranchSelect --> ProjectPCA["Scale depth via 1 Mb super-blocks, fit PoissonRegressor covariate trend & project onto PCA basis via HuberRegressor"]
-    ProjectPCA --> MatchPrototypes["Compute log2 ratio against weighted median of k=4 nearest prototypes"]
-    MatchPrototypes --> IterativeMask["Mask coarse outlier blocks & synthesize depth-decomposed Empirical Bayes precision weights"]
-    IterativeMask --> SegEngine["Pre-split euchromatic arm blocks & segment with compiled Rust PELT + mBIC"]
-    SegEngine --> CallEvents["Aggregate precision-weighted segment Z-scores & evaluate integer CN Bayes factors"]
-    CallEvents --> PrenatalAnnot["4-channel SCA, active_ff fusion & 5-state origin classifier (if --mode prenatal)"]
-    PrenatalAnnot --> Outputs["Write BED, VCF, QC JSON & HTML Outputs"]
-```
+![ccnv predict stage metro map](/ccnv/diagrams/pipeline-predict.svg)
 
 ### Precision Weighting, Segmentation & Calling
 

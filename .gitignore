@@ -23,6 +23,7 @@ RESEARCH.md
 docs/node_modules/
 docs/dist/
 docs/.astro/
+docs/public/diagrams/
 site/
 target/
 *.so

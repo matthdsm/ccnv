@@ -11,29 +11,7 @@ Whole-genome sequencing read depth fluctuates across chromosomes for reasons unr
 
 `ccnv` addresses this with two complementary normalization layers. First, **between-sample modeling** removes systematic GC, mappability, fragment-size, and cohort-wide batch trends learned from normal controls. Second, **within-sample reference normalization** groups genomic windows that co-vary across the control cohort into reference prototypes located on *other* chromosomes. When scoring a new sample, each window is compared against its matched off-chromosome prototypes inside that same sample, canceling out sample-specific technical variation while ensuring a gain or loss on one chromosome never distorts its own baseline.
 
-```mermaid
-flowchart LR
-    subgraph S1["1. Extract"]
-        BAM["BAM / CRAM Alignment"] --> C["Sample Parquet (.ccnv)"]
-    end
-    subgraph S2["2. Reference"]
-        SS["Samplesheet / FASTA"] --> REF["Reference Parquet (.ccnv)"]
-        GC["GC / Mappability Tracks"] --> REF
-        REF --> QC["Reference QC (.json)"]
-    end
-    subgraph S3["3. Ref-QC"]
-        REF --> AUDIT["Quality Audit (PASS / WARN / FAIL)"]
-    end
-    subgraph S4["4. Predict"]
-        C --> P["Segment & Call"]
-        BAM -.-> P
-        REF --> P
-        P --> PQC["Predict QC (.json)"]
-        P --> BED["BED Tables (.bed.gz)"]
-        P --> VCF["VCFv4.2 (.vcf.gz)"]
-        P --> HTML["Plotly Viewer (.html)"]
-    end
-```
+![Four-stage ccnv architecture metro map](/ccnv/diagrams/methodology-overview.svg)
 
 ### Pipeline Stages
 
@@ -63,18 +41,7 @@ Every constant, threshold, and hyperparameter in `ccnv` belongs to one of four p
 - **Tier 3 (Genomic Biology & Assembly Coordinates)**: Grounded in human cytogenetics, chromosome structure, or reference assembly coordinates (e.g., pseudoautosomal boundaries, heterochromatic satellite blocks, centromeric gaps, and fetal-maternal cell-free DNA stoichiometry).
 - **Tier 4 (Empirical Engineering & Numerical Guardrails)**: Tuned for floating-point stability, solver convergence, memory limits, or outlier clamping across any whole-genome sequencing depth.
 
-```mermaid
-flowchart TD
-    S1["1. Spatial Discretization, 24-Band Fragmentomics & Mass-Conserving Rebinning"] --> S2["2. 1 Mb Super-Block DESeq2 Depth Scaling & PoissonRegressor Covariate Correction"]
-    S2 --> S3["3. Cohort Sex Inference (Non-PAR Dosage & MSY Poisson EM)"]
-    S3 --> S4["4. Whitened Gavish-Donoho SVHT PCA & Robust HuberRegressor Projection"]
-    S4 --> S5["5. Prototype Graph (M <= 2,048) & Smyth Empirical Bayes squeeze_var Nulls"]
-    S5 --> S6["6. Vectorized 2D Prototype Normalization & Depth-Decomposed Precision Weighting"]
-    S6 --> S7["7. Pre-Split Euchromatic Pelt + mBIC Segmentation & Dyadic BLUE Integer CN Bayes Factor Calling"]
-    S3 --> S8["8. Prenatal Reference: Poisson MSY FFY, Coarsened Logit FFA, Forward RX & Reference-Side 24-Band Fisher Weighting"]
-    S8 --> S9["9. Prenatal Inference: 4D Ray-Marginalized SCA, Student-t4 active_ff, Male-Fetus 5 kb chrY & 5-State Origin Engine"]
-    S7 --> S9
-```
+![Statistical modeling pipeline metro map](/ccnv/diagrams/methodology-stages.svg)
 
 ---
 

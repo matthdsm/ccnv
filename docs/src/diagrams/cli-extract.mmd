@@ -1,0 +1,36 @@
+%%metro title: ccnv extract Command Flow
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: reads | Alignment Stream | #2db572
+%%metro line: qc | Effective Read Accounting | #ff9800
+%%metro file: align_in | BAM/CRAM | Alignment
+%%metro file: out_pq | Parquet | Sample .ccnv
+%%metro file: out_qc | JSON | Extract QC
+
+graph LR
+    subgraph parse_sec [Header & Layout]
+        align_in[ ]
+        hdr[Index & Header]
+        ctg[Canonical Filter]
+        align_in -->|reads,qc| hdr
+        hdr -->|reads,qc| ctg
+    end
+
+    subgraph core_sec [Rust ccnv._core]
+        stream[Tile Streaming]
+        flt[Flag & MAPQ Filter]
+        bin[Dyad & 24-Band Bin]
+        qc_acc[QC Counters]
+        stream -->|reads,qc| flt
+        flt -->|reads| bin
+        flt -->|qc| qc_acc
+    end
+
+    subgraph out_sec [Artifacts]
+        out_pq[ ]
+        out_qc[ ]
+    end
+
+    ctg -->|reads,qc| stream
+    bin -->|reads| out_pq
+    qc_acc -->|qc| out_qc

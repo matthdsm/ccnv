@@ -5,15 +5,7 @@ description: Self-contained offline HTML genome viewer tracks, clinical gene ann
 
 `ccnv predict` generates a self-contained, offline interactive WebGL/SVG genome copy-number profile at `<prefix>_plot.html` (enabled by default via `--plot`, disabled with `--no-plot`, and enriched automatically on GRCh38/`hg38` samples with cytogenetic bands and curated clinical genes, or overridden via `--cytobands` and `--genes`). Rendered by `render_genome_plot` ([API Reference](/ccnv/api/ccnv/report/html/#ccnv.report.html.render_genome_plot)), the viewer embeds a vendored, gzip-compressed Plotly.js (`2.35.2` `gl2d`) bundle inflated client-side via `DecompressionStream("gzip")` (supported in Chrome 80+, Edge 80+, Safari 16.4+, and Firefox 113+) alongside base64-encoded sample coordinates, copy-number signals, segment calls, gene annotations, and optional prenatal metrics inside a single HTML file with no backend server or internet/CDN requests.
 
-```mermaid
-flowchart LR
-    PLOTLY["Bundled plotly-gl2d (2.35.2, gzip)"] -->|"Base64 + DecompressionStream"| HTML["<prefix>_plot.html"]
-    BINS["BinResult arrays (unmasked, M4-decimated)"] -->|Scattergl + base64| HTML
-    SEGS["SegmentResult calls & Z-scores"] -->|"Scattergl step lines, discordant overlays & aberrations table"| HTML
-    CYTO["Cytoband track (bundled hg38 or --cytobands)"] -->|"Top Giemsa ideogram (yaxis2)"| HTML
-    GENES["Gene track (bundled hg38 clinical or --genes)"] -->|"Bottom 4-lane strip, <=250 Mb labels, search & table"| HTML
-    PRE["FetalFractionResult (--mode prenatal, optional)"] -->|"Banner badge & FF reference lines"| HTML
-```
+![Offline HTML genome viewer assembly metro map](/ccnv/diagrams/visualization-assembly.svg)
 
 ---
 

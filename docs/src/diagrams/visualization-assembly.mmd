@@ -1,0 +1,53 @@
+%%metro title: Offline HTML Genome Viewer Assembly
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: plotly | Plotly.js Bundle (gzip) | #0570b0
+%%metro line: bins | M4-Decimated Bins | #2db572
+%%metro line: segs | Segments & Aberrations | #e63946
+%%metro line: cyto | Cytoband Ideogram | #ff9800
+%%metro line: genes | Clinical Gene Track | #00bcd4
+%%metro line: prenatal | Prenatal Overlays | #9b59b6
+%%metro file: f_plotly | GZ | plotly-gl2d 2.35.2
+%%metro file: f_bins | Array | BinResult (M4)
+%%metro file: f_segs | Array | SegmentResult
+%%metro file: f_cyto | BED | Cytobands (hg38)
+%%metro file: f_genes | TSV | ClinGen + GenCC
+%%metro file: f_pre | Model | FetalFractionResult
+%%metro file: f_html | HTML | <prefix>_plot.html
+%%metro grid: tracks_sec | 0,0
+%%metro grid: html_sec | 1,0
+
+graph LR
+    subgraph tracks_sec [Embedded Tracks & Assets]
+        f_plotly[ ]
+        f_bins[ ]
+        f_segs[ ]
+        f_cyto[ ]
+        f_genes[ ]
+        f_pre[ ]
+        p_enc[Base64 + DecompressionStream]
+        b_enc[Scattergl Bin Cloud]
+        s_enc[Step Lines & Table]
+        c_enc[Top Giemsa Ideogram]
+        g_enc[4-Lane Gene Strip]
+        pr_enc[Banner & FF Lines]
+        f_plotly -->|plotly| p_enc
+        f_bins -->|bins| b_enc
+        f_segs -->|segs| s_enc
+        f_cyto -->|cyto| c_enc
+        f_genes -->|genes| g_enc
+        f_pre -->|prenatal| pr_enc
+    end
+
+    subgraph html_sec [Self-Contained Bundle]
+        render[render_genome_plot]
+        f_html[ ]
+        render -->|plotly,bins,segs,cyto,genes,prenatal| f_html
+    end
+
+    p_enc -->|plotly| render
+    b_enc -->|bins| render
+    s_enc -->|segs| render
+    c_enc -->|cyto| render
+    g_enc -->|genes| render
+    pr_enc -->|prenatal| render

@@ -1,0 +1,56 @@
+%%metro title: ccnv reference Stage
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: cohort | Cohort Samplesheet | #2db572
+%%metro line: flat | Flat FASTA Mode | #ff9800
+%%metro line: tracks | GC & Mappability | #00bcd4
+%%metro line: prenatal | Prenatal Mode | #9b59b6
+%%metro file: ss_in | YAML/JSON | Samplesheet
+%%metro file: fa_in | FASTA | Reference FASTA
+%%metro file: trk_in | BigWig/FA | Covariate Tracks
+%%metro file: ref_out | Parquet | Reference .ccnv
+%%metro file: qc_out | JSON | Reference QC
+
+graph LR
+    subgraph load_sec [Ingestion & Rebinning]
+        ss_in[ ]
+        rebin[Validate & Rebin]
+        fa_in[ ]
+        flat_init[Uniform Depth & N-Mask]
+        trk_in[ ]
+        load_trk[Load GC & Mappability]
+        ss_in -->|cohort,prenatal| rebin
+        fa_in -->|flat| flat_init
+        trk_in -->|tracks| load_trk
+    end
+
+    subgraph norm_sec [Depth & Bias Normalization]
+        deseq[1 Mb DESeq2 & Poisson GC]
+        sex[Sex Inference & Branching]
+        deseq -->|cohort,flat,prenatal| sex
+    end
+
+    subgraph model_sec [Reference Modeling]
+        pca[SVHT PCA]
+        proto[Prototype Graph]
+        eb[Empirical Bayes Nulls]
+        pren_fit[FFY, 100 kb FFA/FFX & Fisher]
+        pca -->|cohort,flat,prenatal| proto
+        proto -->|cohort,flat,prenatal| eb
+    end
+
+    subgraph out_sec [Persistence & QC]
+        write_ref[Schema 2.0.0]
+        ref_out[ ]
+        qc_out[ ]
+        write_ref -->|cohort,flat,prenatal| ref_out
+        ref_out -->|cohort,flat,prenatal| qc_out
+    end
+
+    rebin -->|cohort,prenatal| deseq
+    flat_init -->|flat| deseq
+    load_trk -->|tracks| deseq
+    sex -->|cohort,flat,prenatal| pca
+    sex -->|prenatal| pren_fit
+    eb -->|cohort,flat,prenatal| write_ref
+    pren_fit -->|prenatal| write_ref

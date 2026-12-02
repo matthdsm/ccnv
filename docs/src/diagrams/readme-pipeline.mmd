@@ -1,0 +1,47 @@
+%%metro title: ccnv Pipeline Overview
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: sample | Test Sample | #2db572
+%%metro line: cohort | Control Cohort / FASTA | #0570b0
+%%metro line: audit | Reference Audit | #ff9800
+%%metro file: bam_in | BAM/CRAM | Test Alignment
+%%metro file: ctrl_in | Parquet/FA | Controls or FASTA
+%%metro file: calls_out | BED/VCF/HTML | Calls, QC & Plot
+%%metro file: verdict_out | JSON | Verdict Report
+%%metro grid: extract_sec | 0,0
+%%metro grid: ref_sec | 0,1
+%%metro grid: predict_sec | 1,0
+%%metro grid: refqc_sec | 1,1
+
+graph LR
+    subgraph extract_sec [Extract]
+        bam_in[ ]
+        ext_bin[Bin Reads & Fragmentomics]
+        sample_pq[Sample .ccnv]
+        bam_in -->|sample| ext_bin
+        ext_bin -->|sample| sample_pq
+    end
+
+    subgraph ref_sec [Reference]
+        ctrl_in[ ]
+        ref_fit[PCA, Prototypes & Nulls]
+        ref_pq[Reference .ccnv]
+        ctrl_in -->|cohort| ref_fit
+        ref_fit -->|cohort| ref_pq
+    end
+
+    subgraph predict_sec [Predict]
+        pred_run[Normalize, PELT & Call]
+        calls_out[ ]
+        pred_run -->|sample,cohort| calls_out
+    end
+
+    subgraph refqc_sec [Ref-QC]
+        qc_run[Audit Quality]
+        verdict_out[ ]
+        qc_run -->|audit| verdict_out
+    end
+
+    sample_pq -->|sample| pred_run
+    ref_pq -->|cohort| pred_run
+    ref_pq -->|audit| qc_run

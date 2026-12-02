@@ -1,0 +1,57 @@
+%%metro title: ccnv End-to-End Pipeline
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: sample | Test Sample (extract) | #2db572
+%%metro line: direct | Direct Alignment Predict | #00bcd4
+%%metro line: cohort | Control Cohort | #0570b0
+%%metro line: flat | Flat FASTA Baseline | #ff9800
+%%metro line: audit | Reference QC Audit | #9b59b6
+%%metro file: test_bam | BAM/CRAM | Test Alignment
+%%metro file: ctrl_bam | BAM/CRAM | Control Alignments
+%%metro file: fasta_in | FASTA | Reference Genome
+%%metro file: pred_out | BED/VCF/HTML | Calls, QC & Plot
+%%metro file: ref_qc_out | JSON | QC Report
+%%metro grid: extract_sec | 0,0
+%%metro grid: ref_sec | 1,1
+%%metro grid: predict_sec | 2,0
+%%metro grid: refqc_sec | 2,1
+
+graph LR
+    subgraph extract_sec [Alignment Extraction]
+        test_bam[ ]
+        ext_test[ccnv extract]
+        sample_pq[Sample .ccnv]
+        ctrl_bam[ ]
+        ext_ctrl[ccnv extract]
+        ctrl_pq[Control .ccnv]
+        test_bam -->|sample| ext_test
+        ext_test -->|sample| sample_pq
+        ctrl_bam -->|cohort| ext_ctrl
+        ext_ctrl -->|cohort| ctrl_pq
+    end
+
+    subgraph ref_sec [Reference Modeling]
+        fasta_in[ ]
+        build_ref[ccnv reference]
+        ref_pq[Reference .ccnv]
+        fasta_in -->|flat| build_ref
+        build_ref -->|cohort,flat| ref_pq
+    end
+
+    subgraph predict_sec [Predict]
+        run_pred[ccnv predict]
+        pred_out[ ]
+        run_pred -->|sample,direct,cohort,flat| pred_out
+    end
+
+    subgraph refqc_sec [Ref-QC]
+        run_refqc[ccnv ref-qc]
+        ref_qc_out[ ]
+        run_refqc -->|audit| ref_qc_out
+    end
+
+    test_bam -->|direct| run_pred
+    sample_pq -->|sample| run_pred
+    ctrl_pq -->|cohort| build_ref
+    ref_pq -->|cohort,flat| run_pred
+    ref_pq -->|audit| run_refqc

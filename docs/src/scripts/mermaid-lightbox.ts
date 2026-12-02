@@ -1,4 +1,5 @@
 const MERMAID_SELECTOR = ".sl-markdown-content pre.mermaid";
+const METRO_IMG_SELECTOR = '.sl-markdown-content img[src*="/diagrams/"]';
 
 interface LightboxElements {
   dialog: HTMLDialogElement;
@@ -186,12 +187,40 @@ function openDiagram(container: HTMLElement): void {
   dialog.showModal();
 }
 
+function openMetroImage(img: HTMLImageElement): void {
+  const { dialog, title, body } = ensureLightbox();
+  if (dialog.open) {
+    return;
+  }
+  lastTrigger = img;
+  const label = img.alt.trim() || "Metro map diagram";
+  title.textContent = label;
+  const clone = document.createElement("img");
+  clone.src = img.currentSrc || img.src;
+  clone.alt = label;
+  body.replaceChildren(clone);
+  dialog.showModal();
+}
+
 function annotateMermaidTriggers(): void {
   for (const el of document.querySelectorAll<HTMLElement>(MERMAID_SELECTOR)) {
     el.setAttribute("aria-haspopup", "dialog");
     if (!el.hasAttribute("title")) {
       const label = resolveLightboxTitle(el, el.querySelector("svg"));
       el.setAttribute("title", `Click or press Enter to expand: ${label}`);
+    }
+  }
+  for (const img of document.querySelectorAll<HTMLImageElement>(
+    METRO_IMG_SELECTOR,
+  )) {
+    if (!img.hasAttribute("tabindex")) {
+      img.setAttribute("tabindex", "0");
+    }
+    img.setAttribute("role", "button");
+    img.setAttribute("aria-haspopup", "dialog");
+    if (!img.hasAttribute("title")) {
+      const label = img.alt.trim() || "Metro map diagram";
+      img.setAttribute("title", `Click or press Enter to expand: ${label}`);
     }
   }
 }
@@ -217,6 +246,11 @@ export function initMermaidLightbox(): void {
     const container = event.target.closest<HTMLElement>(MERMAID_SELECTOR);
     if (container !== null) {
       openDiagram(container);
+      return;
+    }
+    const metroImg = event.target.closest<HTMLImageElement>(METRO_IMG_SELECTOR);
+    if (metroImg !== null) {
+      openMetroImage(metroImg);
     }
   });
 
@@ -230,6 +264,12 @@ export function initMermaidLightbox(): void {
     if (event.target.matches(MERMAID_SELECTOR)) {
       event.preventDefault();
       openDiagram(event.target);
+    } else if (
+      event.target instanceof HTMLImageElement &&
+      event.target.matches(METRO_IMG_SELECTOR)
+    ) {
+      event.preventDefault();
+      openMetroImage(event.target);
     }
   });
 }

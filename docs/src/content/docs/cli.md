@@ -37,15 +37,7 @@ By default, only canonical chromosomes (`1` to `22`, `X`, `Y`, with or without `
 **Human GRCh38 `*_alt` Scaffolds & `--all-contigs`**: Do not pass `--all-contigs` on human assemblies containing `*_alt`, decoy, or unplaced scaffolds: it bins each scaffold as a separate chromosome rather than summing counts onto canonical chromosomes. For GRCh38 CNV calling, prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware pipeline across all cohort and test samples), and never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` or pair an ALT-aligned sample with a `--fasta` flat reference.
 :::
 
-```mermaid
-flowchart LR
-    A["BAM / CRAM Alignment"] --> B["Index & Header Parsing"]
-    B --> C["Contig Filtering"]
-    C --> D["Parallel Tile Streaming (ccnv._core)"]
-    D --> E["Flag & MAPQ Filtering"]
-    E --> F["Dyad Midpoint & 24-Band Binning"]
-    F --> G["Sample Parquet & Extract QC"]
-```
+![ccnv extract command flow metro map](/ccnv/diagrams/cli-extract.svg)
 
 ## `reference`
 
@@ -81,15 +73,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
 
-```mermaid
-flowchart LR
-    A["Samplesheet (.yaml/.json) or FASTA"] --> B["Validation & In-Memory Rebinning"]
-    B --> C["DESeq2 Depth Scaling & Poisson Covariate Normalization"]
-    C --> D["Sex Inference & Branching"]
-    D --> E["Gavish-Donoho PCA Decomposition"]
-    E --> F["Prototype Graph & Empirical Bayes Nulls"]
-    F --> G["Reference Parquet & Reference QC"]
-```
+![ccnv reference command flow metro map](/ccnv/diagrams/cli-reference.svg)
 
 ## `ref-qc`
 
@@ -141,16 +125,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
 
-```mermaid
-flowchart LR
-    A["Sample (.bam/.cram/.ccnv) & Reference .ccnv"] --> B["In-Memory Streaming & Prenatal Model Selection"]
-    B --> C["Branch Selection & Poisson Covariate Correction"]
-    C --> D["Outlier-Resistant HuberRegressor PCA Projection"]
-    D --> E["Prototype Graph Within-Sample Normalization & EB Weights"]
-    E --> F["Euchromatic Arm Segmentation (PELT + mBIC)"]
-    F --> G["Precision-Weighted Z-Scores & Integer CN Calling"]
-    G --> H["BED, VCF, QC JSON & HTML Outputs"]
-```
+![ccnv predict command flow metro map](/ccnv/diagrams/cli-predict.svg)
 
 ## Exit Codes
 
