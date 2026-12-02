@@ -120,7 +120,14 @@ export default defineConfig({
         { label: "Pipeline Architecture", slug: "pipeline" },
         { label: "Architecture & Call Graphs", slug: "architecture" },
         { label: "CLI Reference", slug: "cli" },
-        { label: "Visualization", slug: "visualization" },
+        {
+          label: "Outputs",
+          items: [
+            { label: "Overview & Formats", slug: "outputs" },
+            { label: "QC Reports & MultiQC", slug: "outputs/qc-reports" },
+            { label: "Visualization", slug: "outputs/visualization" },
+          ],
+        },
         { label: "Methodology", slug: "methodology" },
         { label: "API Reference", items: [pydocsSidebarGroup] },
       ],

@@ -220,10 +220,26 @@ class TestPackagingContracts(unittest.TestCase):
             prov["bundle_sha256"],
         )
         vis_doc = (
-            self.repo_root / "docs" / "src" / "content" / "docs" / "visualization.md"
+            self.repo_root
+            / "docs"
+            / "src"
+            / "content"
+            / "docs"
+            / "outputs"
+            / "visualization.md"
         ).read_text(encoding="utf-8")
         self.assertIn("## 4. Bundled Gene Track Provenance", vis_doc)
         self.assertIn(str(prov["bundle_sha256"]), vis_doc)
+        self.assertFalse(
+            (
+                self.repo_root
+                / "docs"
+                / "src"
+                / "content"
+                / "docs"
+                / "visualization.md"
+            ).exists()
+        )
         self.assertFalse((self.repo_root / "docs" / "gene_provenance.md").exists())
         self.assertFalse((self.repo_root / "zensical.toml").exists())
         self.assertFalse((self.repo_root / "docs" / "api.md").exists())
@@ -238,7 +254,9 @@ class TestPackagingContracts(unittest.TestCase):
                 "docs/package.json",
                 "docs/package-lock.json",
                 "docs/astro.config.mjs",
-                "docs/src/content/docs/visualization.md",
+                "docs/src/content/docs/outputs/index.md",
+                "docs/src/content/docs/outputs/qc-reports.md",
+                "docs/src/content/docs/outputs/visualization.md",
             ):
                 proc = subprocess.run(
                     [git_bin, "check-ignore", "--no-index", "-q", tracked_rel],

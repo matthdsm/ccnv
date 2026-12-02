@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Unified Outputs & Visualization Docs Section**: Consolidated all Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON, and HTML visualization docs under the dedicated `Outputs` section, removing duplicate output descriptions from CLI and pipeline pages.
 - **Interactive Code Blocks & Fit-to-Screen Mermaid Diagrams**: Coupled `starlight-codeblocks` with `starlight-pydocs` (API hover cards, code tabs, fill-in placeholders, and expandable schemas) and fit Mermaid diagrams to screen width with a fullscreen click-to-expand overlay.
 - **Stage-Tagged QC JSON Filenames**: Renamed QC JSON outputs across the CLI and Galaxy wrappers to `<prefix>.ccnv.<stage>_qc.json` (`extract`, `reference`, `ref_qc`, `predict`) so outputs self-identify without prefix collisions.
 - **Astro Starlight Documentation Site (#32)**: Migrated documentation from Zensical to Astro Starlight with static API reference pages, build-time link validation, `llms.txt` indexes, and a `docs` Pixi environment.

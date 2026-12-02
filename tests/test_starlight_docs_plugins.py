@@ -881,3 +881,36 @@ console.log(JSON.stringify({{
             self.repo_root / "docs" / "src" / "components" / "Head.astro"
         ).read_text(encoding="utf-8")
         self.assertIn("mermaid-lightbox.ts", head_astro)
+
+    def test_outputs_section_consolidates_outputs_and_multiqc_note(self) -> None:
+        """Verify Outputs is the sole home for output specs/visualization and documents MultiQC compatibility."""
+        astro_cfg = (self.repo_root / "docs" / "astro.config.mjs").read_text(
+            encoding="utf-8"
+        )
+        for required_slug in (
+            'slug: "outputs"',
+            'slug: "outputs/qc-reports"',
+            'slug: "outputs/visualization"',
+        ):
+            self.assertIn(required_slug, astro_cfg)
+        self.assertNotIn('slug: "visualization"', astro_cfg)
+
+        docs_root = self.repo_root / "docs" / "src" / "content" / "docs"
+        self.assertFalse((docs_root / "visualization.md").exists())
+        for non_output_page in ("cli.md", "pipeline.md"):
+            page_txt = (docs_root / non_output_page).read_text(encoding="utf-8")
+            self.assertNotIn(
+                "```json title=",
+                page_txt,
+                f"Duplicated JSON output schema found in {non_output_page}",
+            )
+
+        qc_doc = (docs_root / "outputs" / "qc-reports.md").read_text(encoding="utf-8")
+        self.assertIn("MultiQC", qc_doc)
+        for schema_title in (
+            'title="run_provenance.json"',
+            'title="<prefix>.ccnv.extract_qc.json"',
+            'title="<prefix>.ccnv.reference_qc.json"',
+            'title="<prefix>.ccnv.predict_qc.json"',
+        ):
+            self.assertIn(schema_title, qc_doc)

@@ -88,7 +88,7 @@ docker run --rm ghcr.io/matthdsm/ccnv:latest ccnv --help
 
 ### Galaxy
 
-IUC-compatible Galaxy wrappers (`ccnv_extract`, `ccnv_reference`, `ccnv_ref_qc`, `ccnv_predict`) and ToolShed suite metadata live under [galaxy/](galaxy/). See the [CLI Reference](https://matthdsm.github.io/ccnv/cli/#galaxy-tool-suite) for dataset staging and workflow output details.
+IUC-compatible Galaxy wrappers (`ccnv_extract`, `ccnv_reference`, `ccnv_ref_qc`, `ccnv_predict`) and ToolShed suite metadata live under [galaxy/](galaxy/). See the [Outputs documentation](https://matthdsm.github.io/ccnv/outputs/) for output file specifications.
 
 ---
 
@@ -117,7 +117,7 @@ ccnv predict sample.ccnv reference.ccnv --prefix results/sample
 ccnv predict sample.ccnv prenatal_ref.ccnv --mode prenatal --prefix results/sample_prenatal
 ```
 
-Outputs include bgzipped/indexed BED tables, VCFv4.2 files, self-contained offline Plotly HTML reports (`_plot.html`, including an interactive aberrations table and TSV export), and stage-tagged structured JSON QC and run-provenance reports (`<prefix>.ccnv.{extract_qc,reference_qc,ref_qc,predict_qc}.json`) recording resolved parameters, input/output sizes, and SHA-256 checksums (disable hashing with `--no-checksum`).
+See the [Outputs documentation](https://matthdsm.github.io/ccnv/outputs/) for full specifications of Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, and the self-contained offline HTML genome viewer.
 
 ---
 
@@ -125,10 +125,10 @@ Outputs include bgzipped/indexed BED tables, VCFv4.2 files, self-contained offli
 
 Visit the [documentation site](https://matthdsm.github.io/ccnv/) for detailed guides:
 
-- [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 4-stage execution model and storage contracts.
+- [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 4-stage execution model and coordinate contracts.
 - [Architecture & Call Graphs](https://matthdsm.github.io/ccnv/architecture/): Package tier hierarchy and stage-level call-graph DAGs.
-- [CLI Reference](https://matthdsm.github.io/ccnv/cli/): Flag specification, inputs, outputs, and exit codes.
-- [Visualization Overview](https://matthdsm.github.io/ccnv/visualization/): Self-contained offline HTML genome viewer tracks, clinical gene annotations and bundled catalog provenance, aberrations table, TSV export, controls, and color legends.
+- [CLI Reference](https://matthdsm.github.io/ccnv/cli/): Flag specification, defaults, inputs, and exit codes.
+- [Outputs & Visualization](https://matthdsm.github.io/ccnv/outputs/): Canonical reference for Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, interactive HTML genome viewer, and bundled gene track provenance.
 - [API Reference](https://matthdsm.github.io/ccnv/api/ccnv/): Module-by-module Python and compiled Rust API reference.
 - [Mathematical Methodology](https://matthdsm.github.io/ccnv/methodology/): Statistical models, assumptions, and citations.
 

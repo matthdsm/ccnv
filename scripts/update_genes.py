@@ -23,7 +23,7 @@ from typing import Final
 PROVENANCE_SCHEMA_VERSION: Final[str] = "1.0.0"
 BUNDLE_REL_PATH: Final[str] = "src/ccnv/io/genes_hg38.tsv.gz"
 PROVENANCE_JSON_REL_PATH: Final[str] = "src/ccnv/io/genes_hg38_provenance.json"
-PROVENANCE_DOC_REL_PATH: Final[str] = "docs/src/content/docs/visualization.md"
+PROVENANCE_DOC_REL_PATH: Final[str] = "docs/src/content/docs/outputs/visualization.md"
 CYTOBAND_REL_PATH: Final[str] = "src/ccnv/io/cytoBand_hg38.gz"
 _PROVENANCE_SECTION_RE: Final[re.Pattern[str]] = re.compile(
     r"(?ms)^## 4\. Bundled Gene Track Provenance\n.*?(?=^## |\Z)"
@@ -387,7 +387,7 @@ def _parse_ucsc_genepred(
 
 
 def render_gene_provenance_markdown(prov: Mapping[str, object]) -> str:
-    """Render Section 4 (Bundled Gene Track Provenance) for docs/src/content/docs/visualization.md."""
+    """Render Section 4 (Bundled Gene Track Provenance) for docs/src/content/docs/outputs/visualization.md."""
     rel_ver = prov.get("release_version")
     rel_disp = (
         f"`{rel_ver}`" if isinstance(rel_ver, str) and rel_ver else "`Unreleased`"
@@ -402,7 +402,7 @@ def render_gene_provenance_markdown(prov: Mapping[str, object]) -> str:
     lines = [
         "## 4. Bundled Gene Track Provenance",
         "",
-        "This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](cli.md)).",
+        "This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).",
         "",
         ":::note",
         "Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.",

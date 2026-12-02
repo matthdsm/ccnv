@@ -161,7 +161,9 @@ def _verify_and_stamp_gene_provenance(
 ) -> None:
     bundle_path = repo_root / "src" / "ccnv" / "io" / "genes_hg38.tsv.gz"
     prov_json_path = repo_root / "src" / "ccnv" / "io" / "genes_hg38_provenance.json"
-    vis_doc_path = repo_root / "docs" / "src" / "content" / "docs" / "visualization.md"
+    vis_doc_path = (
+        repo_root / "docs" / "src" / "content" / "docs" / "outputs" / "visualization.md"
+    )
     for req in (bundle_path, prov_json_path):
         if not req.is_file():
             raise FileNotFoundError(

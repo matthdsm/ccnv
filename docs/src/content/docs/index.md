@@ -49,7 +49,7 @@ pixi run ccnv --help
 
 ### Galaxy
 
-IUC-compatible Galaxy wrappers and ToolShed suite metadata live under [the `galaxy/` directory](https://github.com/matthdsm/ccnv/tree/master/galaxy) and are available for install in the [Galaxy ToolShed](https://toolshed.g2.bx.psu.edu/repositories/aa0380be26a4eb0a). See the [CLI Reference](cli.md#galaxy-tool-suite) for dataset staging and workflow output details.
+IUC-compatible Galaxy wrappers and ToolShed suite metadata live under [the `galaxy/` directory](https://github.com/matthdsm/ccnv/tree/master/galaxy) and are available for install in the [Galaxy ToolShed](https://toolshed.g2.bx.psu.edu/repositories/aa0380be26a4eb0a). See [Outputs](outputs/index.md) for output file specifications.
 
 ### Nextflow
 
@@ -125,8 +125,8 @@ run_predict(
 ## Documentation Sections
 
 - [Pipeline Architecture](pipeline.md): Data flow, coordinate contracts, and pipeline stages.
-- [CLI Reference](cli.md): Command-line options, defaults, input requirements, outputs, and exit codes.
-- [Visualization Overview](visualization.md): Self-contained offline HTML genome viewer tracks, clinical gene annotations and bundled catalog provenance, aberrations table, TSV export, controls, and color legends.
+- [CLI Reference](cli.md): Command-line options, defaults, input requirements, and exit codes.
+- [Outputs & Visualization](outputs/index.md): Canonical reference for Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, interactive HTML genome viewer, and bundled gene track provenance.
 - [Architecture & Call Graphs](architecture.md): Module dependency tiers and AST-verified pipeline call-graph DAGs.
 - [API Reference](/ccnv/api/ccnv/): Module-by-module Python and compiled Rust API reference.
 - [Mathematical Methodology](methodology.md): Statistical models, assumptions, model selections, and constant provenance.

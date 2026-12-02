@@ -37,7 +37,7 @@ Every unmasked bin (`masked == False` and finite `ratio`) is plotted at its geno
 
 Contiguous change-point segments from `SegmentResult` render on the WebGL `scattergl` layer after all bin traces so horizontal step lines spanning exact $[\text{offset}_c + \text{start}, \text{offset}_c + \text{end}]$ coordinates at their segment $\log_2 R$ appear above bin dots:
 
-- **Initial Render (Backend Calls)**: When the toolbar thresholds match the run's configured `z_threshold` and `ratio_threshold`, non-discordant segments use the exact backend calls stored in `segment_calls` (reflecting precision-weighted segment Z-scores adjusted for neighboring-bin correlation, BH-FDR $q \le 0.05$, and integer copy-number Bayes factors $\ln \mathrm{BF} \gt 2.0$ in germline mode, as detailed in [Mathematical Methodology](methodology.md)).
+- **Initial Render (Backend Calls)**: When the toolbar thresholds match the run's configured `z_threshold` and `ratio_threshold`, non-discordant segments use the exact backend calls stored in `segment_calls` (reflecting precision-weighted segment Z-scores adjusted for neighboring-bin correlation, BH-FDR $q \le 0.05$, and integer copy-number Bayes factors $\ln \mathrm{BF} \gt 2.0$ in germline mode, as detailed in [Mathematical Methodology](../methodology.md)).
 - **Interactive Recalculation**: Adjusting `|Z| >=` or `|Log2R| >=` in the top toolbar triggers a `100 ms` debounced client-side reclassification of bin markers and non-discordant segments using **Gain** ($\vert Z \vert \ge z_T$, $\vert \log_2 R \vert \ge r_T$, $\log_2 R \gt 0$, $Z \ge 0$), **Loss** ($\vert Z \vert \ge z_T$, $\vert \log_2 R \vert \ge r_T$, $\log_2 R \lt 0$, $Z \le 0$), or **Neutral** otherwise.
 
 ### 1.5 Prenatal Mode Overlays (`--mode prenatal`)
@@ -152,7 +152,7 @@ Hovering directly over any chromosome band rectangle near the top `Band` strip r
 
 ## 4. Bundled Gene Track Provenance
 
-This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](cli.md)).
+This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).
 
 :::note
 Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.

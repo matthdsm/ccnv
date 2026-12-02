@@ -352,9 +352,9 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 )
             )
             self.assertEqual(prov_after["release_version"], "99.0.0")
-            vis_stamped = (root / "docs/src/content/docs/visualization.md").read_text(
-                encoding="utf-8"
-            )
+            vis_stamped = (
+                root / "docs/src/content/docs/outputs/visualization.md"
+            ).read_text(encoding="utf-8")
             self.assertIn("## 1. What Is Visualized", vis_stamped)
             self.assertIn("## 4. Bundled Gene Track Provenance", vis_stamped)
             self.assertIn(
@@ -469,7 +469,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
 
             for check_rel in (
                 "AGENTS.md",
-                "docs/src/content/docs/cli.md",
+                "docs/src/content/docs/outputs/index.md",
                 "docs/src/content/docs/methodology.md",
                 "docs/src/content/docs/pipeline.md",
                 "src/README.md",
@@ -527,7 +527,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 min_expected_genes=3,
             )
             os.chmod(root / "src/ccnv/io/genes_hg38_provenance.json", 0o644)
-            os.chmod(root / "docs/src/content/docs/visualization.md", 0o644)
+            os.chmod(root / "docs/src/content/docs/outputs/visualization.md", 0o644)
             os.chmod(root / "CHANGELOG.md", 0o644)
 
             old_umask = os.umask(0o022)
