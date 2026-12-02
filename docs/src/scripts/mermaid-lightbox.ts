@@ -79,6 +79,39 @@ function resolveIntrinsicViewBox(svg: SVGSVGElement): string | null {
   return width > 0 && height > 0 ? `0 0 ${width} ${height}` : null;
 }
 
+function rewriteClonedSvgIds(clone: SVGSVGElement): void {
+  const origId = clone.getAttribute("id");
+  if (!origId) {
+    return;
+  }
+  const cloneId = `${origId}-lightbox`;
+  clone.setAttribute("id", cloneId);
+  for (const styleEl of clone.querySelectorAll("style")) {
+    if (styleEl.textContent) {
+      styleEl.textContent = styleEl.textContent.replaceAll(
+        `#${origId}`,
+        `#${cloneId}`,
+      );
+    }
+  }
+  for (const el of clone.querySelectorAll("[id]")) {
+    const childId = el.getAttribute("id");
+    if (childId && childId.startsWith(origId)) {
+      el.setAttribute("id", `${cloneId}${childId.slice(origId.length)}`);
+    }
+  }
+  for (const el of clone.querySelectorAll("*")) {
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.value.includes(`#${origId}`)) {
+        el.setAttribute(
+          attr.name,
+          attr.value.replaceAll(`#${origId}`, `#${cloneId}`),
+        );
+      }
+    }
+  }
+}
+
 function buildResponsiveClone(svg: SVGSVGElement): SVGSVGElement {
   const clone = svg.cloneNode(true) as SVGSVGElement;
   if (!clone.hasAttribute("viewBox")) {
@@ -87,7 +120,7 @@ function buildResponsiveClone(svg: SVGSVGElement): SVGSVGElement {
       clone.setAttribute("viewBox", viewBox);
     }
   }
-  clone.removeAttribute("id");
+  rewriteClonedSvgIds(clone);
   clone.removeAttribute("width");
   clone.removeAttribute("height");
   clone.style.removeProperty("max-width");

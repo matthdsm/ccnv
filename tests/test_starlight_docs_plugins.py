@@ -873,6 +873,10 @@ console.log(JSON.stringify({{
             self.repo_root / "docs" / "src" / "scripts" / "mermaid-lightbox.ts"
         )
         self.assertTrue(lightbox_script.is_file())
+        lightbox_src = lightbox_script.read_text(encoding="utf-8")
+        self.assertNotIn('removeAttribute("id")', lightbox_src)
+        self.assertIn("rewriteClonedSvgIds", lightbox_src)
+        self.assertIn('querySelectorAll("style")', lightbox_src)
         head_astro = (
             self.repo_root / "docs" / "src" / "components" / "Head.astro"
         ).read_text(encoding="utf-8")
