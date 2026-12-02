@@ -28,7 +28,7 @@ export default defineConfig({
       enableLog: false,
       mermaidConfig: {
         flowchart: {
-          useMaxWidth: false,
+          useMaxWidth: true,
         },
       },
     }),

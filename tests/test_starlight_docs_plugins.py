@@ -841,3 +841,39 @@ console.log(JSON.stringify({{
                 )
                 md_file = dist / alt_hrefs[0].removeprefix("/ccnv/")
                 self.assertTrue(md_file.is_file(), f"{rel} -> missing {alt_hrefs[0]}")
+
+    def test_mermaid_fit_to_screen_and_lightbox_contract(self) -> None:
+        """Verify Mermaid diagrams fit the container without horizontal scroll and load the fullscreen lightbox."""
+        astro_cfg = (self.repo_root / "docs" / "astro.config.mjs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("useMaxWidth: true", astro_cfg)
+        self.assertNotIn("useMaxWidth: false", astro_cfg)
+
+        css = (self.repo_root / "docs" / "src" / "styles" / "custom.css").read_text(
+            encoding="utf-8"
+        )
+        mermaid_rule = re.search(
+            r"\.sl-markdown-content\s+pre\.mermaid\s*\{([^}]+)\}", css
+        )
+        self.assertIsNotNone(mermaid_rule)
+        assert mermaid_rule is not None
+        self.assertNotIn("overflow-x: auto", mermaid_rule.group(1))
+
+        svg_rule = re.search(
+            r"\.sl-markdown-content\s+pre\.mermaid\s+svg\s*\{([^}]+)\}", css
+        )
+        self.assertIsNotNone(svg_rule)
+        assert svg_rule is not None
+        self.assertIn("max-width: 100%", svg_rule.group(1))
+        self.assertNotIn("max-width: none", svg_rule.group(1))
+        self.assertIn(".mermaid-lightbox", css)
+
+        lightbox_script = (
+            self.repo_root / "docs" / "src" / "scripts" / "mermaid-lightbox.ts"
+        )
+        self.assertTrue(lightbox_script.is_file())
+        head_astro = (
+            self.repo_root / "docs" / "src" / "components" / "Head.astro"
+        ).read_text(encoding="utf-8")
+        self.assertIn("mermaid-lightbox.ts", head_astro)
