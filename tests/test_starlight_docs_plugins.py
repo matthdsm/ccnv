@@ -696,6 +696,7 @@ console.log(JSON.stringify({{
         for required_dep in (
             "astro-og-canvas",
             "sharp",
+            "starlight-codeblocks",
             "starlight-links-validator",
             "starlight-llms-txt",
             "starlight-pydocs",
@@ -707,6 +708,9 @@ console.log(JSON.stringify({{
             encoding="utf-8"
         )
         for required_token in (
+            "codeblocks(",
+            "linksValidatorExclude",
+            ".scb-deco",
             "starlightLinksValidator(",
             "starlightLlmsTxt(",
             "rawContent: true",
@@ -719,6 +723,11 @@ console.log(JSON.stringify({{
             "collapsed: true",
         ):
             self.assertIn(required_token, astro_cfg)
+        self.assertLess(
+            astro_cfg.index("codeblocks("),
+            astro_cfg.index("starlightPydocs("),
+            "codeblocks() must be registered before starlightPydocs()",
+        )
         self.assertNotIn("starlightPageActions", astro_cfg)
 
         self.assertFalse((self.repo_root / "docs" / "src" / "og-pages.ts").exists())
@@ -748,6 +757,8 @@ console.log(JSON.stringify({{
         self.assertIn(r"\frac{", llms_full)
         self.assertIn("```mermaid\n", llms_full)
         self.assertNotIn("[Section titled", llms_full)
+        self.assertNotIn("scb-deco", llms_full)
+        self.assertNotIn("Copy commands", llms_full)
 
         index_md = (dist / "index.md").read_text(encoding="utf-8")
         self.assertTrue(index_md.startswith("# ccnv\n"))
