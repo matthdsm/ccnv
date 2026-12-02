@@ -1,0 +1,38 @@
+%%metro title: ccnv reference Command Flow
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: cohort | Cohort Samplesheet | #2db572
+%%metro line: flat | Flat FASTA | #ff9800
+%%metro line: prenatal | Prenatal Models | #9b59b6
+%%metro file: in_ss | YAML/JSON | Samplesheet
+%%metro file: in_fa | FASTA | Reference FASTA
+%%metro file: out_ref | Parquet/JSON | Ref .ccnv & QC
+
+graph LR
+    subgraph load_sec [Input & Rebinning]
+        in_ss[ ]
+        in_fa[ ]
+        val[Validate & Rebin]
+        in_ss -->|cohort,prenatal| val
+        in_fa -->|flat| val
+    end
+
+    subgraph norm_sec [Scaling & Branching]
+        cov[DESeq2 & Poisson GC]
+        sex[Sex & Branching]
+        cov -->|cohort,flat,prenatal| sex
+    end
+
+    subgraph fit_sec [Modeling & Output]
+        pca[SVHT PCA]
+        proto[Prototypes & EB Nulls]
+        pren[FFY, FFA, FFX & Fisher]
+        out_ref[ ]
+        pca -->|cohort,flat,prenatal| proto
+        proto -->|cohort,flat,prenatal| out_ref
+        pren -->|prenatal| out_ref
+    end
+
+    val -->|cohort,flat,prenatal| cov
+    sex -->|cohort,flat,prenatal| pca
+    sex -->|prenatal| pren

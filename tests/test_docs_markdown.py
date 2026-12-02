@@ -676,6 +676,21 @@ class TestDocsMarkdown(unittest.TestCase):
                                 errors.append(
                                     f"{rel}:{idx} broken Starlight API route {link!r} (no module under src/{mod_rel})"
                                 )
+                        elif sub_route.startswith("diagrams/") and sub_route.endswith(
+                            ".svg"
+                        ):
+                            diagram_stem = Path(sub_route).stem
+                            mmd_cand = (
+                                self.repo_root
+                                / "docs"
+                                / "src"
+                                / "diagrams"
+                                / f"{diagram_stem}.mmd"
+                            )
+                            if not mmd_cand.is_file():
+                                errors.append(
+                                    f"{rel}:{idx} broken Starlight diagram route {link!r} (missing docs/src/diagrams/{diagram_stem}.mmd)"
+                                )
                         elif (
                             sub_route not in llms_routes
                             and sub_route not in published_starlight_slugs

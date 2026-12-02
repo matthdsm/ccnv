@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Animated `nf-metro` Pipeline Diagrams**: Replaced documentation workflow flowcharts with animated, transparent-theme `nf-metro` SVG metro maps built automatically during `docs-build`, plus a pre-rendered SVG overview in `README.md`.
 - **Unified Outputs & Visualization Docs Section**: Consolidated all Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON, and HTML visualization docs under the dedicated `Outputs` section, removing duplicate output descriptions from CLI and pipeline pages.
 - **Interactive Code Blocks & Fit-to-Screen Mermaid Diagrams**: Coupled `starlight-codeblocks` with `starlight-pydocs` (API hover cards, code tabs, fill-in placeholders, and expandable schemas) and fit Mermaid diagrams to screen width with a fullscreen click-to-expand overlay.
 - **Stage-Tagged QC JSON Filenames**: Renamed QC JSON outputs across the CLI and Galaxy wrappers to `<prefix>.ccnv.<stage>_qc.json` (`extract`, `reference`, `ref_qc`, `predict`) so outputs self-identify without prefix collisions.

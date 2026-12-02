@@ -1,0 +1,45 @@
+%%metro title: ccnv extract Stage
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: bam | BAM Alignment | #2db572
+%%metro line: cram | CRAM + FASTA | #0570b0
+%%metro line: parallel | Multi-Threaded (50 Mb Tiles) | #ff9800
+%%metro line: seq | Single-Threaded Stream | #9b59b6
+%%metro file: bam_in | BAM | BAM Input
+%%metro file: cram_in | CRAM | CRAM Input
+%%metro file: pq_out | Parquet/JSON | Sample .ccnv & QC
+
+graph LR
+    subgraph input_sec [Input & Header Validation]
+        bam_in[ ]
+        cram_in[ ]
+        fai_chk[Indexed FASTA]
+        hdr[Parse Header]
+        canon[Canonical Filter]
+        cram_in -->|cram| fai_chk
+        bam_in -->|bam| hdr
+        fai_chk -->|cram| hdr
+        hdr -->|bam,cram| canon
+    end
+
+    subgraph scan_sec [Rust ccnv._core Streaming]
+        idx_chk[Verify Index]
+        tile_scan[50 Mb Parallel Tiles]
+        no_idx[No Index Needed]
+        seq_scan[Sequential Stream]
+        idx_chk -->|parallel| tile_scan
+        no_idx -->|seq| seq_scan
+    end
+
+    subgraph bin_sec [Filtering, Binning & Output]
+        flt[Read Filters & QC]
+        dyad[Dyad & 24-Band Binning]
+        pq_out[ ]
+        flt -->|parallel,seq| dyad
+        dyad -->|parallel,seq| pq_out
+    end
+
+    canon -->|parallel| idx_chk
+    canon -->|seq| no_idx
+    tile_scan -->|parallel| flt
+    seq_scan -->|seq| flt

@@ -1,0 +1,47 @@
+%%metro title: ccnv predict Stage
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: germline | Germline Mode | #2db572
+%%metro line: prenatal | Prenatal cfDNA Mode | #9b59b6
+%%metro line: ref | Reference Model | #0570b0
+%%metro file: smp_in | BAM/CRAM/.ccnv | Test Sample
+%%metro file: ref_in | Parquet | Reference .ccnv
+%%metro file: out_files | BED/VCF/HTML | BED, VCF, QC & HTML
+
+graph LR
+    subgraph load_sec [Load & Compatibility]
+        smp_in[ ]
+        ref_in[ ]
+        compat[Schema 2.0.0 & Rebin]
+        branch[Select Branches]
+        smp_in -->|germline,prenatal| compat
+        ref_in -->|ref| compat
+        compat -->|germline,prenatal,ref| branch
+    end
+
+    subgraph norm_sec [Projection & Normalization]
+        proj[DESeq2, GC & Huber PCA]
+        proto[Prototype log2 Ratio]
+        eb_w[Masking & EB Weights]
+        proj -->|germline,prenatal| proto
+        proto -->|germline,prenatal| eb_w
+    end
+
+    subgraph call_sec [Segmentation & Calling]
+        pelt[Arm Split & Rust PELT]
+        blue[BLUE Z-Scores]
+        germ_call[Integer CN (0-4+)]
+        pren_ann[SCA, active_ff & Origin]
+        pelt -->|germline,prenatal| blue
+        blue -->|germline| germ_call
+        blue -->|prenatal| pren_ann
+    end
+
+    subgraph out_sec [Deliverables]
+        out_files[ ]
+    end
+
+    branch -->|germline,prenatal| proj
+    eb_w -->|germline,prenatal| pelt
+    germ_call -->|germline| out_files
+    pren_ann -->|prenatal| out_files

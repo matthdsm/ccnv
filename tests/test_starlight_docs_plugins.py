@@ -914,3 +914,66 @@ console.log(JSON.stringify({{
             'title="<prefix>.ccnv.predict_qc.json"',
         ):
             self.assertIn(schema_title, qc_doc)
+
+    def test_nf_metro_diagrams_contract(self) -> None:
+        """Verify nf-metro docs integration, .mmd source coverage, README static SVG, and built animated SVGs."""
+        pyproject = (self.repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn("nf-metro", pyproject)
+        self.assertIn("docs-diagrams =", pyproject)
+        self.assertIn('depends-on = ["docs-install", "docs-diagrams"]', pyproject)
+
+        gitignore = (self.repo_root / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("docs/public/diagrams/", gitignore)
+
+        render_script = self.repo_root / "scripts" / "render_metro_diagrams.py"
+        self.assertTrue(render_script.is_file())
+
+        diagrams_dir = self.repo_root / "docs" / "src" / "diagrams"
+        mmd_stems = {p.stem for p in diagrams_dir.glob("*.mmd")}
+        self.assertIn("readme-pipeline", mmd_stems)
+        site_mmd_stems = mmd_stems - {"readme-pipeline"}
+        self.assertEqual(len(site_mmd_stems), 10)
+
+        readme_svg = self.repo_root / "docs" / "assets" / "readme-pipeline.svg"
+        self.assertTrue(readme_svg.is_file())
+        readme_svg_text = readme_svg.read_text(encoding="utf-8")
+        self.assertIn("<svg", readme_svg_text)
+        self.assertIn("@keyframes", readme_svg_text)
+        self.assertIn("prefers-color-scheme: dark", readme_svg_text)
+        readme_md = (self.repo_root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/assets/readme-pipeline.svg", readme_md)
+
+        docs_root = self.repo_root / "docs" / "src" / "content" / "docs"
+        referenced_stems: set[str] = set()
+        for md_path in sorted(docs_root.rglob("*.md")):
+            text = md_path.read_text(encoding="utf-8")
+            for match in re.finditer(r"/ccnv/diagrams/([A-Za-z0-9_-]+)\.svg", text):
+                referenced_stems.add(match.group(1))
+        self.assertEqual(
+            referenced_stems,
+            site_mmd_stems,
+            "Every non-README .mmd source must be referenced once+ by Starlight docs with no orphans",
+        )
+
+        css = (self.repo_root / "docs" / "src" / "styles" / "custom.css").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('img[src*="/diagrams/"]', css)
+        self.assertIn("color-scheme: light", css)
+        self.assertIn("color-scheme: dark", css)
+        lightbox_src = (
+            self.repo_root / "docs" / "src" / "scripts" / "mermaid-lightbox.ts"
+        ).read_text(encoding="utf-8")
+        self.assertIn("METRO_IMG_SELECTOR", lightbox_src)
+        self.assertIn("openMetroImage", lightbox_src)
+
+        dist_diagrams = self.repo_root / "docs" / "dist" / "diagrams"
+        if not (self.repo_root / "docs" / "dist" / "index.html").is_file():
+            return
+        for stem in sorted(referenced_stems):
+            svg_path = dist_diagrams / f"{stem}.svg"
+            self.assertTrue(svg_path.is_file(), f"Missing built diagram {svg_path}")
+            svg_text = svg_path.read_text(encoding="utf-8")
+            self.assertIn("<svg", svg_text)
+            self.assertIn("@keyframes", svg_text)
+            self.assertIn("prefers-color-scheme: dark", svg_text)

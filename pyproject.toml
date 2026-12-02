@@ -120,11 +120,13 @@ ccnv = { path = ".", editable = true, extras = ["dev"] }
 [tool.pixi.feature.docs.dependencies]
 nodejs = ">=22.12,<25"
 griffe = ">=1.0,<3"
+nf-metro = ">=3.2,<4"
 
 [tool.pixi.feature.docs.tasks]
 docs-install = { cmd = "npm ci --no-audit --no-fund", cwd = "docs", inputs = ["docs/package.json", "docs/package-lock.json"], outputs = ["docs/node_modules/.package-lock.json"] }
-docs-build = { cmd = "npm run build", cwd = "docs", depends-on = ["docs-install"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
-docs-serve = { cmd = "npm run dev", cwd = "docs", depends-on = ["docs-install"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
+docs-diagrams = { cmd = "python scripts/render_metro_diagrams.py", inputs = ["docs/src/diagrams/*.mmd", "scripts/render_metro_diagrams.py"] }
+docs-build = { cmd = "npm run build", cwd = "docs", depends-on = ["docs-install", "docs-diagrams"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
+docs-serve = { cmd = "npm run dev", cwd = "docs", depends-on = ["docs-install", "docs-diagrams"], env = { ASTRO_TELEMETRY_DISABLED = "1" } }
 
 [tool.pixi.feature.galaxy.dependencies]
 planemo = "*"

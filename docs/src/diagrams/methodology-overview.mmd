@@ -1,0 +1,50 @@
+%%metro title: Four-Stage ccnv Architecture
+%%metro theme: transparent
+%%metro legend: bl
+%%metro line: sample | Sample Alignment / Parquet | #2db572
+%%metro line: cohort | Control Cohort / FASTA | #0570b0
+%%metro line: tracks | GC & Mappability Tracks | #00bcd4
+%%metro line: audit | Quality Audit | #ff9800
+%%metro file: bam_in | BAM/CRAM | Alignment
+%%metro file: ss_in | YAML/FASTA | Cohort / FASTA
+%%metro file: trk_in | BigWig/FA | GC & Mappability
+%%metro file: audit_out | JSON | Verdict JSON
+%%metro file: bed_out | BED/VCF | BED & VCFv4.2
+%%metro file: html_out | HTML/JSON | Plotly Viewer & QC
+%%metro grid: s1 | 0,0
+%%metro grid: s2 | 0,1
+%%metro grid: s4 | 1,0
+%%metro grid: s3 | 1,1
+
+graph LR
+    subgraph s1 [Extract]
+        bam_in[ ]
+        sample_c[Sample .ccnv]
+        bam_in -->|sample| sample_c
+    end
+
+    subgraph s2 [Reference]
+        ss_in[ ]
+        trk_in[ ]
+        ref_c[Reference .ccnv]
+        ss_in -->|cohort| ref_c
+        trk_in -->|tracks| ref_c
+    end
+
+    subgraph s3 [Ref-QC]
+        audit_s[Audit Quality]
+        audit_out[ ]
+        audit_s -->|audit| audit_out
+    end
+
+    subgraph s4 [Predict]
+        seg_call[Normalize, Segment & Call]
+        bed_out[ ]
+        html_out[ ]
+        seg_call -->|sample| bed_out
+        seg_call -->|cohort| html_out
+    end
+
+    sample_c -->|sample| seg_call
+    ref_c -->|cohort| seg_call
+    ref_c -->|audit| audit_s
