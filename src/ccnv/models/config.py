@@ -102,6 +102,11 @@ def _require_nonneg_int(val: object, name: str) -> None:
         raise ValueError(f"{name} must be a non-negative integer")
 
 
+def _require_bool(val: object, name: str) -> None:
+    if not isinstance(val, bool):
+        raise TypeError(f"{name} must be a boolean")
+
+
 class AnalysisMode(StrEnum):
     """Allowed pipeline analysis modes."""
 
@@ -225,11 +230,13 @@ class ExtractConfig:
     filters: ReadFilters = ReadFilters()
     threads: int = 1
     all_contigs: bool = False
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate extraction configuration invariants."""
         _require_pos_int(self.bin_size, "bin_size")
         _require_pos_int(self.threads, "threads")
+        _require_bool(self.checksum, "checksum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +265,7 @@ class ReferenceConfig:
     mode: AnalysisMode | Literal["germline", "prenatal"] = AnalysisMode.germline
     prenatal_bin_size: int = 100000
     seed: int = 42
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate reference configuration invariants."""
@@ -278,6 +286,7 @@ class ReferenceConfig:
             raise ValueError(
                 f"mode must be 'germline' or 'prenatal', got {self.mode!r}"
             )
+        _require_bool(self.checksum, "checksum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +295,7 @@ class ReferenceQCConfig:
 
     reference: Path
     prefix: Path | None = None
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate reference QC configuration paths."""
@@ -293,6 +303,7 @@ class ReferenceQCConfig:
             object.__setattr__(self, "reference", Path(self.reference))
         if self.prefix is not None and not isinstance(self.prefix, Path):
             object.__setattr__(self, "prefix", Path(self.prefix))
+        _require_bool(self.checksum, "checksum")
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +333,7 @@ class PredictConfig:
     mode: AnalysisMode | Literal["germline", "prenatal"] = AnalysisMode.germline
     min_fetal_fraction_warning: float = 0.04
     twins: bool = False
+    checksum: bool = True
 
     def __post_init__(self) -> None:
         """Validate prediction configuration invariants."""
@@ -341,8 +353,8 @@ class PredictConfig:
             )
         if not (0.0 <= self.min_fetal_fraction_warning <= 1.0):
             raise ValueError("min_fetal_fraction_warning must be between 0.0 and 1.0")
-        if not isinstance(self.twins, bool):
-            raise TypeError("twins must be a boolean")
+        _require_bool(self.twins, "twins")
+        _require_bool(self.checksum, "checksum")
 
 
 __all__ = [

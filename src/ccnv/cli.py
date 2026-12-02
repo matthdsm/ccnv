@@ -130,6 +130,14 @@ LogLevelOption = Annotated[
     ),
 ]
 
+ChecksumOption = Annotated[
+    bool,
+    typer.Option(
+        "--checksum/--no-checksum",
+        help="Compute SHA-256 checksums for input and output files in QC JSON",
+    ),
+]
+
 ModeOption = Annotated[
     AnalysisMode,
     typer.Option(
@@ -268,6 +276,7 @@ def extract(
             ),
         ),
     ] = DEFAULT_THREADS,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Extract binned counts from one alignment into canonical sample Parquet."""
@@ -293,6 +302,7 @@ def extract(
             ),
             threads=threads,
             all_contigs=all_contigs,
+            checksum=checksum,
         )
         from ccnv.extract import run as run_extract
 
@@ -415,6 +425,7 @@ def reference(
             help="CPU budget for parallel loading and reference modeling",
         ),
     ] = DEFAULT_THREADS,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Build a reference model from control samples or a flat FASTA layout."""
@@ -439,6 +450,7 @@ def reference(
                     tuple(autosomal_contig) if autosomal_contig else None
                 ),
                 bin_size=bin_size,
+                checksum=checksum,
                 fasta=fasta,
                 gc=gc,
                 mappability=mappability,
@@ -483,6 +495,7 @@ def ref_qc(
             ),
         ),
     ] = None,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Analyze an existing reference model and evaluate quality control metrics."""
@@ -496,7 +509,9 @@ def ref_qc(
     ):
         from ccnv.ref_qc import run_reference_qc
 
-        run_reference_qc(ReferenceQCConfig(reference=reference, prefix=prefix))
+        run_reference_qc(
+            ReferenceQCConfig(reference=reference, prefix=prefix, checksum=checksum)
+        )
 
 
 @app.command(cls=_VersionCommand)
@@ -648,6 +663,7 @@ def predict(
             help="Declare a known twin pregnancy in prenatal mode (--no-twins leaves automatic twin detection enabled)",
         ),
     ] = False,
+    checksum: ChecksumOption = True,
     loglevel: LogLevelOption = LogLevel.warning,
 ) -> None:
     """Predict copy-number events for one sample."""
@@ -685,6 +701,7 @@ def predict(
                 mode=mode,
                 twins=twins,
                 threads=threads,
+                checksum=checksum,
             )
         )
 

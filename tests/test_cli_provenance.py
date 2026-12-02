@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import get_args
 from unittest.mock import patch
@@ -24,7 +25,15 @@ from ccnv.cli import app
 from ccnv.extract import run as run_extract
 from ccnv.io.genes import BUNDLED_HG38_GENES_RESOURCE
 from ccnv.io.tracks import BUNDLED_HG38_CYTOBANDS_RESOURCE
-from ccnv.models import SCHEMA_VERSION, ExtractConfig, QCStage, qc_json_path
+from ccnv.models import (
+    SCHEMA_VERSION,
+    ExtractConfig,
+    PredictConfig,
+    QCStage,
+    ReferenceConfig,
+    ReferenceQCConfig,
+    qc_json_path,
+)
 from ccnv.qc import (
     compute_cohort_fingerprint,
     compute_file_fingerprint,
@@ -130,6 +139,67 @@ class TestCliProvenanceContracts(unittest.TestCase):
         invalid_stage: object = "unknown"
         with self.assertRaises(ValueError):
             qc_json_path(Path("sample"), invalid_stage)
+
+    def test_every_cli_command_exposes_checksum_option_defaulting_true(self) -> None:
+        group = typer.main.get_command(app)
+        for cmd_name, cmd in group.commands.items():
+            with self.subTest(command=cmd_name):
+                checksum_param = next(
+                    (param for param in cmd.params if param.name == "checksum"),
+                    None,
+                )
+                self.assertIsNotNone(
+                    checksum_param,
+                    f"CLI command {cmd_name!r} must expose --checksum/--no-checksum",
+                )
+                assert checksum_param is not None
+                self.assertIs(checksum_param.default, True)
+                self.assertEqual(checksum_param.opts, ["--checksum"])
+                self.assertEqual(checksum_param.secondary_opts, ["--no-checksum"])
+
+    def test_stage_configs_checksum_default_and_validation(self) -> None:
+        bad_checksum: object = "yes"
+        factories: list[
+            tuple[
+                str,
+                Callable[
+                    ...,
+                    ExtractConfig | ReferenceConfig | ReferenceQCConfig | PredictConfig,
+                ],
+                dict[str, object],
+            ]
+        ] = [
+            (
+                "ExtractConfig",
+                ExtractConfig,
+                {"alignment": Path("in.bam"), "prefix": Path("out")},
+            ),
+            ("ReferenceConfig", ReferenceConfig, {"prefix": Path("ref")}),
+            (
+                "ReferenceQCConfig",
+                ReferenceQCConfig,
+                {"reference": Path("ref.ccnv")},
+            ),
+            (
+                "PredictConfig",
+                PredictConfig,
+                {
+                    "sample": Path("sample.ccnv"),
+                    "reference": Path("ref.ccnv"),
+                    "prefix": Path("out"),
+                },
+            ),
+        ]
+        for name, factory, kwargs in factories:
+            with self.subTest(config=name):
+                default_cfg = factory(**kwargs)
+                self.assertIs(default_cfg.checksum, True)
+
+                disabled_cfg = factory(**kwargs, checksum=False)
+                self.assertIs(disabled_cfg.checksum, False)
+
+                with self.assertRaises(TypeError):
+                    factory(**kwargs, checksum=bad_checksum)
 
     def _assert_run_block(
         self,
