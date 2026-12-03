@@ -132,23 +132,54 @@ def infer_segment_ploidies(
         else set()
     )
     total_x_bins = (
-        sum(seg.bin_count for seg in segments if seg.contig in prenatal_xy_x_contigs)
+        sum(
+            max(0, seg.bin_count)
+            for seg in segments
+            if seg.contig in prenatal_xy_x_contigs
+        )
         if prenatal_xy_x_contigs
         else 0
     )
+    x_loss_pairs = (
+        [
+            (seg.ratio, max(0, seg.bin_count))
+            for seg in segments
+            if seg.contig in prenatal_xy_x_contigs
+            and seg.call == "loss"
+            and math.isfinite(seg.ratio)
+        ]
+        if prenatal_xy_x_contigs
+        else []
+    )
+    called_x_loss_bins = sum(bc for _, bc in x_loss_pairs)
+    r_x_loss_base: float | None = None
+    if total_x_bins > 0 and called_x_loss_bins >= 0.75 * total_x_bins and x_loss_pairs:
+        half_w = 0.5 * called_x_loss_bins
+        acc_w = 0
+        for r_val, bc in sorted(x_loss_pairs):
+            acc_w += bc
+            if acc_w >= half_w:
+                r_x_loss_base = 2.0 ** min(20.0, max(-20.0, r_val))
+                break
     result_ploidies: list[int] = []
     for seg in segments:
         is_maternal_or_sca = (seg.origin_call or "").startswith(
             "MATERNAL_"
         ) or seg.discordance_reason == "SCA_DISCORDANT"
-        is_concordant_xy_whole_x = (
+        is_concordant_xy_whole_x = False
+        if (
             seg.contig in prenatal_xy_x_contigs
             and seg.call == "loss"
             and not seg.discordant
             and seg.origin_call is None
-            and total_x_bins > 0
-            and seg.bin_count >= 0.25 * total_x_bins
-        )
+            and r_x_loss_base is not None
+            and math.isfinite(seg.ratio)
+        ):
+            r_seg_clamped = 2.0 ** min(20.0, max(-20.0, seg.ratio))
+            is_focal_x_dev = seg.bin_count < 0.25 * total_x_bins and abs(
+                r_seg_clamped - r_x_loss_base
+            ) > max(1e-4, 0.25 * abs(1.0 - r_x_loss_base))
+            is_concordant_xy_whole_x = not is_focal_x_dev
         if is_maternal_or_sca or is_concordant_xy_whole_x:
             result_ploidies.append(2)
         else:
@@ -195,7 +226,8 @@ def format_iscn_notation(
             if copy_number is not None
             else (ploidy + 1 if call == "gain" else max(0, ploidy - 1))
         )
-        suffix = f"x{base_cn}[{rounded_mosaic:.2f}]"
+        mosaic_pct = (round(rounded_mosaic * 10_000) + 50) // 100
+        suffix = f"x{base_cn}[{mosaic_pct / 100:.2f}]"
     elif copy_number is not None:
         cn_val = max(0, int(copy_number))
         suffix = f"x{cn_val}"

@@ -626,6 +626,19 @@ class TestIscnNotation(unittest.TestCase):
             ),
             "seq[GRCh38] 17p12(1000001_2000000)x3[0.01]",
         )
+        # Midpoint value 0.125 rounds half-up identically in Python and JS (x3[0.13])
+        self.assertEqual(
+            format_iscn_notation(
+                "chr17",
+                1_000_000,
+                2_000_000,
+                "gain",
+                bands,
+                mosaic_fraction=0.125,
+                genome_build="GRCh38",
+            ),
+            "seq[GRCh38] 17p12(1000001_2000000)x3[0.13]",
+        )
 
         # 3. Prenatal singleton XY: concordant whole-X loss uses diploid baseline 2 (x1~2),
         #    focal X loss uses haploid baseline 1 (x0~1), and SCA_DISCORDANT custom-threshold
@@ -648,9 +661,20 @@ class TestIscnNotation(unittest.TestCase):
             SCAResult("XY", False, 0.99, -2.0),
         )
         seg_whole_x = replace(
-            SegmentResult("chrX", 0, 150_000_000, -0.08, -4.5, 1.0, 1000, "loss"),
+            SegmentResult("chrX", 0, 120_000_000, -0.08, -4.5, 1.0, 800, "loss"),
             copy_number=None,
             q_value=1e-6,
+            discordant=False,
+            origin_call=None,
+        )
+        # Smaller 200-bin concordant whole-X segment at the same ratio (<25% of chrX bins)
+        # must also receive diploid baseline 2 (matching prenatal_origin.py)
+        seg_whole_x_small = replace(
+            SegmentResult(
+                "chrX", 120_000_000, 150_000_000, -0.08, -4.0, 1.0, 200, "loss"
+            ),
+            copy_number=None,
+            q_value=1e-5,
             discordant=False,
             origin_call=None,
         )
@@ -669,6 +693,15 @@ class TestIscnNotation(unittest.TestCase):
             discordance_reason="SCA_DISCORDANT",
             origin_call=None,
         )
+        # Midpoint mosaic_fraction=0.125 verifies Python/JS half-up parity under custom thresholds
+        seg_mid_mosaic = replace(
+            SegmentResult("chrX", 20_000_000, 30_000_000, 0.08, 3.8, 1.0, 25, "gain"),
+            copy_number=None,
+            q_value=1e-5,
+            discordant=False,
+            origin_call="MATERNAL_MOSAIC",
+            mosaic_fraction=0.125,
+        )
         cyto_x = (
             Cytoband("chrX", 0, 50_000_000, "p22.33", "gneg"),
             Cytoband("chrX", 50_000_000, 150_000_000, "q28", "gpos25"),
@@ -678,7 +711,13 @@ class TestIscnNotation(unittest.TestCase):
             render_genome_plot(
                 html_path,
                 bins_xy,
-                (seg_whole_x, seg_focal_x, seg_sca_x),
+                (
+                    seg_whole_x,
+                    seg_whole_x_small,
+                    seg_focal_x,
+                    seg_sca_x,
+                    seg_mid_mosaic,
+                ),
                 {"chrX": 150_000_000},
                 cytobands=cyto_x,
                 z_threshold=3.0,
@@ -693,12 +732,15 @@ class TestIscnNotation(unittest.TestCase):
             actions=[{"kind": "set_z", "value": "2.0"}],
         )
         tbody = str(out["tbodyHtml"])
-        # Whole-X concordant XY loss -> diploid x1~2
-        self.assertIn("seq[GRCh38] Xp22.33q28(1_150000000)x1~2", tbody)
+        # Both 800-bin and 200-bin concordant whole-X XY losses -> diploid x1~2
+        self.assertIn("seq[GRCh38] Xp22.33q28(1_120000000)x1~2", tbody)
+        self.assertIn("seq[GRCh38] Xq28(120000001_150000000)x1~2", tbody)
         # Focal XY loss -> haploid x0~1
         self.assertIn("seq[GRCh38] Xp22.33(1_5000000)x0~1", tbody)
         # SCA_DISCORDANT under custom thresholds -> diploid x1~2
         self.assertIn("seq[GRCh38] Xp22.33(10000001_20000000)x1~2", tbody)
+        # Midpoint mosaic_fraction=0.125 under custom thresholds -> half-up x3[0.13]
+        self.assertIn("seq[GRCh38] Xp22.33(20000001_30000000)x3[0.13]", tbody)
 
 
 if __name__ == "__main__":

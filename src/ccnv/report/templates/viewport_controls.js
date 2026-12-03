@@ -54,7 +54,8 @@ const formatIscnNotation = (chrom, bFirst, bLast, s, e, call, cnVal, mosaicFrac,
     const baseCn = hasCn
       ? Math.max(0, Math.round(cnVal))
       : (call === "gain" ? ploidy + 1 : Math.max(0, ploidy - 1));
-    suffix = `x${baseCn}[${roundedM.toFixed(2)}]`;
+    const mosaicPct = Math.floor((Math.round(roundedM * 1e4) + 50) / 100);
+    suffix = `x${baseCn}[${(mosaicPct / 100).toFixed(2)}]`;
   } else if (hasCn) {
     suffix = `x${Math.max(0, Math.round(cnVal))}`;
   } else {
