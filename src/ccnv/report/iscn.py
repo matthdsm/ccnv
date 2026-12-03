@@ -1,0 +1,198 @@
+"""ISCN 2020/2024 copy-number notation formatting for called CNV segments."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+
+from ccnv.models import (
+    BRANCH_MALE_SEX,
+    BRANCH_PRENATAL_FFY,
+    BinResult,
+    CallType,
+    Cytoband,
+    FetalFractionResult,
+    SegmentResult,
+    normalize_chr,
+)
+
+__all__ = [
+    "annotate_segments_iscn",
+    "format_iscn_notation",
+    "infer_contig_ploidies",
+    "resolve_cytoband_bounds",
+]
+
+
+def _strip_band_contig_prefix(band_name: str, chrom: str) -> str:
+    """Strip an optional leading contig prefix before the band arm/region token."""
+    cleaned = band_name.strip()
+    if not cleaned or not chrom:
+        return cleaned
+    lower = cleaned.lower()
+    chrom_lower = chrom.lower()
+    for prefix in (f"chr{chrom_lower}", chrom_lower):
+        if lower.startswith(prefix) and len(cleaned) > len(prefix):
+            rest = cleaned[len(prefix) :]
+            if rest[0].isalpha():
+                return rest
+    return cleaned
+
+
+def resolve_cytoband_bounds(
+    contig: str,
+    start: int,
+    end: int,
+    bands_by_contig: Mapping[str, Sequence[Cytoband]],
+) -> tuple[str, str] | None:
+    """Resolve the stripped first and last overlapping cytoband names for an interval."""
+    bands = bands_by_contig.get(contig)
+    if not bands or end <= start:
+        return None
+    first: Cytoband | None = None
+    last: Cytoband | None = None
+    for band in bands:
+        if band.start >= end or band.end <= start or not band.name.strip():
+            continue
+        if first is None or (band.start, band.end) < (first.start, first.end):
+            first = band
+        if last is None or (band.end, band.start) > (last.end, last.start):
+            last = band
+    if first is None or last is None:
+        return None
+    chrom = normalize_chr(contig)
+    first_name = _strip_band_contig_prefix(first.name, chrom)
+    last_name = _strip_band_contig_prefix(last.name, chrom)
+    if not first_name or not last_name:
+        return None
+    return first_name, last_name
+
+
+def infer_contig_ploidies(
+    bins: Sequence[BinResult],
+    prenatal_result: FetalFractionResult | None = None,
+) -> dict[str, int]:
+    """Infer baseline copy-number ploidy per contig from normalized bin branches."""
+    is_mm_twin = (
+        prenatal_result is not None
+        and prenatal_result.gestation == "twin"
+        and prenatal_result.fetal_sexes == ("M", "M")
+    )
+    is_singleton_xy = (
+        prenatal_result is not None
+        and prenatal_result.gestation == "singleton"
+        and prenatal_result.sca.call == "XY"
+    )
+    ploidies: dict[str, int] = {}
+    for result in bins:
+        is_ffy = result.branch == BRANCH_PRENATAL_FFY
+        branch_ploidy = (
+            2
+            if (is_ffy and is_mm_twin)
+            else (1 if (result.branch == BRANCH_MALE_SEX or is_ffy) else 2)
+        )
+        for contig in dict.fromkeys(result.contigs):
+            if is_singleton_xy and normalize_chr(contig) == "X":
+                ploidies[contig] = 1
+            else:
+                ploidies[contig] = branch_ploidy
+    return ploidies
+
+
+def format_iscn_notation(
+    contig: str,
+    start: int,
+    end: int,
+    call: CallType | None,
+    bands_by_contig: Mapping[str, Sequence[Cytoband]],
+    *,
+    copy_number: int | None = None,
+    mosaic_fraction: float | None = None,
+    genome_build: str | None = None,
+    baseline_ploidy: int = 2,
+) -> str | None:
+    """Format a called CNV interval in ISCN 2020/2024 copy-number notation."""
+    if call not in ("gain", "loss") or end <= start:
+        return None
+    bounds = resolve_cytoband_bounds(contig, start, end, bands_by_contig)
+    if bounds is None:
+        return None
+    first_band, last_band = bounds
+    chrom = normalize_chr(contig)
+    band_span = (
+        f"{chrom}{first_band}"
+        if first_band.lower() == last_band.lower()
+        else f"{chrom}{first_band}{last_band}"
+    )
+    prefix = f"seq[{genome_build}] " if genome_build else "seq "
+    coords = f"({start + 1}_{end})"
+    ploidy = max(1, int(baseline_ploidy))
+    if copy_number is not None:
+        cn_val = max(0, int(copy_number))
+        suffix = f"x{cn_val}"
+    elif (
+        mosaic_fraction is not None
+        and math.isfinite(mosaic_fraction)
+        and 0.005 <= mosaic_fraction < 0.995
+    ):
+        base_cn = ploidy + 1 if call == "gain" else max(0, ploidy - 1)
+        suffix = f"x{base_cn}[{mosaic_fraction:.2f}]"
+    else:
+        suffix = (
+            f"x{ploidy}~{ploidy + 1}"
+            if call == "gain"
+            else f"x{max(0, ploidy - 1)}~{ploidy}"
+        )
+    return f"{prefix}{band_span}{coords}{suffix}"
+
+
+def annotate_segments_iscn(
+    segments: Sequence[SegmentResult],
+    cytobands: Sequence[Cytoband] | None,
+    *,
+    genome_build: str | None = None,
+    contig_ploidy: Mapping[str, int] | None = None,
+) -> tuple[SegmentResult, ...]:
+    """Return segments with ISCN 2020/2024 strings populated on called intervals."""
+    if not segments:
+        return ()
+    if not cytobands or not any(
+        seg.iscn is None and seg.call in ("gain", "loss") for seg in segments
+    ):
+        return tuple(segments)
+
+    grouped: dict[str, list[Cytoband]] = {}
+    for band in cytobands:
+        grouped.setdefault(band.contig, []).append(band)
+    bands_by_contig: dict[str, tuple[Cytoband, ...]] = {
+        contig: tuple(sorted(items, key=lambda b: (b.start, b.end)))
+        for contig, items in grouped.items()
+    }
+
+    annotated: list[SegmentResult] = []
+    for seg in segments:
+        if seg.iscn is not None or seg.call not in ("gain", "loss"):
+            annotated.append(seg)
+            continue
+        is_maternal_or_sca = (seg.origin_call or "").startswith(
+            "MATERNAL_"
+        ) or seg.discordance_reason == "SCA_DISCORDANT"
+        base_ploidy = (
+            2
+            if is_maternal_or_sca
+            else (contig_ploidy.get(seg.contig, 2) if contig_ploidy else 2)
+        )
+        iscn = format_iscn_notation(
+            seg.contig,
+            seg.start,
+            seg.end,
+            seg.call,
+            bands_by_contig,
+            copy_number=seg.copy_number,
+            mosaic_fraction=seg.mosaic_fraction,
+            genome_build=genome_build,
+            baseline_ploidy=base_ploidy,
+        )
+        annotated.append(replace(seg, iscn=iscn) if iscn is not None else seg)
+    return tuple(annotated)

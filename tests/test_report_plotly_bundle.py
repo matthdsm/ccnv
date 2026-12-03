@@ -216,8 +216,8 @@ const b64 = fs.readFileSync(0, "utf8");
         self.assertEqual(calls[0]["traces"][1]["nPts"], 2)
         self.assertEqual(calls[1]["traces"][1]["nPts"], 0)
         self.assertEqual(
-            out["relayouts"],
-            [{"xaxis.range": [0, 50_000]}, {"xaxis.range": [0, 100_000]}],
+            [r["xaxis.range"] for r in out["relayouts"]],
+            [[0, 50_000], [0, 100_000]],
         )
 
     def test_bootstrap_renders_escaped_error_on_unavailable_corrupt_or_rejected_newplot(
@@ -272,6 +272,7 @@ const b64 = fs.readFileSync(0, "utf8");
         for asset_name in (
             "genome_plot.css",
             "gene_track.js",
+            "viewport_controls.js",
             "genome_plot_viewer.js",
             "aberrations_table.js",
         ):
@@ -283,6 +284,7 @@ const b64 = fs.readFileSync(0, "utf8");
         node_bin = require_node_binary(self)
         for js_name in (
             "gene_track.js",
+            "viewport_controls.js",
             "genome_plot_viewer.js",
             "aberrations_table.js",
         ):
@@ -346,7 +348,14 @@ const b64 = fs.readFileSync(0, "utf8");
         )
         self.assertIn("DecompressionStream", str(no_ds["plotHtml"]))
         self.assertEqual(no_ds["rowSegIndices"], [0])
-        for ctrl_id in ("coord-input", "go-btn", "reset-btn"):
+        for ctrl_id in (
+            "coord-input",
+            "go-btn",
+            "reset-btn",
+            "ymin-input",
+            "ymax-input",
+            "y-reset-btn",
+        ):
             self.assertIn(ctrl_id, no_ds["disabledIds"])
         self.assertNotIn("z-input", no_ds["disabledIds"])
         self.assertNotIn("r-input", no_ds["disabledIds"])

@@ -276,8 +276,6 @@ def run(config: PredictConfig) -> PredictionOutputs:
     """Run prediction and write bin, segment, call, and optional plot artifacts."""
     started_at, started = start_run_timer()
     _validate_config(config)
-    if config.cytobands is not None and not config.plot:
-        logger.warning("--cytobands is ignored when --no-plot is set")
     if config.genes is not None and not config.plot:
         logger.warning("--genes is ignored when --no-plot is set")
     logger.debug("loading sample %s and reference %s", config.sample, config.reference)
@@ -291,20 +289,23 @@ def run(config: PredictConfig) -> PredictionOutputs:
     )
     cytobands_track: tuple[Cytoband, ...] | None = None
     genes_track: tuple[GeneInterval, ...] | None = None
-    if config.plot:
-        try:
-            cytobands_track = (
-                load_cytobands_track(config.cytobands, inputs.contig_lengths)
-                if config.cytobands is not None
-                else load_default_cytobands_track(inputs.contig_lengths)
-            )
+    try:
+        cytobands_track = (
+            load_cytobands_track(config.cytobands, inputs.contig_lengths)
+            if config.cytobands is not None
+            else load_default_cytobands_track(inputs.contig_lengths)
+        )
+        if config.plot:
             genes_track = (
                 load_genes_track(config.genes, inputs.contig_lengths)
                 if config.genes is not None
                 else load_default_genes_track(inputs.contig_lengths)
             )
-        except CovariateError as err:
-            raise PredictError(str(err)) from err
+    except CovariateError as err:
+        raise PredictError(str(err)) from err
+    genome_build: str | None = (
+        "GRCh38" if config.cytobands is None and cytobands_track is not None else None
+    )
 
     raw_sample = inputs.sample
     sample_gc, sample_gc_q, sample_n_mask, sample_map = _preload_sample_track_overrides(
@@ -424,16 +425,16 @@ def run(config: PredictConfig) -> PredictionOutputs:
             prenatal_result=prenatal_result,
             mode=config.mode,
             qc_json_path=qc_json,
+            genome_build=genome_build,
         )
         bundled_inputs: dict[str, tuple[str, str]] = {}
-        if config.plot:
-            if config.cytobands is None and cytobands_track is not None:
-                bundled_inputs["cytobands"] = (
-                    "ccnv.io",
-                    BUNDLED_HG38_CYTOBANDS_RESOURCE,
-                )
-            if config.genes is None and genes_track is not None:
-                bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
+        if config.cytobands is None and cytobands_track is not None:
+            bundled_inputs["cytobands"] = (
+                "ccnv.io",
+                BUNDLED_HG38_CYTOBANDS_RESOURCE,
+            )
+        if config.plot and config.genes is None and genes_track is not None:
+            bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
         inputs_fp, outputs_fp = compute_stage_fingerprints(
             {
                 "sample": config.sample,
@@ -445,7 +446,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 ),
                 "gc": config.gc,
                 "mappability": config.mappability,
-                "cytobands": config.cytobands if config.plot else None,
+                "cytobands": config.cytobands,
                 "genes": config.genes if config.plot else None,
             },
             {
@@ -690,7 +691,7 @@ def segment_and_call(
     mode: AnalysisMode = "germline",
     prenatal_result: FetalFractionResult | None = None,
 ) -> tuple[SegmentResult, ...]:
-    """Segment all selected branches and classify with calibrated dyadic BLUE scores."""
+    """Segment all selected branches and classify with calibrated multi-scale BLUE scores."""
     if not bins:
         return ()
 

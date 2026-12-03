@@ -94,6 +94,7 @@ class SegmentResult:
     q_value: float = 1.0
     mosaic_fraction: float | None = None
     mosaic_ci: tuple[float, float] | None = None
+    iscn: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

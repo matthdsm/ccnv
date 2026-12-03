@@ -1,0 +1,353 @@
+"""Unit tests for interactive HTML genome viewer palette, Y-axis, Mb ticks, and cytobands."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import make_bin_result, run_viewer_in_node
+
+from ccnv.models import Cytoband
+from ccnv.models.results import SegmentResult
+from ccnv.report.html import render_genome_plot
+
+
+class TestHtmlReportViewport(unittest.TestCase):
+    def test_gain_blue_loss_red_palette_and_configurable_y_axis_reclamping(
+        self,
+    ) -> None:
+        contig_lengths = {"chr1": 10_000_000, "chr2": 10_000_000}
+        bins = (
+            make_bin_result(
+                "autosomal",
+                ("chr1", "chr1", "chr2"),
+                [0, 5_000_000, 0],
+                [5_000_000, 10_000_000, 10_000_000],
+                [3.6, 0.0, -4.2],
+                [5.0, 0.0, -5.0],
+            ),
+        )
+        segs = (
+            SegmentResult("chr1", 0, 5_000_000, 3.6, 5.0, 1.0, 10, "gain"),
+            SegmentResult("chr2", 0, 10_000_000, -4.2, -5.0, 1.0, 10, "loss"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "palette_ylim_plot.html"
+            render_genome_plot(html_path, bins, segs, contig_lengths, z_threshold=3.0)
+            html = html_path.read_text(encoding="utf-8")
+
+        self.assertIn("background:#1d4ed8", html)
+        self.assertIn("background:#c43c39", html)
+        self.assertIn("background: #dbeafe;", html)
+        self.assertIn("background: #ffe4e6;", html)
+
+        out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "set_ymin", "value": "5.0"},  # inverted (> 2.5) ignored
+                {"kind": "set_ymin", "value": "-5.0"},
+                {"kind": "set_ymax", "value": "4.5"},
+                {"kind": "reset_y"},
+            ],
+        )
+        self.assertEqual(out["unhandled"], [])
+        calls = out["calls"]
+        self.assertEqual(len(calls), 4)  # newPlot + ymin(-5) + ymax(4.5) + reset_y
+        init_traces = {t["name"]: t for t in calls[0]["traces"]}
+        self.assertEqual(init_traces["Bins (Gain)"]["markerColor"], "#2563eb")
+        self.assertEqual(init_traces["Bins (Loss)"]["markerColor"], "#e11d48")
+        self.assertEqual(init_traces["Segments (Gain)"]["lineColor"], "#1d4ed8")
+        self.assertEqual(init_traces["Segments (Loss)"]["lineColor"], "#c43c39")
+        # Default Y range [-2.5, 2.5] clamps extreme +3.6 and -4.2 values
+        self.assertEqual(calls[0]["yaxisRange"], [-2.5, 2.5])
+        self.assertEqual(calls[0]["bgShapeYRefs"], ["y domain"])
+        self.assertAlmostEqual(init_traces["Bins (Gain)"]["yVals"][0], 2.5, places=4)
+        self.assertAlmostEqual(init_traces["Bins (Loss)"]["yVals"][0], -2.5, places=4)
+        self.assertIn(
+            "(0.00-5.00 Mb; 10 bins)", init_traces["Segments (Gain)"]["textVals"][0]
+        )
+        # Widening Y to [-5.0, 4.5] reveals true unclamped bin and segment values
+        wide_traces = {t["name"]: t for t in calls[2]["traces"]}
+        self.assertEqual(calls[2]["yaxisRange"], [-5.0, 4.5])
+        self.assertAlmostEqual(wide_traces["Bins (Gain)"]["yVals"][0], 3.6, places=4)
+        self.assertAlmostEqual(wide_traces["Bins (Loss)"]["yVals"][0], -4.2, places=4)
+        self.assertAlmostEqual(
+            wide_traces["Segments (Loss)"]["yVals"][0], -4.2, places=4
+        )
+        # Reset Y restores [-2.5, 2.5] and re-clamps
+        self.assertEqual(calls[3]["yaxisRange"], [-2.5, 2.5])
+        self.assertEqual(str(out["yMinValue"]), "-2.5")
+        self.assertEqual(str(out["yMaxValue"]), "2.5")
+
+    def test_clickable_cytobands_reactive_coord_input_and_megabase_xaxis(self) -> None:
+        contig_lengths = {"chr1": 10_000_000, "chr17": 40_000_000}
+        bins = (
+            make_bin_result(
+                "autosomal", ("chr1", "chr17"), [0, 0], [10_000_000, 40_000_000]
+            ),
+        )
+        cytobands = (
+            Cytoband("chr1", 0, 5_000_000, "p36.3", "gneg"),
+            Cytoband("chr1", 5_000_000, 10_000_000, "q21.1", "gpos50"),
+            Cytoband("chr17", 0, 20_000_000, "p13.1", "gpos75"),
+            Cytoband("chr17", 20_000_000, 40_000_000, "q21.3", "gneg"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "interactive_vp_plot.html"
+            render_genome_plot(html_path, bins, (), contig_lengths, cytobands=cytobands)
+            html = html_path.read_text(encoding="utf-8")
+
+        # 1. Hover + click off-center inside chr17p13.1 (offset 10M + [0, 20M]):
+        #    10% pad = 2M -> clamped to [0, 22M] on chr17 -> global [10M, 32M]
+        click_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "band_hover", "gx": 13_000_000},
+                {"kind": "band_drag", "gx": 13_000_000, "dx": 25},
+                {"kind": "band_click", "gx": 13_000_000},
+            ],
+        )
+        self.assertEqual(click_out["unhandled"], [])
+        self.assertIn("cyto-hover", str(click_out["plotClassName"]))
+        self.assertIn("chr17p13.1", str(click_out["tooltipHtml"]))
+        self.assertIn("0.00-20.00 Mb", str(click_out["tooltipHtml"]))
+        # Drag was ignored, click zoomed once with 10% right padding and 0-clamped left
+        self.assertEqual(len(click_out["relayouts"]), 1)
+        r0 = click_out["relayouts"][0]
+        self.assertEqual(r0["xaxis.range"], [10_000_000, 32_000_000])
+        self.assertEqual(r0["xaxis.title.text"], "chr17 Position (Mb)")
+        self.assertEqual(r0["xaxis.tickangle"], 0)
+        self.assertTrue(all(str(t).endswith(" Mb") for t in r0["xaxis.ticktext"]))
+        self.assertEqual(click_out["coordInputValue"], "chr17:0-22,000,000")
+
+        # 2. Panning across contigs updates reactive search input (unless focused),
+        #    restores contig names, and cross-contig search round-trips cleanly
+        pan_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "band_click", "gx": 7_500_000},
+                {"kind": "focus_id", "id": "coord-input"},
+                {"kind": "relayout_ev", "ev": {"xaxis.range": [6_000_000, 14_000_000]}},
+            ],
+        )
+        # While focused, reactive relayout does not overwrite the cytoband-zoomed value
+        self.assertEqual(pan_out["coordInputValue"], "chr1:4,500,000-10,000,000")
+        # Multi-contig pan switched X-axis back to chromosome names centered on visible slices
+        self.assertEqual(
+            pan_out["relayouts"][-1]["xaxis.title.text"],
+            "Chromosome / Genomic Position",
+        )
+        self.assertEqual(pan_out["relayouts"][-1]["xaxis.ticktext"], ["chr1", "chr17"])
+        self.assertEqual(
+            pan_out["relayouts"][-1]["xaxis.tickvals"], [8_000_000, 12_000_000]
+        )
+
+        # Unfocused pan updates exact-bp cross-contig coord, which round-trips on search
+        rt_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "relayout_ev", "ev": {"xaxis.range": [6_000_000, 14_000_000]}},
+                {"kind": "search", "query": "chr1:6,000,000-chr17:4,000,000"},
+            ],
+        )
+        self.assertEqual(rt_out["errText"], "")
+        self.assertEqual(rt_out["coordInputValue"], "chr1:6,000,000-chr17:4,000,000")
+        self.assertEqual(
+            rt_out["relayouts"][-1]["xaxis.range"], [6_000_000, 14_000_000]
+        )
+
+        # Whole Genome reset clears reactive coord-input back to ""
+        reset_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "search", "query": "chr17:1m-5m"},
+                {"kind": "reset"},
+            ],
+        )
+        self.assertEqual(reset_out["coordInputValue"], "")
+
+    def test_aberrations_panel_draggable_upper_border_resize(self) -> None:
+        contig_lengths = {"chr1": 10_000_000}
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [5_000_000], 0.8, 6.0),)
+        segs = (SegmentResult("chr1", 0, 5_000_000, 0.8, 6.0, 1.0, 10, "gain"),)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "drag_resize_plot.html"
+            render_genome_plot(html_path, bins, segs, contig_lengths, z_threshold=3.0)
+            html = html_path.read_text(encoding="utf-8")
+
+        dragged = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {
+                    "kind": "drag_ab_resize",
+                    "startHeight": 240,
+                    "startY": 500,
+                    "endY": 350,
+                }
+            ],
+        )
+        self.assertEqual(dragged["unhandled"], [])
+        self.assertEqual(dragged["panelHeight"], "390px")
+        self.assertGreaterEqual(int(dragged["resizeCalls"]), 1)
+
+        # Collapsing clears inline height; re-expanding restores the dragged height
+        collapsed = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {
+                    "kind": "drag_ab_resize",
+                    "startHeight": 240,
+                    "startY": 500,
+                    "endY": 350,
+                },
+                {"kind": "click_id", "id": "ab-toggle-btn"},
+            ],
+        )
+        self.assertEqual(collapsed["panelHeight"], "")
+        reexpanded = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {
+                    "kind": "drag_ab_resize",
+                    "startHeight": 240,
+                    "startY": 500,
+                    "endY": 350,
+                },
+                {"kind": "click_id", "id": "ab-toggle-btn"},
+                {"kind": "click_id", "id": "ab-toggle-btn"},
+            ],
+        )
+        self.assertEqual(reexpanded["panelHeight"], "390px")
+
+        # Window blur mid-drag cleans up body.ab-resizing cleanly
+        blurred = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {
+                    "kind": "drag_ab_resize",
+                    "startHeight": 240,
+                    "startY": 500,
+                    "endY": 350,
+                    "endWithBlur": True,
+                }
+            ],
+        )
+        self.assertNotIn("ab-resizing", str(blurred["bodyClassName"]))
+
+    def test_viewer_edge_case_regressions(self) -> None:
+        contig_lengths = {"chr1": 10_000_000, "chrX": 20_000_000}
+        bins = (
+            make_bin_result(
+                "autosomal",
+                ("chr1", "chrX"),
+                [0, 0],
+                [10_000_000, 20_000_000],
+                [0.8, 0.0],
+                [5.0, 0.0],
+            ),
+        )
+        segs = (SegmentResult("chr1", 0, 5_000_000, 0.8, 5.0, 1.0, 10, "gain"),)
+        cytobands = (
+            Cytoband("chr1", 0, 5_000_000, "p36.3", "gneg"),
+            Cytoband("chrX", 0, 10_000_000, "chrXp22.33", "gneg"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "edge_cases.html"
+            render_genome_plot(
+                html_path,
+                bins,
+                segs,
+                contig_lengths,
+                cytobands=cytobands,
+                z_threshold=3.0,
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        # 1. Modebar clicks/hovers over yaxis2 must NOT zoom or open cytoband tooltip
+        mb_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "band_hover", "gx": 15_000_000, "modebar": True},
+                {"kind": "band_click", "gx": 15_000_000, "modebar": True},
+            ],
+        )
+        self.assertEqual(mb_out["relayouts"], [])
+        self.assertEqual(mb_out["tooltipDisplay"], "")
+
+        # 2. Prefixed cytoband hover does NOT double the contig prefix
+        pref_out = run_viewer_in_node(
+            self, html, actions=[{"kind": "band_hover", "gx": 15_000_000}]
+        )
+        self.assertIn("chrXp22.33", str(pref_out["tooltipHtml"]))
+        self.assertNotIn("chrXchrX", str(pref_out["tooltipHtml"]))
+
+        # 3. Clicking aberrations table row after plot init error does NOT crash
+        err_out = run_viewer_in_node(
+            self,
+            html,
+            newplot_behavior="reject",
+            actions=[{"kind": "click_row", "segIdx": 0, "targetKind": "region_btn"}],
+        )
+        self.assertEqual(err_out["unhandled"], [])
+        self.assertEqual(err_out["relayouts"], [])
+
+        # 4. Out-of-bounds single-contig & ambiguous European locale inputs show "Region not found"
+        for bad_q in (
+            "chr1:15m-20m",
+            "chr1:12m",
+            "chr1:100.000-500.000",
+            "chr1:1,5m-4,5m",
+            "chr1:100\u202f500",
+        ):
+            bad_out = run_viewer_in_node(self, html, search=bad_q)
+            self.assertEqual(bad_out["errText"], "Region not found", msg=bad_q)
+            self.assertEqual(bad_out["relayouts"], [], msg=bad_q)
+
+        # 5. Submitting search blurs coord-input so subsequent pan updates it; one-sided wdrag works
+        blur_pan = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "focus_id", "id": "coord-input"},
+                {"kind": "search", "query": "chr1:1m-5m"},
+                {"kind": "relayout_ev", "ev": {"xaxis.range[0]": 2_000_000}},
+            ],
+        )
+        self.assertEqual(blur_pan["coordInputValue"], "chr1:2,000,000-5,000,000")
+
+        # 6. Falsy xRange[1]===0 does not reset to whole-genome; xaxis.autorange resets to [0, totalLen]
+        zero_auto = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "search", "query": "chr1:1m-5m"},
+                {"kind": "relayout_ev", "ev": {"xaxis.range": [-500_000, 0]}},
+                {"kind": "relayout_ev", "ev": {"xaxis.autorange": True}},
+            ],
+        )
+        self.assertEqual(zero_auto["relayouts"][-1]["xaxis.range"], [0, 30_000_000])
+        self.assertEqual(zero_auto["coordInputValue"], "")
+
+        # 7. Inverted / overflow Y-axis marks input-invalid and is ignored
+        bad_y = run_viewer_in_node(
+            self,
+            html,
+            actions=[{"kind": "set_ymin", "value": "5.0"}],
+        )
+        self.assertIn("input-invalid", str(bad_y["yMinClassName"]))
+        self.assertEqual(len(bad_y["calls"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

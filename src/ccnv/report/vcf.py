@@ -41,6 +41,27 @@ __all__ = [
 ]
 
 
+_VCF_INFO_ESCAPES: Final[tuple[tuple[str, str], ...]] = (
+    ("%", "%25"),
+    (" ", "%20"),
+    ("\t", "%09"),
+    ("\r", "%0D"),
+    ("\n", "%0A"),
+    ("\x0b", "%0B"),
+    ("\x0c", "%0C"),
+    (";", "%3B"),
+    ("=", "%3D"),
+    (",", "%2C"),
+)
+
+
+def _escape_vcf_info_expr(col_name: str) -> pl.Expr:
+    expr = pl.col(col_name)
+    for raw, encoded in _VCF_INFO_ESCAPES:
+        expr = expr.str.replace_all(raw, encoded, literal=True)
+    return expr
+
+
 def _fmt_vcf_float_expr(col_name: str) -> pl.Expr:
     col = pl.col(col_name)
     return (
@@ -95,6 +116,8 @@ def build_vcf_header(
     record_type: Literal["bins", "segments"],
     extra_contigs: Iterable[str] = (),
     prenatal_result: FetalFractionResult | None = None,
+    *,
+    include_iscn: bool = False,
 ) -> tuple[str, ...]:
     """Construct VCFv4.2 header lines declared with contigs, INFO, and FORMAT fields."""
     _validate_vcf_sample_name(sample_name)
@@ -141,6 +164,10 @@ def build_vcf_header(
                 '##FORMAT=<ID=BINS,Number=1,Type=Integer,Description="Number of bins in segment">',
             ]
         )
+        if include_iscn:
+            lines.append(
+                '##INFO=<ID=ISCN,Number=1,Type=String,Description="ISCN 2020/2024 copy-number notation (spaces percent-encoded per VCFv4.2)">'
+            )
         if prenatal_result is not None:
             lines.extend(
                 [
@@ -344,6 +371,13 @@ def write_segments_vcf(
         svtype_expr,
         pl.lit(";IMPRECISE"),
     ]
+    header_declares_iscn = any(line.startswith("##INFO=<ID=ISCN,") for line in header)
+    if calls_only and header_declares_iscn and "iscn" in sorted_df.columns:
+        info_parts.append(
+            pl.when(pl.col("iscn").is_not_null() & (pl.col("iscn") != ""))
+            .then(pl.concat_str([pl.lit(";ISCN="), _escape_vcf_info_expr("iscn")]))
+            .otherwise(pl.lit(""))
+        )
     if is_prenatal:
         info_parts.extend(
             [

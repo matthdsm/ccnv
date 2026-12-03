@@ -44,6 +44,12 @@ from ccnv.report.html import (
     encode_b64,
     render_genome_plot,
 )
+from ccnv.report.iscn import (
+    annotate_segments_iscn,
+    format_iscn_notation,
+    infer_contig_ploidies,
+    resolve_cytoband_bounds,
+)
 from ccnv.report.vcf import (
     _validate_vcf_sample_name,
     build_vcf_header,
@@ -65,12 +71,16 @@ __all__ = [
     "SEGMENTS_BED_HEADER",
     "BinResults",
     "PredictionOutputs",
+    "annotate_segments_iscn",
     "bin_chunk_to_dataframe",
     "build_vcf_header",
     "decimate_bins_m4",
     "encode_b64",
+    "format_iscn_notation",
+    "infer_contig_ploidies",
     "natural_sort_key",
     "render_genome_plot",
+    "resolve_cytoband_bounds",
     "segments_to_dataframe",
     "sort_bin_result",
     "sort_bin_results",
@@ -102,6 +112,7 @@ def write_outputs(
     prenatal_result: FetalFractionResult | None = None,
     mode: AnalysisMode = "germline",
     qc_json_path: Path | None = None,
+    genome_build: str | None = None,
 ) -> PredictionOutputs:
     """Write compressed BED evidence, optional VCFs, and an interactive HTML plot."""
     sample_name = prefix.name if prefix.name else "SAMPLE"
@@ -110,12 +121,22 @@ def write_outputs(
     prefix.parent.mkdir(parents=True, exist_ok=True)
     bins = sort_bin_results(bins)
     segments = sort_segments(segments)
+    is_prenatal = mode == "prenatal"
+    if cytobands is not None:
+        contig_ploidy = infer_contig_ploidies(
+            bins, prenatal_result if is_prenatal else None
+        )
+        segments = annotate_segments_iscn(
+            segments,
+            cytobands,
+            genome_build=genome_build,
+            contig_ploidy=contig_ploidy,
+        )
     bins_bed = Path(f"{prefix}_bins.bed.gz")
     segments_bed = Path(f"{prefix}_segments.bed.gz")
     calls_bed = Path(f"{prefix}_calls.bed.gz")
     plot_path = Path(f"{prefix}_plot.html") if plot else None
     total_bins = sum(b.starts.size for b in bins)
-    is_prenatal = mode == "prenatal"
 
     seg_df = segments_to_dataframe(segments, is_prenatal=is_prenatal)
     calls_df = seg_df.filter(pl.col("call").is_not_null())
@@ -176,6 +197,14 @@ def write_outputs(
             extra_contigs=(s.contig for s in segments),
             prenatal_result=prenatal_result if is_prenatal else None,
         )
+        calls_header_vcf = build_vcf_header(
+            contig_lengths,
+            sample_name,
+            "segments",
+            extra_contigs=(s.contig for s in segments),
+            prenatal_result=prenatal_result if is_prenatal else None,
+            include_iscn=True,
+        )
         segments_vcf_path = Path(f"{prefix}_segments.vcf.gz")
         calls_vcf_path = Path(f"{prefix}_calls.vcf.gz")
         write_segments_vcf(
@@ -190,7 +219,7 @@ def write_outputs(
         )
         write_segments_vcf(
             calls_vcf_path,
-            seg_header_vcf,
+            calls_header_vcf,
             (),
             sample_name,
             calls_only=True,
@@ -218,6 +247,7 @@ def write_outputs(
             ratio_threshold=ratio_threshold,
             sample_name=sample_name,
             prenatal_result=prenatal_result if is_prenatal else None,
+            genome_build=genome_build,
         )
     return PredictionOutputs(
         bins_bed=bins_bed,

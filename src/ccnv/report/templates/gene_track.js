@@ -1,6 +1,6 @@
 const GENE_LABEL_MAX_SPAN = 250000000;
 
-const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError }) => {
+const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, fmtSpanMb, onError }) => {
   const noopTrack = {
     hasGenes: false,
     resolveSegmentGenes: () => [],
@@ -23,14 +23,14 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
   const LANE_Y = [0.72, 0.50, 0.28, 0.06];
   const STATE_COLOR = {
     neutral: "#334155",
-    gain: "#c43c39",
-    loss: "#3c8c5a",
+    gain: "#1d4ed8",
+    loss: "#c43c39",
     disc: "#9333ea"
   };
   const LABEL_COLOR = {
     neutral: "#1e293b",
-    gain: "#be123c",
-    loss: "#15803d",
+    gain: "#1d4ed8",
+    loss: "#be123c",
     disc: "#7e22ce"
   };
 
@@ -84,7 +84,7 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
         ? `${safeLabel} \u25b8`
         : (item.st === "-" ? `\u25c2 ${safeLabel}` : safeLabel);
       const stInfo = item.st === "+" || item.st === "-" ? `strand ${item.st}` : "unstranded";
-      const hoverHtml = `<b>${safeLabel}</b> (${stInfo})<br>${escHtml(D.contigs[ci])}:${item.s.toLocaleString()}-${item.e.toLocaleString()}`;
+      const hoverHtml = `<b>${safeLabel}</b> (${stInfo})<br>${escHtml(D.contigs[ci])}:${fmtInt(item.s)}-${fmtInt(item.e)} (${fmtSpanMb(item.s, item.e)})`;
       const rec = {
         idx: allGenes.length,
         ci,
@@ -162,7 +162,7 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, onError 
     const yKey = axisName === "y3" ? "yaxis3" : "yaxis2";
     const yLen = fl && fl[yKey] && Number.isFinite(fl[yKey]._length) && fl[yKey]._length > 0
       ? fl[yKey]._length
-      : Math.max(1, ((Number(plotEl && plotEl.clientHeight) > 0 ? Number(plotEl.clientHeight) : 500) - 67) * 0.22);
+      : Math.max(1, ((Number(plotEl && plotEl.clientHeight) > 0 ? Number(plotEl.clientHeight) : 500) - 24) * 0.22);
     return { xLen, yLen };
   };
 

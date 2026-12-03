@@ -771,7 +771,9 @@ class TestReferenceSampleExpansion(unittest.TestCase):
                 ],
             )
             self.assertEqual(result.exit_code, 0, result.output)
-            self.assertIn("--cytobands is ignored when --no-plot is set", result.output)
+            self.assertNotIn(
+                "--cytobands is ignored when --no-plot is set", result.output
+            )
             self.assertFalse((root / "out_no_plot_plot.html").exists())
 
     def test_predict_forwards_mode(self) -> None:

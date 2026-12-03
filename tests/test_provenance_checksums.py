@@ -529,7 +529,12 @@ class TestProvenanceChecksums(unittest.TestCase):
                     "1",
                 ],
             )
-            self.assertEqual(set(no_plot_run["inputs"].keys()), {"sample", "reference"})
+            self.assertEqual(
+                set(no_plot_run["inputs"].keys()), {"sample", "reference", "cytobands"}
+            )
+            self.assertEqual(
+                no_plot_run["inputs"]["cytobands"], _expected_fp(dummy_track)
+            )
             self.assertEqual(
                 set(no_plot_run["outputs"].keys()),
                 {"bins_bed", "segments_bed", "calls_bed"},

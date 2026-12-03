@@ -249,8 +249,8 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
         self.assertEqual(
             init_call["layout"],
             {
-                "xaxisAnchor": "y3",
-                "yaxisDomain": [0.25, 0.91],
+                "xaxisAnchor": "y",
+                "yaxisDomain": [0.36, 0.91],
                 "yaxis2Domain": [0.93, 1],
                 "yaxis3Domain": [0, 0.22],
             },
@@ -320,11 +320,15 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
             self.fail("Expected restyles list")
         self.assertEqual(len(restyles), 6)
         self.assertEqual(restyles[1]["upd"]["text"], [["\u25c2 BRCA1"]])
-        self.assertEqual(restyles[1]["upd"]["textfont.color"], [["#15803d"]])
+        self.assertEqual(restyles[1]["upd"]["textfont.color"], [["#be123c"]])
         self.assertEqual(restyles[1]["upd"]["y"], [[0.735]])
         self.assertEqual(restyles[2]["upd"]["text"], [["NKX2-1 \u25b8"]])
         self.assertEqual(restyles[3]["upd"]["text"], [["SHOX \u25b8"]])
         self.assertEqual(restyles[3]["upd"]["textfont.color"], [["#7e22ce"]])
+        # Verify updated Gain=blue / Loss=red gene trace colors and Mb span in hover text
+        self.assertEqual(init_traces["Genes (Gain)"]["lineColor"], "#1d4ed8")
+        self.assertEqual(init_traces["Genes (Loss)"]["lineColor"], "#c43c39")
+        self.assertIn("Mb)", str(init_traces["Genes (Loss)"]["textVals"][0]))
         # Reset clears labels back to []
         self.assertEqual(restyles[5]["upd"]["text"], [[]])
 
@@ -380,8 +384,8 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
         self.assertEqual(
             out["calls"][0]["layout"],
             {
-                "xaxisAnchor": "y2",
-                "yaxisDomain": [0.25, 1],
+                "xaxisAnchor": "y",
+                "yaxisDomain": [0.36, 1],
                 "yaxis2Domain": [0, 0.22],
                 "yaxis3Domain": None,
             },
@@ -449,8 +453,8 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
                 # Narrow container to 300 px (drawable x = 225 px) + autosize relayout repacks same-lane labels!
                 {"kind": "set_plot_width", "width": 300, "height": 340},
                 {"kind": "relayout_ev", "ev": {"autosize": True}},
-                # Ultra-compact 200 px height (drawable y3 = 133 * 0.22 = 29.26 px) omits clipped/bar-colliding labels!
-                {"kind": "set_plot_width", "width": 1000, "height": 200},
+                # Ultra-compact 160 px height (drawable y3 = 136 * 0.22 = 29.92 px) omits clipped/bar-colliding labels!
+                {"kind": "set_plot_width", "width": 1000, "height": 160},
                 {"kind": "relayout_ev", "ev": {"autosize": True}},
             ],
         )
@@ -478,8 +482,8 @@ class TestGeneTrackInteractiveViewer(unittest.TestCase):
         bar_ys = [0.72, 0.50, 0.28, 0.06]
         self.assertEqual(lbl_ys[2:], [y + 0.015 for y in bar_ys])
 
-        # Subtract top + bottom plot margins (12 + 55 = 67 px) from 340 px container -> 273 px drawable height
-        h_genes = (340.0 - 67.0) * (y3_dom[1] - y3_dom[0])
+        # Subtract top + bottom plot margins (12 + 12 = 24 px when genes are active) from 340 px container
+        h_genes = (340.0 - 24.0) * (y3_dom[1] - y3_dom[0])
         prev_bar_bot = -1.0
         for bar_y, lbl_y in zip(bar_ys, lbl_ys[2:], strict=True):
             bar_center = (1.0 - bar_y) * h_genes

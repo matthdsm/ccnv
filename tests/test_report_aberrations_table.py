@@ -170,12 +170,13 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         self.assertIn("4+", tbody)
         self.assertEqual(out["rowSegIndices"], [2, 1])
         self.assertEqual(
-            out["relayouts"],
+            [r["xaxis.range"] for r in out["relayouts"]],
             [
-                {"xaxis.range": [2_000_000, 6_000_000]},
-                {"xaxis.range": [350_000, 1_050_000]},
+                [2_000_000, 6_000_000],
+                [350_000, 1_050_000],
             ],
         )
+        self.assertEqual(out["coordInputValue"], "chr1:350,000-1,050,000")
         self.assertEqual(
             out["downloads"],
             [{"download": "GERM_01_aberrations.tsv", "href": "blob:ccnv-tsv"}],
@@ -183,9 +184,10 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         tsv_lines = str(out["tsvText"]).strip().splitlines()
         self.assertEqual(len(tsv_lines), 3)
         self.assertIn("cytoband", tsv_lines[0])
+        self.assertIn("iscn", tsv_lines[0])
         self.assertTrue(
             tsv_lines[1].startswith(
-                "chr17\t1000000\t3000000\t2000000\t17p12-P11.2\tgain\t4+"
+                "chr17\t1000000\t3000000\t2000000\t17p12-P11.2\tseq 17p12P11.2(1000001_3000000)x4\tgain\t4+"
             )
         )
 
@@ -549,9 +551,9 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         row1_cols = tsv_lines[1].split("\t")
         row2_cols = tsv_lines[2].split("\t")
         self.assertEqual(row1_cols[0], "'=scaffold-1")
-        self.assertEqual(row1_cols[8], "Inf")
-        self.assertEqual(row2_cols[7], "-0.900000")
-        self.assertEqual(row2_cols[8], "-Inf")
+        self.assertEqual(row1_cols[9], "Inf")
+        self.assertEqual(row2_cols[8], "-0.900000")
+        self.assertEqual(row2_cols[9], "-Inf")
 
         # Tightening rT above 1.0 leaves 0 calls and auto-collapses panel when not manually toggled
         auto_collapsed = run_viewer_in_node(
@@ -587,10 +589,14 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         # Single cytoband with hyphenated contig name ('=scaffold-1p11.2') matches before '-' split, while '17p12-p11.2' still resolves span
         single_band = run_viewer_in_node(self, html, search="=scaffold-1p11.2")
         self.assertEqual(single_band["errText"], "")
-        self.assertEqual(single_band["relayouts"], [{"xaxis.range": [0, 100_000]}])
+        self.assertEqual(
+            [r["xaxis.range"] for r in single_band["relayouts"]], [[0, 100_000]]
+        )
         span_band = run_viewer_in_node(self, html, search="17p12-p11.2")
         self.assertEqual(span_band["errText"], "")
-        self.assertEqual(span_band["relayouts"], [{"xaxis.range": [200_000, 400_000]}])
+        self.assertEqual(
+            [r["xaxis.range"] for r in span_band["relayouts"]], [[200_000, 400_000]]
+        )
 
         # Pre-mount manual collapse during async bundle decode is preserved when startup threshold replay runs
         pre_collapsed = run_viewer_in_node(
