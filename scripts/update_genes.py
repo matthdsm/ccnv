@@ -394,15 +394,13 @@ def render_gene_provenance_markdown(prov: Mapping[str, object]) -> str:
     )
     cat_raw = prov.get("category_counts")
     cat = cat_raw if isinstance(cat_raw, Mapping) else {}
-    contig_raw = prov.get("contig_counts")
-    contig_counts = contig_raw if isinstance(contig_raw, Mapping) else {}
     sources_raw = prov.get("sources")
     sources = sources_raw if isinstance(sources_raw, Sequence) else ()
 
     lines = [
         "## 4. Bundled Gene Track Provenance",
         "",
-        "This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).",
+        "This section documents the upstream open-license curations, cryptographic digests, and filtering criteria backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).",
         "",
         ":::note",
         "Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.",
@@ -450,18 +448,6 @@ def render_gene_provenance_markdown(prov: Mapping[str, object]) -> str:
             f"| [{name}]({url}) | `{lic}` | {recs:,} | {n_bytes:,} | `{last_mod}` | `{sha}` |"
         )
 
-    lines.extend(
-        [
-            "",
-            "### 4.4 Per-Chromosome Gene Interval Counts",
-            "",
-            "| Chromosome | Bundled Intervals |",
-            "| :--- | ---: |",
-        ]
-    )
-    for contig in _CANONICAL_CONTIGS:
-        cnt = int(str(contig_counts.get(contig, 0)))
-        lines.append(f"| `{contig}` | {cnt:,} |")
     lines.append("")
     return "\n".join(lines)
 

@@ -146,7 +146,7 @@ Hovering anywhere across a chromosome band rectangle in the top `Band` strip rev
 
 ## 4. Bundled Gene Track Provenance
 
-This section documents the upstream open-license curations, cryptographic digests, filtering criteria, and per-chromosome inventory backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).
+This section documents the upstream open-license curations, cryptographic digests, and filtering criteria backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).
 
 :::note
 Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.
@@ -185,32 +185,3 @@ Refreshing this catalog via `pixi run update-genes` is a mandatory release gate 
 | [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,470 | 17,037,207 | `Mon, 23 Nov 2026 17:19:30 GMT` | `46b83736ec351f15e22331575dce2f08416c5233765b26a08c65e6b42e56b651` |
 | [UCSC GRCh38 NCBI RefSeq Select / MANE Select Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqSelect.txt.gz) | `Public Domain` | 22,438 | 2,521,395 | `Wed, 13 Aug 2025 15:30:41 GMT` | `c57ad06a75bf02c48a69ea233fa814e9f7d653b9b586d7f81435729cc1f49828` |
 | [UCSC GRCh38 NCBI RefSeq Curated Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqCurated.txt.gz) | `Public Domain` | 105,019 | 4,801,131 | `Wed, 13 Aug 2025 15:30:40 GMT` | `67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca` |
-
-### 4.4 Per-Chromosome Gene Interval Counts
-
-| Chromosome | Bundled Intervals |
-| :--- | ---: |
-| `chr1` | 585 |
-| `chr2` | 420 |
-| `chr3` | 352 |
-| `chr4` | 235 |
-| `chr5` | 259 |
-| `chr6` | 295 |
-| `chr7` | 260 |
-| `chr8` | 200 |
-| `chr9` | 225 |
-| `chr10` | 224 |
-| `chr11` | 364 |
-| `chr12` | 316 |
-| `chr13` | 98 |
-| `chr14` | 192 |
-| `chr15` | 199 |
-| `chr16` | 259 |
-| `chr17` | 350 |
-| `chr18` | 85 |
-| `chr19` | 307 |
-| `chr20` | 162 |
-| `chr21` | 66 |
-| `chr22` | 138 |
-| `chrX` | 318 |
-| `chrY` | 47 |
