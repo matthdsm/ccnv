@@ -728,7 +728,7 @@ class TestGalaxyToolSuite(unittest.TestCase):
                                 "--genes" in argv,
                                 (work_dir / "genes.gtf.gz").exists(),
                             ),
-                            (True, False, False, False),
+                            (True, True, False, False),
                         )
                     if label == "predict_max_csi":
                         self.assertEqual(

@@ -29,16 +29,24 @@
     <label for="r-input">|Log2R| &ge;</label>
     <input id="r-input" type="number" step="0.05" min="0">
   </div>
+  <div class="grp">
+    <label for="ymin-input">Y</label>
+    <input id="ymin-input" type="number" step="0.5" aria-label="Y-axis minimum">
+    <span>to</span>
+    <input id="ymax-input" type="number" step="0.5" aria-label="Y-axis maximum">
+    <button id="y-reset-btn" type="button" title="Reset Y-axis to [-2.5, 2.5]">Reset Y</button>
+  </div>
   <div id="prenatal-badge" class="badge" style="display:none"></div>
   <div class="legend">
-    <span><i class="dot" style="background:#c43c39"></i>Gain</span>
-    <span><i class="dot" style="background:#3c8c5a"></i>Loss</span>
+    <span><i class="dot" style="background:#1d4ed8"></i>Gain</span>
+    <span><i class="dot" style="background:#c43c39"></i>Loss</span>
     <span><i class="dot" style="background:#64748b"></i>Neutral</span>
     <span id="disc-legend" style="display:none"><i class="dot" style="background:#9333ea"></i>Discordant</span>
   </div>
 </div>
 <div id="plot"></div>
 <div id="aberrations-panel" class="ab-panel collapsed">
+  <div id="ab-resize-handle" class="ab-resize-handle" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Resize aberrations panel" title="Drag or use Up/Down arrows to resize aberrations table"></div>
   <div class="ab-bar">
     <button id="ab-toggle-btn" type="button" class="ab-toggle" aria-expanded="false">&#9656; Aberrations (0)</button>
     <span id="ab-custom-badge" class="badge badge-warn" style="display:none">Custom thresholds</span>

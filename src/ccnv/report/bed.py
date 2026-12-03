@@ -75,6 +75,7 @@ CALLS_BED_HEADER: Final[tuple[str, ...]] = (
     "ratio",
     "zscore",
     "type",
+    "iscn",
 )
 PRENATAL_SEGMENTS_BED_HEADER: Final[tuple[str, ...]] = (
     "#contig",
@@ -107,6 +108,7 @@ PRENATAL_CALLS_BED_HEADER: Final[tuple[str, ...]] = (
     "frag_short_ratio",
     "frag_llr_size",
     "origin_call",
+    "iscn",
 )
 
 
@@ -229,6 +231,13 @@ def write_segments_bed_streaming(
                 pl.col("frag_llr_size"),
                 pl.col("origin_call"),
             ]
+        )
+
+    if calls_only:
+        select_exprs.append(
+            pl.col("iscn")
+            if "iscn" in df.columns
+            else pl.lit(None, dtype=pl.String).alias("iscn")
         )
 
     out_df = df.select(select_exprs)

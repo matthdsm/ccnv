@@ -6,6 +6,8 @@ const initAberrationsTable = ({
   hasGenes,
   isPrenatal,
   escHtml,
+  fmtInt,
+  formatIscnNotation,
   isDefaultThresholds,
   evaluateSegmentState,
   isPlotMounted,
@@ -29,7 +31,7 @@ const initAberrationsTable = ({
   );
   const cleanTsv = v => {
     const s = String(v === null || v === undefined ? "" : v).replace(/[\t\r\n]+/g, " ");
-    return /^[ \f\v]*[=+\-@]/.test(s) ? `'${s}` : s;
+    return /^[\s"'\u00a0\u200b\ufeff]*[=+\-@]/.test(s) ? `'${s}` : s;
   };
   const eventElement = ev => {
     const t = ev ? ev.target : null;
@@ -38,6 +40,7 @@ const initAberrationsTable = ({
   };
 
   const abPanel = document.getElementById("aberrations-panel");
+  const abResizeHandle = document.getElementById("ab-resize-handle");
   const abToggleBtn = document.getElementById("ab-toggle-btn");
   const abCustomBadge = document.getElementById("ab-custom-badge");
   const abFilterAll = document.getElementById("ab-filter-all");
@@ -51,7 +54,7 @@ const initAberrationsTable = ({
 
   const abColumns = [
     ["region", "Region"],
-    ...(hasCyto ? [["cyto", "Cytoband"]] : []),
+    ...(hasCyto ? [["cyto", "Cytoband"], ["iscn", "ISCN"]] : []),
     ...(hasGenes ? [["genes", "Genes"]] : []),
     ["size", "Size"],
     ["type", "Type"],
@@ -71,6 +74,7 @@ const initAberrationsTable = ({
 
   let abExpanded = false;
   let abUserToggled = false;
+  let abCustomHeight = null;
   let abFilter = "all";
   let abSortKey = "region";
   let abSortAsc = true;
@@ -78,11 +82,28 @@ const initAberrationsTable = ({
   let abAllCalls = [];
   let abVisibleRows = [];
 
+  const clampAbHeight = h => {
+    const viewH = typeof window !== "undefined" && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 800;
+    const barEl = typeof document.querySelector === "function" ? document.querySelector(".bar") : null;
+    const rawBarH = barEl && typeof barEl.getBoundingClientRect === "function" ? Number(barEl.getBoundingClientRect().height) : 48;
+    const barH = Number.isFinite(rawBarH) && rawBarH > 0 ? Math.ceil(rawBarH) : 48;
+    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.85), Math.round(viewH - 200 - barH)));
+    return Math.max(110, Math.min(maxH, Math.round(h)));
+  };
+
   const setPanelExpanded = exp => {
     const nextExp = Boolean(exp);
     const changed = nextExp !== abExpanded;
     abExpanded = nextExp;
-    if (abPanel) abPanel.className = nextExp ? "ab-panel" : "ab-panel collapsed";
+    if (abPanel) {
+      abPanel.className = nextExp ? "ab-panel" : "ab-panel collapsed";
+      if (nextExp && abCustomHeight !== null) {
+        abCustomHeight = clampAbHeight(abCustomHeight);
+        abPanel.style.height = `${abCustomHeight}px`;
+      } else {
+        abPanel.style.height = "";
+      }
+    }
     if (abToggleBtn) {
       abToggleBtn.setAttribute("aria-expanded", String(nextExp));
       abToggleBtn.textContent = `${nextExp ? "\u25be" : "\u25b8"} Aberrations (${abAllCalls.length})`;
@@ -91,6 +112,65 @@ const initAberrationsTable = ({
       resizePlot();
     }
   };
+
+  if (abResizeHandle && abPanel && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    let dragging = false, startY = 0, startH = 0, rafId = 0;
+    const scheduleResize = () => {
+      if (!isPlotMounted()) return;
+      if (typeof requestAnimationFrame === "function") {
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => { rafId = 0; resizePlot(); });
+      } else {
+        resizePlot();
+      }
+    };
+    const onMove = ev => {
+      if (!dragging || !Number.isFinite(ev.clientY)) return;
+      const nextH = clampAbHeight(startH + (startY - ev.clientY));
+      abCustomHeight = nextH;
+      abPanel.style.height = `${nextH}px`;
+      scheduleResize();
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      if (document.body && document.body.classList) document.body.classList.remove("ab-resizing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
+      if (rafId && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(rafId); rafId = 0; }
+      if (isPlotMounted()) resizePlot();
+    };
+    abResizeHandle.addEventListener("mousedown", ev => {
+      if (!abExpanded || (ev.button !== undefined && ev.button !== 0)) return;
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      dragging = true;
+      startY = Number.isFinite(ev.clientY) ? ev.clientY : 0;
+      startH = typeof abPanel.getBoundingClientRect === "function"
+        ? abPanel.getBoundingClientRect().height
+        : (Number(abPanel.clientHeight) || 240);
+      if (document.body && document.body.classList) document.body.classList.add("ab-resizing");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+      window.addEventListener("blur", onUp);
+    });
+    abResizeHandle.addEventListener("keydown", ev => {
+      if (!abExpanded || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      const curH = abCustomHeight !== null
+        ? abCustomHeight
+        : (typeof abPanel.getBoundingClientRect === "function" ? abPanel.getBoundingClientRect().height : (Number(abPanel.clientHeight) || 240));
+      abCustomHeight = clampAbHeight(curH + (ev.key === "ArrowUp" ? 30 : -30));
+      abPanel.style.height = `${abCustomHeight}px`;
+      if (isPlotMounted()) resizePlot();
+    });
+    window.addEventListener("resize", () => {
+      if (abExpanded && abCustomHeight !== null) {
+        abCustomHeight = clampAbHeight(abCustomHeight);
+        abPanel.style.height = `${abCustomHeight}px`;
+      }
+    });
+  }
 
   const renderAberrationsHeader = restoreFocusKey => {
     if (!abThead) return;
@@ -123,6 +203,11 @@ const initAberrationsTable = ({
       const bMiss = !b.cyto || b.cyto === "\u2014";
       if (aMiss || bMiss) return missOrder(aMiss, bMiss);
       d = (a.ci - b.ci) || a.cyto.localeCompare(b.cyto, undefined, { numeric: true });
+    } else if (abSortKey === "iscn") {
+      const aMiss = !a.iscnDisp || a.iscnDisp === "\u2014";
+      const bMiss = !b.iscnDisp || b.iscnDisp === "\u2014";
+      if (aMiss || bMiss) return missOrder(aMiss, bMiss);
+      d = (a.ci - b.ci) || a.iscnDisp.localeCompare(b.iscnDisp, undefined, { numeric: true });
     } else if (abSortKey === "genes") {
       const aMiss = a.geneCount === 0;
       const bMiss = b.geneCount === 0;
@@ -210,10 +295,13 @@ const initAberrationsTable = ({
         typeCellHtml = `<span class="${typeCls}">${rec.type.toUpperCase()}</span>${discBadge}`;
       }
       const zCell = fmtZCell(rec.z);
-      const regionLabel = `${escHtml(D.contigs[rec.ci])}:${rec.s.toLocaleString()}-${rec.e.toLocaleString()}`;
+      const regionLabel = `${escHtml(D.contigs[rec.ci])}:${fmtInt(rec.s)}-${fmtInt(rec.e)}`;
       rowsHtml += `<tr data-seg-idx="${rec.idx}"${activeCls}>`;
       rowsHtml += `<td><button type="button" class="ab-region-btn" data-seg-idx="${rec.idx}">${regionLabel}</button></td>`;
-      if (hasCyto) rowsHtml += `<td>${escHtml(rec.cyto)}</td>`;
+      if (hasCyto) {
+        rowsHtml += `<td>${escHtml(rec.cyto)}</td>`;
+        rowsHtml += `<td class="ab-iscn">${escHtml(rec.iscnDisp)}</td>`;
+      }
       if (hasGenes) {
         const gTitle = rec.genesTitle ? ` title="${escHtml(rec.genesTitle)}"` : "";
         rowsHtml += `<td class="ab-genes"${gTitle}>${escHtml(rec.genesDisp)}</td>`;
@@ -224,7 +312,7 @@ const initAberrationsTable = ({
       rowsHtml += `<td>${rec.r.toFixed(3)}</td>`;
       rowsHtml += `<td>${escHtml(zCell)}</td>`;
       rowsHtml += `<td>${escHtml(fmtQval(rec.qval))}</td>`;
-      rowsHtml += `<td>${rec.bc.toLocaleString()}</td>`;
+      rowsHtml += `<td>${fmtInt(rec.bc)}</td>`;
       if (isPrenatal) {
         const expAttr = rec.expR !== null && rec.expR !== undefined ? ` title="Expected Log2R: ${Number(rec.expR).toFixed(3)}"` : "";
         rowsHtml += `<td>${escHtml(rec.originDisp)}</td>`;
@@ -255,6 +343,18 @@ const initAberrationsTable = ({
       const cnValid = seg.rawCn !== null && activeCall !== null && (useInitialCalls || seg.origCall === activeCall);
       const cnDisp = cnValid ? (seg.rawCn >= 4 ? "4+" : String(seg.rawCn)) : "\u2014";
       const cnVal = cnValid ? Number(seg.rawCn) : null;
+      let iscnVal = null;
+      if (hasCyto && activeCall !== null) {
+        if (useInitialCalls && seg.origIscn) iscnVal = seg.origIscn;
+        else {
+          iscnVal = formatIscnNotation(
+            seg.chrom, seg.cytoFirst, seg.cytoLast, seg.s, seg.e,
+            activeCall, cnVal, seg.mosaicFrac, D.genome_build || null, seg.baselinePloidy
+          );
+        }
+      }
+      const iscnDisp = iscnVal || "\u2014";
+      const iscnTsv = iscnVal || "";
       const originDisp = seg.originCall
         ? (seg.mosaicFrac !== null && seg.mosaicFrac !== undefined
             ? `${seg.originCall} (${(Number(seg.mosaicFrac) * 100).toFixed(1)}%)`
@@ -282,6 +382,8 @@ const initAberrationsTable = ({
         e: seg.e,
         size: seg.size,
         cyto: seg.cyto,
+        iscnDisp,
+        iscnTsv,
         geneCount,
         genesDisp,
         genesTitle,
@@ -386,7 +488,7 @@ const initAberrationsTable = ({
       if (abVisibleRows.length === 0) return;
       const hdr = [
         "contig", "start", "end", "size_bp",
-        ...(hasCyto ? ["cytoband"] : []),
+        ...(hasCyto ? ["cytoband", "iscn"] : []),
         ...(hasGenes ? ["gene_count", "genes"] : []),
         "type", "copy_number", "log2_ratio", "zscore", "q_value", "bins",
         ...(isPrenatal
@@ -404,7 +506,7 @@ const initAberrationsTable = ({
           rec.s,
           rec.e,
           rec.size,
-          ...(hasCyto ? [cleanTsv(rec.cyto)] : []),
+          ...(hasCyto ? [cleanTsv(rec.cyto), cleanTsv(rec.iscnTsv)] : []),
           ...(hasGenes ? [rec.geneCount, cleanTsv(rec.genesTsv)] : []),
           rec.type,
           rec.cnDisp === "\u2014" ? "" : rec.cnDisp,

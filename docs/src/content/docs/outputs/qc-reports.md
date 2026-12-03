@@ -15,7 +15,7 @@ Every stage QC JSON report embeds a `"run"` provenance object recording tool, Ru
 
 - **Disabling Checksums (`--no-checksum`)**: Preserves `path` and `size_bytes` while writing `"sha256": null` across all input and output entries.
 - **Cohort Digest (`reference`)**: Cohort runs add an order-invariant aggregate `"cohort"` fingerprint (`count`, `total_size_bytes`, `sha256`) computed across all samplesheet entries.
-- **Bundled Track Provenance (`predict`)**: Auto-loaded GRCh38 tracks under `--plot` appear as `"bundled:cytoBand_hg38.gz"` and `"bundled:genes_hg38.tsv.gz"` in `"run.inputs"`.
+- **Bundled Track Provenance (`predict`)**: Auto-loaded GRCh38 tracks appear as `"bundled:cytoBand_hg38.gz"` (always on GRCh38, including `--no-plot`, for ISCN call annotations) and `"bundled:genes_hg38.tsv.gz"` (under `--plot`) in `"run.inputs"`.
 - **Primary Deliverables Only**: `"run.outputs"` records primary stage artifacts and excludes the QC JSON report itself as well as `.tbi`/`.csi` index sidecars.
 
 ```json title="run_provenance.json" expandable={16}

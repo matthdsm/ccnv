@@ -131,9 +131,13 @@ class TestHtmlReport(unittest.TestCase):
             'id="coord-input"',
             'id="z-input"',
             'id="r-input"',
+            'id="ymin-input"',
+            'id="ymax-input"',
+            'id="y-reset-btn"',
             "Plotly.newPlot",
             "scattergl",
-            "const Y_LIM = 2.5;",
+            "const DEFAULT_Y_MIN = -2.5;",
+            "const DEFAULT_Y_MAX = 2.5;",
             "fixedrange: true",
         ):
             self.assertIn(token, content)
@@ -783,8 +787,8 @@ class TestHtmlReport(unittest.TestCase):
                 (2_880_000_050.0, [2_880_000_150.0], [2_880_000_250.0]),
             )
             self.assertEqual(
-                node_out["relayouts"],
-                [{"xaxis.range": [2_880_001_000, 2_880_051_000]}],
+                [r["xaxis.range"] for r in node_out["relayouts"]],
+                [[2_880_001_000, 2_880_051_000]],
             )
             for bad in ({"chr1": 4_294_967_296}, {f"c{i}": 100 for i in range(32_769)}):
                 with self.assertRaises(PredictError):
@@ -851,8 +855,36 @@ class TestHtmlReport(unittest.TestCase):
 
         ok_out = run_viewer_in_node(self, html)
         self.assertEqual(
-            ok_out["tickText"],
-            ["chr1&lt;a xlink:href=&quot;javascript:alert(1)&quot;&gt;x&lt;/a&gt;"],
+            ok_out["calls"][0]["xaxisTitle"],
+            "chr1&lt;a xlink:href=&quot;javascript:alert(1)&quot;&gt;x&lt;/a&gt; Position (Mb)",
+        )
+        self.assertTrue(all(str(t).endswith(" Mb") for t in ok_out["tickText"]))
+
+        # Multi-contig layout also escapes contig names in chromosome tickText
+        with tempfile.TemporaryDirectory() as tmpdir:
+            multi_html_path = Path(tmpdir) / "multi_xss_plot.html"
+            m_bins = (
+                make_bin_result(
+                    "autosomal",
+                    (evil_contig, "chr2"),
+                    [0, 0],
+                    [50_000, 50_000],
+                    [0.4, 0.0],
+                    [4.0, 0.0],
+                ),
+            )
+            render_genome_plot(
+                multi_html_path, m_bins, (), {evil_contig: 50_000, "chr2": 50_000}
+            )
+            multi_out = run_viewer_in_node(
+                self, multi_html_path.read_text(encoding="utf-8")
+            )
+        self.assertEqual(
+            multi_out["tickText"],
+            [
+                "chr1&lt;a xlink:href=&quot;javascript:alert(1)&quot;&gt;x&lt;/a&gt;",
+                "chr2",
+            ],
         )
 
         for mode_err in ("reject", "throw"):
@@ -913,11 +945,11 @@ class TestHtmlReport(unittest.TestCase):
         )
         # chr1 offset = 0, chr17 offset = 5_000_000
         self.assertEqual(
-            vm_out["relayouts"],
+            [r["xaxis.range"] for r in vm_out["relayouts"]],
             [
-                {"xaxis.range": [100_000, 300_000]},
-                {"xaxis.range": [17_000_000, 26_000_000]},
-                {"xaxis.range": [23_000_000, 35_000_000]},
+                [100_000, 300_000],
+                [17_000_000, 26_000_000],
+                [23_000_000, 35_000_000],
             ],
         )
         self.assertEqual(vm_out["errText"], "Region not found")

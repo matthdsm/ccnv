@@ -608,8 +608,8 @@ def predict(
             dir_okay=False,
             readable=True,
             help=(
-                "Cytoband BED/TSV file (.txt/.bed/.gz) to visualize above the plot "
-                "(overrides bundled GRCh38 cytobands)"
+                "Cytoband BED/TSV file (.txt/.bed/.gz) for ISCN call notations and "
+                "plot ideograms (overrides bundled GRCh38 cytobands)"
             ),
         ),
     ] = None,

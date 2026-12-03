@@ -27,6 +27,11 @@ from ccnv.models import (
     natural_sort_key,
 )
 from ccnv.models.schemas import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
+from ccnv.report.iscn import (
+    annotate_segments_iscn,
+    infer_contig_ploidies,
+    infer_segment_ploidies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +74,13 @@ def _load_viewer_assets() -> tuple[str, str]:
     table_js = templates_dir.joinpath("aberrations_table.js").read_text(
         encoding="utf-8"
     )
+    viewport_js = templates_dir.joinpath("viewport_controls.js").read_text(
+        encoding="utf-8"
+    )
     viewer_js = templates_dir.joinpath("genome_plot_viewer.js").read_text(
         encoding="utf-8"
     )
-    combined_js = (
-        f'(() => {{\n"use strict";\n{gene_js}\n{table_js}\n{viewer_js}\n}})();\n'
-    )
+    combined_js = f'(() => {{\n"use strict";\n{viewport_js}\n{gene_js}\n{table_js}\n{viewer_js}\n}})();\n'
     return styles_css, combined_js
 
 
@@ -265,12 +271,22 @@ def render_genome_plot(
     sample_name: str | None = None,
     prenatal_result: FetalFractionResult | None = None,
     max_plot_bins: int = DEFAULT_MAX_PLOT_BINS,
+    genome_build: str | None = None,
 ) -> None:
     """Write an interactive Plotly WebGL HTML viewer with M4-decimated typed buffers."""
     parsed_bands: tuple[Cytoband, ...] = (
         tuple(cytobands) if cytobands is not None else ()
     )
     parsed_genes: tuple[GeneInterval, ...] = tuple(genes) if genes is not None else ()
+    contig_ploidy_map = infer_contig_ploidies(bins, prenatal_result)
+    all_segment_ploidies = infer_segment_ploidies(bins, segments, prenatal_result)
+    if parsed_bands and segments:
+        segments = annotate_segments_iscn(
+            segments,
+            parsed_bands,
+            genome_build=genome_build,
+            segment_ploidies=all_segment_ploidies,
+        )
 
     raw_contigs: dict[str, None] = {}
     for result in bins:
@@ -369,8 +385,10 @@ def render_genome_plot(
     segment_calls: list[str | None] = []
     segment_cns: list[int | None] = []
     segment_qvals: list[float | None] = []
+    segment_iscns: list[str | None] = []
+    segment_ploidies: list[int] = []
     segment_mosaic_fracs: list[float | None] = []
-    for s in segments:
+    for s, seg_ploidy in zip(segments, all_segment_ploidies, strict=True):
         if s.contig not in contig_to_idx or not np.isfinite(s.ratio):
             continue
         if (
@@ -414,6 +432,8 @@ def render_genome_plot(
         segment_cns.append(int(s.copy_number) if s.copy_number is not None else None)
         qv = float(s.q_value)
         segment_qvals.append(None if np.isnan(qv) else float(min(1.0, max(0.0, qv))))
+        segment_iscns.append(s.iscn)
+        segment_ploidies.append(int(seg_ploidy))
 
     band_rows = [
         [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]
@@ -456,6 +476,7 @@ def render_genome_plot(
         "sample": title,
         "contigs": list(ordered),
         "lengths": [int(contig_lengths[c]) for c in ordered],
+        "contig_ploidy": [int(contig_ploidy_map.get(c, 2)) for c in ordered],
         "z_thresh": _finite_or_zero(z_threshold),
         "r_thresh": _finite_or_zero(ratio_threshold),
         "n_bins": int(c_arr.size),
@@ -471,6 +492,9 @@ def render_genome_plot(
         "segment_calls": segment_calls,
         "segment_cns": segment_cns,
         "segment_qvals": segment_qvals,
+        "segment_iscns": segment_iscns,
+        "segment_ploidies": segment_ploidies,
+        "genome_build": genome_build,
         "cytobands": band_rows,
         "genes": {
             "n": int(gene_c_arr.size),

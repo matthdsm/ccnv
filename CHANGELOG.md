@@ -8,12 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **ISCN 2020/2024 Call Notations**: Added standardized ISCN copy-number strings to outputs.
 - **Citation Metadata & Citing Guides**: Added CFF 1.2.0 `CITATION.cff` (synced automatically on releases via `pixi run bump-version`) alongside Citation sections with BibTeX and Zenodo DOI in `README.md` and the documentation site.
 - **Structured Run Provenance & `extract` QC JSON**: Every stage QC JSON now embeds a `"run"` block recording tool/core/schema versions, resolved parameters (including defaults), and timing. Added QC JSON output to `ccnv extract` and its Galaxy wrapper.
 - **SHA-256 Input/Output Fingerprints**: Added streaming SHA-256 input and output fingerprints inside every stage QC JSON `"run"` block. Exposed `--checksum / --no-checksum` across all CLI commands and Galaxy tools.
 
 ### Changed
 
+- **HTML Report Palette & Interactive Navigation**: Switched HTML viewer Gain/Loss colors to blue/red, added interactive Y-axis range controls and zoom-adaptive megabase X-axis ticks, made cytobands clickable to zoom, and synced the search bar live with the current viewport.
 - **Animated `nf-metro` Pipeline Diagrams**: Replaced documentation workflow flowcharts with animated, transparent-theme `nf-metro` SVG metro maps built automatically during `docs-build`, plus a pre-rendered SVG overview in `README.md`.
 - **Unified Outputs & Visualization Docs Section**: Consolidated all Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON, and HTML visualization docs under the dedicated `Outputs` section, removing duplicate output descriptions from CLI and pipeline pages.
 - **Interactive Code Blocks & Fit-to-Screen Mermaid Diagrams**: Coupled `starlight-codeblocks` with `starlight-pydocs` (API hover cards, code tabs, fill-in placeholders, and expandable schemas) and fit Mermaid diagrams to screen width with a fullscreen click-to-expand overlay.

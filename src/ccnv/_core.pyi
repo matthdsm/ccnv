@@ -85,7 +85,7 @@ def scan_alignment_bins(
         contigs: Ordered target ``(contig_name, contig_length)`` pairs to bin.
         bin_size: Fixed genomic window width in base pairs.
         min_mapq: Minimum mapping quality threshold.
-        require_proper_pair: Require SAM proper-pair flag for paired-end dyad midpoint binning.
+        require_proper_pair: Require SAM proper-pair flag for paired-end fragment midpoint binning.
         threads: Worker thread budget for parallel tile scanning and decompression.
         fasta_path: Reference FASTA path (required for CRAM decoding and fragment GC).
         collect_bands: Populate the 24-band per-bin fragment length histogram matrix.

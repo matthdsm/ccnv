@@ -39,6 +39,7 @@ _GERMLINE_SEGMENT_SCHEMA: Final[dict[str, pl.DataType]] = {
     "weight": pl.Float64(),
     "bin_count": pl.Int64(),
     "call": pl.String(),
+    "iscn": pl.String(),
 }
 _PRENATAL_SEGMENT_SCHEMA: Final[dict[str, pl.DataType]] = {
     **_GERMLINE_SEGMENT_SCHEMA,

@@ -91,7 +91,7 @@
 
 ``ccnv extract`` streams a BAM or CRAM alignment once using the compiled Rust ``ccnv._core`` scanner into a Zstandard-compressed Apache Arrow/Parquet sample sketch (``.ccnv``).
 
-Paired-end proper pairs are assigned by their fragment dyad midpoint (``TLEN > 0``) to prevent boundary double-counting, while single-end reads are binned by 0-based ``reference_start``. Alongside per-bin counts, the output stores 24 fragment-length bands, short-fragment counts (80-150 bp), endpoint counts, fragment GC sums, and sample-level fragment size histograms and 5' 4-mer end-motif spectra.
+Paired-end proper pairs are assigned by their fragment midpoint (``TLEN > 0``) to prevent boundary double-counting, while single-end reads are binned by 0-based ``reference_start``. Alongside per-bin counts, the output stores 24 fragment-length bands, short-fragment counts (80-150 bp), endpoint counts, fragment GC sums, and sample-level fragment size histograms and 5' 4-mer end-motif spectra.
 
 **Inputs**
 

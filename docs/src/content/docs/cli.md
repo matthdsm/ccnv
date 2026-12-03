@@ -9,7 +9,7 @@ Every command accepts `-h`/`--help`, `-v`/`--version`, `--checksum / --no-checks
 
 ## `extract`
 
-Stream a BAM or CRAM alignment per contig through the compiled Rust `ccnv._core` scanner, binning paired-end proper pairs by dyad midpoint (`TLEN > 0`) and single-end reads by 0-based `reference_start`. Single-threaded extraction streams sequentially without an index; multi-threaded tile extraction requires an existing `.bai`/`.csi`/`.crai` index. See [Sample Parquet](outputs/index.md#sample-parquet-extract) and [`extract` QC](outputs/qc-reports.md#extract) for generated files.
+Stream a BAM or CRAM alignment per contig through the compiled Rust `ccnv._core` scanner, binning paired-end proper pairs by fragment midpoint (`TLEN > 0`) and single-end reads by 0-based `reference_start`. Single-threaded extraction streams sequentially without an index; multi-threaded tile extraction requires an existing `.bai`/`.csi`/`.crai` index. See [Sample Parquet](outputs/index.md#sample-parquet-extract) and [`extract` QC](outputs/qc-reports.md#extract) for generated files.
 
 ```console placeholder="ALIGNMENT,PREFIX"
 ccnv extract ALIGNMENT [--prefix PREFIX] [options]
@@ -118,7 +118,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `--min-mappability` | `0.5` | Minimum bin mappability in `[0, 1]` required to keep a bin unmasked. |
 | `--fasta` | unset | Reference FASTA (required when `SAMPLE` is CRAM). |
 | `--plot / --no-plot` | `--plot` | Enable or disable the interactive HTML genome viewer ([Visualization](outputs/visualization.md)). |
-| `--cytobands` | bundled GRCh38 when matched | Cytoband BED/TSV file (`.txt`, `.bed`, or `.gz`) overriding auto-loaded GRCh38 cytobands (ignored with a warning when `--no-plot` is set). |
+| `--cytobands` | bundled GRCh38 when matched | Cytoband BED/TSV file (`.txt`, `.bed`, or `.gz`) used for ISCN call notations (`_calls.bed.gz`, `_calls.vcf.gz`, aberrations table) and plot ideograms, overriding bundled GRCh38 cytobands even when `--no-plot` is set. |
 | `--genes` | bundled GRCh38 clinical when matched | Gene annotation file in BED4+/TSV (0-based half-open) or GTF/GFF3 (`gene` rows, 1-based closed converted to 0-based half-open), plain or `.gz`/`.bgz`, overriding bundled GRCh38 clinical genes ([Bundled Gene Track Provenance](outputs/visualization.md#4-bundled-gene-track-provenance); ignored with a warning when `--no-plot` is set). |
 | `--vcf / --no-vcf` | `--vcf` | Enable or disable VCFv4.2 segment and call deliverables ([VCFv4.2 Deliverables](outputs/index.md#vcfv42-deliverables-predict)). |
 | `--bins-vcf / --no-bins-vcf` | `--no-bins-vcf` | Opt-in per-bin VCFv4.2 generation (takes effect only when `--vcf` is enabled). |

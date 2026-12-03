@@ -21,7 +21,7 @@ flowchart TB
     PKG["ccnv.__init__ (lazy aliases)"] --> ORCH
     ORCH --> FEAT["ccnv.features (binning, cohort, normalization, sex, prenatal, fragmentomics)"]
     ORCH --> QC["ccnv.qc (sample, reference, predict)"]
-    ORCH --> REP["ccnv.report (bed, vcf, html, _common)"]
+    ORCH --> REP["ccnv.report (bed, vcf, iscn, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, segmentation, prenatal_math, fragmentomics)"]
     FEAT --> IO["ccnv.io (alignments, tracks, genes, samplesheet, parquet)"]
     QC --> IO
@@ -184,9 +184,11 @@ flowchart LR
     R_PRD --> TR_CYTO["tracks.load_cytobands_track / tracks.load_default_cytobands_track"]
     R_PRD --> TR_GENE["genes.load_genes_track / genes.load_default_genes_track"]
     R_PRD --> R_OUT["report.write_outputs"]
+    R_OUT --> R_ISCN["iscn.annotate_segments_iscn / iscn.infer_contig_ploidies / iscn.infer_segment_ploidies"]
     R_OUT --> R_BED["bed.write_bins_bed_streaming / bed.write_segments_bed_streaming"]
     R_OUT --> R_VCF["vcf.write_bins_vcf / vcf.write_segments_vcf"]
     R_OUT --> R_HTML["html.render_genome_plot"]
+    R_HTML --> R_ISCN
     R_HTML --> HTML_VA["html._load_viewer_assets"]
     R_HTML --> HTML_GZ["html._load_plotly_gz_b64"]
     R_HTML --> PQ_WT["parquet.write_text_atomic"]
