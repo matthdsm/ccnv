@@ -55,7 +55,7 @@ A fixed human chromosome layout is intentionally absent; the tool is organism-ag
 
 ### CI Publish
 
-GitHub Actions (`.github/workflows/ci.yml`) runs lint, tests, and hooks on every push and pull request. Pull requests must change `CHANGELOG.md`. After those checks pass:
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, tests, and hooks on every push and pull request. Pull requests (except Dependabot) must change `CHANGELOG.md`. After those checks pass:
 
 - A push to `master` builds the Docker image and pushes it to GHCR tagged with the commit SHA and `latest`.
 - A published GitHub Release builds PyPI-compliant multi-platform Python `abi3` wheels (`manylinux_2_28` on `ubuntu-latest` `x86_64` and `ubuntu-24.04-arm` `aarch64`, plus `macos-latest` `aarch64-apple-darwin`) and `sdist` via `PyO3/maturin-action@v1` under read-only `wheel` permissions (`contents: read`), attaches them to that release in a separate `publish-release` job (`contents: write`), publishes non-prerelease wheels and `sdist` with PEP 740 attestations to PyPI (`https://pypi.org/project/ccnv/`) via OIDC Trusted Publishing (`publish-pypi`, environment `pypi`, `pypa/gh-action-pypi-publish@release/v1`), and pushes the GHCR container image tagged with the commit SHA, the version (release tag with a leading `v` stripped), and `stable` (on non-prereleases).
