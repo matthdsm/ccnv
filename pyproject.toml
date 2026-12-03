@@ -131,6 +131,9 @@ docs-serve = { cmd = "npm run dev", cwd = "docs", depends-on = ["docs-install", 
 [tool.pixi.feature.galaxy.dependencies]
 planemo = "*"
 
+[tool.pixi.feature.galaxy.tasks]
+bump-galaxy = "planemo shed_update --shed_target main ./galaxy"
+
 [tool.pixi.environments]
 default = { features = ["dev"], solve-group = "default" }
 prod = { solve-group = "default" }
@@ -145,7 +148,6 @@ hooks = "prek run --all-files"
 docker-build = "docker build --platform linux/amd64 -t ghcr.io/matthdsm/ccnv:dev ."
 bump-version = "python scripts/bump.py version"
 bump-schema = "python scripts/bump.py schema"
-bump-galaxy = {cmd = "planemo shed_update --shed_target main ./galaxy", default-environment = "galaxy"}
 update-genes = "python scripts/update_genes.py"
 
 [tool.pytest.ini_options]
