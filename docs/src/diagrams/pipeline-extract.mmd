@@ -33,10 +33,10 @@ graph LR
 
     subgraph bin_sec [Filtering, Binning & Output]
         flt[Read Filters & QC]
-        dyad[Dyad & 24-Band Binning]
+        mid[Midpoint & 24-Band Binning]
         pq_out[ ]
-        flt -->|parallel,seq| dyad
-        dyad -->|parallel,seq| pq_out
+        flt -->|parallel,seq| mid
+        mid -->|parallel,seq| pq_out
     end
 
     canon -->|parallel| idx_chk

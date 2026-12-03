@@ -9,7 +9,7 @@ Included Tools
 - ``ccnv_extract``: Stream indexed or unindexed BAM/CRAM alignments into compact Zstandard-compressed Apache Arrow/Parquet sample sketches (``.ccnv``) with cfDNA fragmentomic profiles.
 - ``ccnv_reference``: Build germline or prenatal ``.ccnv`` reference models from a control sample cohort or a flat reference FASTA.
 - ``ccnv_ref_qc``: Audit an existing ``.ccnv`` reference model and emit structured ``PASS`` / ``WARN`` / ``FAIL`` usability verdicts.
-- ``ccnv_predict``: Normalize, segment via compiled Rust weighted-L2 PELT, score with dyadic multi-scale BLUE Z-scores, and emit BED, VCFv4.2, QC JSON, and self-contained offline Plotly WebGL HTML genome reports.
+- ``ccnv_predict``: Normalize, segment via compiled Rust weighted-L2 PELT, score with multi-scale BLUE Z-scores, and emit BED, VCFv4.2, QC JSON, and self-contained offline Plotly WebGL HTML genome reports.
 
 Dependencies & Containers
 -------------------------

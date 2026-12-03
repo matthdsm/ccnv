@@ -683,7 +683,7 @@ def segment_and_score_genome(
     max_blacklist_gap: int = DEFAULT_MAX_BLACKLIST_GAP,
     threads: int = 1,
 ) -> tuple[SegmentResult, ...]:
-    """Segment genome and score with dyadic Gauss-Markov BLUE Z and integer CN Bayes factors."""
+    """Segment genome and score with multi-scale Gauss-Markov BLUE Z and integer CN Bayes factors."""
     if not math.isfinite(z_threshold) or z_threshold < 0.0:
         raise InvalidInputError("z_threshold must be finite and non-negative")
     if ratio_threshold is not None and (
