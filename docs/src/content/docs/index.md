@@ -55,7 +55,6 @@ IUC-compatible Galaxy wrappers and ToolShed suite metadata live under [the `gala
 
 Nextflow [modules](https://nf-co.re/modules) and a reference building [subworkflow](https://nf-co.re/subworkflows/bam_create_pon_ccnv/) are available under the `nf-core` umbrella.
 
-
 ---
 
 ## Quickstart

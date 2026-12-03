@@ -1,12 +1,12 @@
 {
   "schema_version": "1.0.0",
-  "updated_date": "2026-11-30",
-  "release_version": "1.2.0",
+  "updated_date": "2026-12-03",
+  "release_version": "1.3.0",
   "genome_build": "GRCh38",
   "license": "CC0-1.0 / Public Domain",
   "bundle_resource": "src/ccnv/io/genes_hg38.tsv.gz",
-  "bundle_sha256": "a661c254b65bac19e3eb39b64fea3aa503a4de9ea0b4cb78ec95929dae56c50f",
-  "bundle_gzip_bytes": 84610,
+  "bundle_sha256": "9ae46ee259f65f085ede05e4d025c3729f4ac11928bef6efff4afa16a5849441",
+  "bundle_gzip_bytes": 84607,
   "gene_count": 5956,
   "unique_gene_symbols": 5952,
   "category_counts": {
@@ -47,9 +47,9 @@
       "name": "ClinGen Dosage Sensitivity Gene Curation List (GRCh38)",
       "url": "https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv",
       "license": "CC0-1.0",
-      "sha256": "a8bb804aea4e5f5d9630c36a88017f8de5fcd88344543dd4513662f3226fe75a",
-      "bytes": 249987,
-      "last_modified": "Mon, 30 Nov 2026 08:32:32 GMT",
+      "sha256": "a63b02da3c7c0281d1da3407549694969785a645a1a60f118dd2a33f09c7ff47",
+      "bytes": 250000,
+      "last_modified": "Thu, 03 Dec 2026 08:32:24 GMT",
       "records_parsed": 1541
     },
     {
@@ -57,9 +57,9 @@
       "name": "ClinGen Gene-Disease Validity Curations",
       "url": "https://search.clinicalgenome.org/kb/gene-validity/download",
       "license": "CC0-1.0",
-      "sha256": "c884231678232a8c95d484ae80b1a3d2697a73caf8266d3ea2c8aff0c5c8d4a7",
+      "sha256": "ed7ad0971de24294f4b2ce67d8dab51e7ca7e749f969cd290e76b6d86b1e9d11",
       "bytes": 1142450,
-      "last_modified": "Mon, 30 Nov 2026 19:25:19 GMT",
+      "last_modified": "Thu, 03 Dec 2026 12:19:37 GMT",
       "records_parsed": 3741
     },
     {
@@ -77,10 +77,10 @@
       "name": "HGNC Complete Approved Human Gene Nomenclature Set",
       "url": "https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt",
       "license": "CC0-1.0",
-      "sha256": "46b83736ec351f15e22331575dce2f08416c5233765b26a08c65e6b42e56b651",
-      "bytes": 17037207,
-      "last_modified": "Mon, 23 Nov 2026 17:19:30 GMT",
-      "records_parsed": 45470
+      "sha256": "93072525b78fe9af096a1ce20faf94aaa2f82344ee45bf690bd7111cf8937d6f",
+      "bytes": 17062111,
+      "last_modified": "Tue, 01 Dec 2026 14:38:35 GMT",
+      "records_parsed": 45585
     },
     {
       "id": "ucsc_refseq_select",

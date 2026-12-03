@@ -13,7 +13,6 @@ Visit the [documentation site](https://matthdsm.github.io/ccnv/) for detailed gu
 - [API Reference](https://matthdsm.github.io/ccnv/api/ccnv/): Module-by-module Python and compiled Rust API reference.
 - [Mathematical Methodology](https://matthdsm.github.io/ccnv/methodology/): Statistical models, assumptions, and citations.
 
-
 ## Installation
 
 ### PyPI (pip / uv)

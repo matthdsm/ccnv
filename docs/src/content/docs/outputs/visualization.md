@@ -157,12 +157,12 @@ Refreshing this catalog via `pixi run update-genes` is a mandatory release gate 
 | Field | Value |
 | :--- | :--- |
 | **Genome Build** | `GRCh38` |
-| **Updated Date (UTC)** | `2026-11-30` |
-| **Stamped Release Version** | `1.2.0` |
+| **Updated Date (UTC)** | `2026-12-03` |
+| **Stamped Release Version** | `1.3.0` |
 | **License** | `CC0-1.0 / Public Domain` |
 | **Bundle Resource** | `src/ccnv/io/genes_hg38.tsv.gz` |
-| **Bundle Gzip Size** | `84610` bytes |
-| **Bundle SHA-256** | `a661c254b65bac19e3eb39b64fea3aa503a4de9ea0b4cb78ec95929dae56c50f` |
+| **Bundle Gzip Size** | `84607` bytes |
+| **Bundle SHA-256** | `9ae46ee259f65f085ede05e4d025c3729f4ac11928bef6efff4afa16a5849441` |
 | **Total Gene Intervals** | `5956` |
 | **Unique HGNC Gene Symbols** | `5952` |
 
@@ -179,9 +179,9 @@ Refreshing this catalog via `pixi run update-genes` is a mandatory release gate 
 
 | Source | License | Records Parsed | Bytes | Last-Modified | SHA-256 |
 | :--- | :--- | ---: | ---: | :--- | :--- |
-| [ClinGen Dosage Sensitivity Gene Curation List (GRCh38)](https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv) | `CC0-1.0` | 1,541 | 249,987 | `Mon, 30 Nov 2026 08:32:32 GMT` | `a8bb804aea4e5f5d9630c36a88017f8de5fcd88344543dd4513662f3226fe75a` |
-| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,741 | 1,142,450 | `Mon, 30 Nov 2026 19:25:19 GMT` | `c884231678232a8c95d484ae80b1a3d2697a73caf8266d3ea2c8aff0c5c8d4a7` |
+| [ClinGen Dosage Sensitivity Gene Curation List (GRCh38)](https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv) | `CC0-1.0` | 1,541 | 250,000 | `Thu, 03 Dec 2026 08:32:24 GMT` | `a63b02da3c7c0281d1da3407549694969785a645a1a60f118dd2a33f09c7ff47` |
+| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,741 | 1,142,450 | `Thu, 03 Dec 2026 12:19:37 GMT` | `ed7ad0971de24294f4b2ce67d8dab51e7ca7e749f969cd290e76b6d86b1e9d11` |
 | [Gene Curation Coalition (GenCC) Curated Submissions](https://search.thegencc.org/download/action/submissions-export-tsv) | `CC0-1.0` | 31,856 | 27,536,251 | `Sun, 29 Nov 2026 06:03:30 GMT` | `21367bbba6500e0910bd76330fd479a3d77a4ba965de959029c3669d3b152830` |
-| [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,470 | 17,037,207 | `Mon, 23 Nov 2026 17:19:30 GMT` | `46b83736ec351f15e22331575dce2f08416c5233765b26a08c65e6b42e56b651` |
+| [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,585 | 17,062,111 | `Tue, 01 Dec 2026 14:38:35 GMT` | `93072525b78fe9af096a1ce20faf94aaa2f82344ee45bf690bd7111cf8937d6f` |
 | [UCSC GRCh38 NCBI RefSeq Select / MANE Select Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqSelect.txt.gz) | `Public Domain` | 22,438 | 2,521,395 | `Wed, 13 Aug 2025 15:30:41 GMT` | `c57ad06a75bf02c48a69ea233fa814e9f7d653b9b586d7f81435729cc1f49828` |
 | [UCSC GRCh38 NCBI RefSeq Curated Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqCurated.txt.gz) | `Public Domain` | 105,019 | 4,801,131 | `Wed, 13 Aug 2025 15:30:40 GMT` | `67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca` |
