@@ -314,32 +314,51 @@ class TestHtmlReportViewport(unittest.TestCase):
             self.assertEqual(bad_out["errText"], "Region not found", msg=bad_q)
             self.assertEqual(bad_out["relayouts"], [], msg=bad_q)
 
-        # 5. Submitting search blurs coord-input so subsequent pan updates it; one-sided wdrag works
+        # 5. Submitting search blurs coord-input, space before ':' works, and one-sided
+        #    relayout updates mock axis so subsequent Y edits preserve the panned viewport
         blur_pan = run_viewer_in_node(
             self,
             html,
             actions=[
                 {"kind": "focus_id", "id": "coord-input"},
-                {"kind": "search", "query": "chr1:1m-5m"},
+                {"kind": "search", "query": "chr1 : 1m-5m"},
                 {"kind": "relayout_ev", "ev": {"xaxis.range[0]": 2_000_000}},
+                {"kind": "set_ymax", "value": "4.0"},
             ],
         )
+        self.assertEqual(blur_pan["errText"], "")
         self.assertEqual(blur_pan["coordInputValue"], "chr1:2,000,000-5,000,000")
+        self.assertEqual(blur_pan["calls"][-1]["yaxisRange"], [-2.5, 4.0])
 
-        # 6. Falsy xRange[1]===0 does not reset to whole-genome; xaxis.autorange resets to [0, totalLen]
-        zero_auto = run_viewer_in_node(
+        # 6. Falsy xRange[1]===0 does NOT trigger full-genome relayout (tested before autorange);
+        #    Autoscale preserves Plotly's computed autorange instead of forcing [0, totalLen]
+        zero_only = run_viewer_in_node(
             self,
             html,
             actions=[
                 {"kind": "search", "query": "chr1:1m-5m"},
                 {"kind": "relayout_ev", "ev": {"xaxis.range": [-500_000, 0]}},
-                {"kind": "relayout_ev", "ev": {"xaxis.autorange": True}},
             ],
         )
-        self.assertEqual(zero_auto["relayouts"][-1]["xaxis.range"], [0, 30_000_000])
-        self.assertEqual(zero_auto["coordInputValue"], "")
+        self.assertEqual(len(zero_only["relayouts"]), 2)
+        self.assertNotIn("xaxis.range", zero_only["relayouts"][-1])
 
-        # 7. Inverted / overflow Y-axis marks input-invalid and is ignored
+        autoscale_out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "search", "query": "chr1:1m-5m"},
+                {
+                    "kind": "relayout_ev",
+                    "ev": {"xaxis.autorange": True},
+                    "autorangeRange": [500_000, 9_500_000],
+                },
+            ],
+        )
+        self.assertEqual(autoscale_out["coordInputValue"], "chr1:500,000-9,500,000")
+
+        # 7. Inverted Y-axis marks input-invalid (matching CSS rule) and is ignored
+        self.assertIn("input.input-invalid", html)
         bad_y = run_viewer_in_node(
             self,
             html,
@@ -347,6 +366,70 @@ class TestHtmlReportViewport(unittest.TestCase):
         )
         self.assertIn("input-invalid", str(bad_y["yMinClassName"]))
         self.assertEqual(len(bad_y["calls"]), 1)
+
+        # 8. Cross-contig sub-bp rounding stays valid and round-trips on Go
+        cross_sub = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "search", "query": "chr1:9999.9999kb-chrX:0.0001kb"},
+            ],
+        )
+        self.assertEqual(cross_sub["errText"], "")
+        rt_q = str(cross_sub["coordInputValue"])
+        self.assertEqual(rt_q, "chr1:9,999,999-chrX:1")
+        cross_rt = run_viewer_in_node(self, html, search=rt_q)
+        self.assertEqual(cross_rt["errText"], "")
+        self.assertEqual(len(cross_rt["relayouts"]), 1)
+
+        # 9. Keyboard resizing on #ab-resize-handle adjusts panel height & reserves toolbar
+        kb_resize = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "keydown_id", "id": "ab-resize-handle", "key": "ArrowUp"},
+                {"kind": "keydown_id", "id": "ab-resize-handle", "key": "ArrowDown"},
+                {"kind": "keydown_id", "id": "ab-resize-handle", "key": "ArrowUp"},
+            ],
+        )
+        self.assertEqual(kb_resize["panelHeight"], "530px")
+        self.assertGreaterEqual(int(kb_resize["resizeCalls"]), 3)
+        max_drag = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {
+                    "kind": "drag_ab_resize",
+                    "startHeight": 240,
+                    "startY": 900,
+                    "endY": 0,
+                }
+            ],
+        )
+        # 900 - 200 (min plot) - 48 (toolbar) = 652px (< 85vh = 765px)
+        self.assertEqual(max_drag["panelHeight"], "652px")
+
+        # 10. Overlapping custom cytobands still hit-test outer band on hover/click
+        ov_bands = (
+            Cytoband("chr1", 0, 10_000_000, "outer", "gneg"),
+            Cytoband("chr1", 2_000_000, 3_000_000, "inner1", "gpos50"),
+            Cytoband("chr1", 4_000_000, 5_000_000, "inner2", "gpos75"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ov_path = Path(tmpdir) / "overlap_cyto.html"
+            render_genome_plot(
+                ov_path, bins, (), {"chr1": 10_000_000}, cytobands=ov_bands
+            )
+            ov_html = ov_path.read_text(encoding="utf-8")
+        ov_out = run_viewer_in_node(
+            self,
+            ov_html,
+            actions=[
+                {"kind": "band_hover", "gx": 8_000_000},
+                {"kind": "band_click", "gx": 8_000_000},
+            ],
+        )
+        self.assertIn("chr1outer", str(ov_out["tooltipHtml"]))
 
 
 if __name__ == "__main__":

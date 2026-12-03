@@ -225,7 +225,7 @@ const ctx = { Buffer, Uint8Array, Uint16Array, Uint32Array, Int8Array, Float32Ar
   URL: { createObjectURL: () => { pendingRevoke = true; return "blob:ccnv-tsv"; }, revokeObjectURL: () => { if (pendingRevoke) { revokeDelays.push(0); pendingRevoke = false; } } },
   atob: s => Buffer.from(s, "base64").toString("binary"), setTimeout: (fn, ms) => { if (pendingRevoke) { revokeDelays.push(Number(ms || 0)); pendingRevoke = false; } fn(); return 1; }, clearTimeout: () => {},
   __recordCall: (k, p, extra) => { if (k === "relayout") relayouts.push(p); else if (k === "restyle") restyles.push({ upd: p, indices: extra }); else recordCall(k, p, extra || null); },
-  document: { get activeElement() { return activeElement; }, getElementById: id => elements.get(id) || null, createElement: tag => mkEl("", { tag: String(tag).toUpperCase() }), body: bodyEl, head: { appendChild: el => { appendedScripts.push(el.tagName); if (el.tagName === "SCRIPT" && el.textContent) vm.runInContext(el.textContent, ctx); return el; } } } };
+  document: { get activeElement() { return activeElement; }, getElementById: id => elements.get(id) || null, querySelector: sel => sel === ".bar" ? { getBoundingClientRect: () => ({ height: Number(input.toolbarHeight || 48) }) } : null, createElement: tag => mkEl("", { tag: String(tag).toUpperCase() }), body: bodyEl, head: { appendChild: el => { appendedScripts.push(el.tagName); if (el.tagName === "SCRIPT" && el.textContent) vm.runInContext(el.textContent, ctx); return el; } } } };
 if (input.mode === "sync") ctx.Plotly = mockPlotly;
 ctx.window = ctx; ctx.globalThis = ctx; vm.createContext(ctx); vm.runInContext(input.script, ctx);
 if (input.preMountZ !== null) elements.get("z-input").value = String(input.preMountZ);
@@ -262,15 +262,28 @@ for (const act of input.preMountActions || []) { if (act.kind === "click_id") el
     else if (act.kind === "focus_id") { activeElement = elements.get(act.id) || null; }
     else if (act.kind === "blur") { activeElement = null; }
     else if (act.kind === "click_id") { elements.get(act.id)?.click(); }
+    else if (act.kind === "keydown_id") { const el = elements.get(act.id); if (el) { for (const fn of el.listeners.keydown || []) fn({ key: act.key, preventDefault() {} }); } }
     else if (act.kind === "sort") { const th = (elements.get("ab-thead").rows[0]?.children || []).find(c => c.dataset.sort === act.key); if (!th) throw new Error("Missing th[data-sort=" + act.key + "]"); const btn = th.children.find(k => k.tagName === "BUTTON"); if (act.targetKind === "button") { if (!btn) throw new Error("Missing sort button in th[data-sort=" + act.key + "]"); btn.focus(); } const tgt = act.targetKind === "button" ? btn : (act.targetKind === "text" ? th.textNode : th); for (const fn of elements.get("ab-thead").listeners.click || []) fn({ target: tgt }); }
     else if (act.kind === "click_row") { const tr = elements.get("ab-tbody").rows.find(r => r.dataset.segIdx === String(act.segIdx)); if (!tr) throw new Error("Missing tr[data-seg-idx=" + act.segIdx + "]"); const cell = tr.children[0] || tr, btn = cell.children.find(k => k.tagName === "BUTTON"), span = tr.children.map(c => c.children[0]).find(Boolean) || cell; if (act.targetKind === "region_btn" && !btn) throw new Error("Missing button.ab-region-btn in Region cell"); const tgt = act.targetKind === "region_btn" ? btn : (act.targetKind === "text" ? span.textNode : (act.targetKind === "span" ? span : (act.targetKind === "td" ? cell : tr))); for (const fn of elements.get("ab-tbody").listeners.click || []) fn({ target: tgt }); }
     else if (act.kind === "search") { elements.get("coord-input").value = String(act.query); for (const fn of elements.get("search-form").listeners.submit || []) fn({}); }
     else if (act.kind === "reset") { elements.get("reset-btn").click(); }
     else if (act.kind === "relayout_ev") {
       const pEl = elements.get("plot");
-      if (pEl && pEl.layout && pEl.layout.xaxis && act.ev && Array.isArray(act.ev["xaxis.range"])) {
-        pEl.layout.xaxis.range = act.ev["xaxis.range"];
-        syncMockFullLayout(pEl);
+      if (pEl && pEl.layout && pEl.layout.xaxis && act.ev) {
+        if (Array.isArray(act.ev["xaxis.range"])) {
+          pEl.layout.xaxis.range = act.ev["xaxis.range"];
+          syncMockFullLayout(pEl);
+        } else if (act.ev["xaxis.range[0]"] !== undefined || act.ev["xaxis.range[1]"] !== undefined) {
+          const prev = Array.from(pEl._fullLayout?.xaxis?.range || pEl.layout.xaxis.range || [0, 1]);
+          pEl.layout.xaxis.range = [
+            act.ev["xaxis.range[0]"] !== undefined ? Number(act.ev["xaxis.range[0]"]) : prev[0],
+            act.ev["xaxis.range[1]"] !== undefined ? Number(act.ev["xaxis.range[1]"]) : prev[1]
+          ];
+          syncMockFullLayout(pEl);
+        } else if (act.ev["xaxis.autorange"] && Array.isArray(act.autorangeRange)) {
+          pEl.layout.xaxis.range = act.autorangeRange;
+          syncMockFullLayout(pEl);
+        }
       }
       for (const fn of pEl?.plotListeners?.plotly_relayout || []) fn(act.ev);
     }

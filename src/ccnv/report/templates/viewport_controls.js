@@ -46,18 +46,17 @@ const formatIscnNotation = (chrom, bFirst, bLast, s, e, call, cnVal, mosaicFrac,
   const prefix = genomeBuild ? `seq[${genomeBuild}] ` : "seq ";
   const coords = `(${s + 1}_${e})`;
   const ploidy = Math.max(1, Math.round(Number(baselinePloidy) || 2));
+  const rawM = mosaicFrac !== null && mosaicFrac !== undefined ? Number(mosaicFrac) : NaN;
+  const roundedM = Number.isFinite(rawM) ? Math.round(rawM * 1e4) / 1e4 : NaN;
+  const hasCn = cnVal !== null && cnVal !== undefined && Number.isFinite(cnVal);
   let suffix;
-  if (cnVal !== null && cnVal !== undefined && Number.isFinite(cnVal)) {
+  if (Number.isFinite(roundedM) && roundedM >= 0.005 && roundedM < 0.995) {
+    const baseCn = hasCn
+      ? Math.max(0, Math.round(cnVal))
+      : (call === "gain" ? ploidy + 1 : Math.max(0, ploidy - 1));
+    suffix = `x${baseCn}[${roundedM.toFixed(2)}]`;
+  } else if (hasCn) {
     suffix = `x${Math.max(0, Math.round(cnVal))}`;
-  } else if (
-    mosaicFrac !== null &&
-    mosaicFrac !== undefined &&
-    Number.isFinite(Number(mosaicFrac)) &&
-    Number(mosaicFrac) >= 0.005 &&
-    Number(mosaicFrac) < 0.995
-  ) {
-    const baseCn = call === "gain" ? ploidy + 1 : Math.max(0, ploidy - 1);
-    suffix = `x${baseCn}[${Number(mosaicFrac).toFixed(2)}]`;
   } else {
     suffix = call === "gain" ? `x${ploidy}~${ploidy + 1}` : `x${Math.max(0, ploidy - 1)}~${ploidy}`;
   }
@@ -177,7 +176,12 @@ const initViewportControls = ({
       }
       return `${D.contigs[p0.ci]}:${fmtInt(bp0)}-${fmtInt(bp1)}`;
     }
-    return `${D.contigs[p0.ci]}:${fmtInt(p0.bp)}-${D.contigs[p1.ci]}:${fmtInt(p1.bp)}`;
+    let bp0 = p0.bp, bp1 = p1.bp;
+    if (offsets[p1.ci] + bp1 <= offsets[p0.ci] + bp0) {
+      bp0 = Math.max(0, Math.min(D.lengths[p0.ci], Math.floor(x0 - offsets[p0.ci])));
+      bp1 = Math.max(0, Math.min(D.lengths[p1.ci], Math.ceil(x1 - offsets[p1.ci])));
+    }
+    return `${D.contigs[p0.ci]}:${fmtInt(bp0)}-${D.contigs[p1.ci]}:${fmtInt(bp1)}`;
   };
 
   const findBandAtX = gx => {
@@ -185,15 +189,13 @@ const initViewportControls = ({
     const { ci, bp } = posAt(gx, false);
     const bands = cytoByContig.get(ci);
     if (!bands || bands.length === 0) return null;
-    let lo = 0, hi = bands.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      const b = bands[mid];
-      if (bp < b.s) hi = mid - 1;
-      else if (bp >= b.e && !(mid === bands.length - 1 && bp === b.e)) lo = mid + 1;
-      else return b;
+    let hit = null;
+    for (let i = 0; i < bands.length; i++) {
+      const b = bands[i];
+      if (b.s > bp) break;
+      if (bp < b.e || (i === bands.length - 1 && bp === b.e)) hit = b;
     }
-    return null;
+    return hit;
   };
 
   const bandFromClientXY = (plotEl, clientX, clientY) => {
@@ -276,7 +278,7 @@ const initViewportControls = ({
   const parseSearchQuery = qRaw => {
     const q = String(qRaw || "").trim();
     if (!q) return [0, totalLen];
-    const crossMatch = q.match(/^([^:\s]+):([^-\s]+)[ \t]*-[ \t]*([^:\s]+):(\S+)$/);
+    const crossMatch = q.match(/^([^:\s]+)[ \t]*:[ \t]*([^-\s]+)[ \t]*-[ \t]*([^:\s]+)[ \t]*:[ \t]*(\S+)$/);
     if (crossMatch) {
       const ciA = resolveContig(crossMatch[1]), ciB = resolveContig(crossMatch[3]);
       const pA = parseBp(crossMatch[2]), pB = parseBp(crossMatch[4]);
@@ -286,7 +288,7 @@ const initViewportControls = ({
         if (gB > gA) return [gA, gB];
       }
     }
-    const regionMatch = q.match(/^([^:\s]+)(?:(?::[ \t]*|[ \t]+)([^-\s]+)(?:(?:[ \t]*-[ \t]*|[ \t]+)(\S+))?)?$/);
+    const regionMatch = q.match(/^([^:\s]+)(?:(?:[ \t]*:[ \t]*|[ \t]+)([^-\s]+)(?:(?:[ \t]*-[ \t]*|[ \t]+)(\S+))?)?$/);
     if (regionMatch) {
       const ci = resolveContig(regionMatch[1]);
       if (ci !== undefined) {
@@ -375,8 +377,7 @@ const initViewportControls = ({
       const r1 = ev["xaxis.range[1]"] !== undefined ? Number(ev["xaxis.range[1]"]) : Number(cur[1]);
       return [r0, r1];
     }
-    if (ev["xaxis.autorange"]) return [0, totalLen];
-    if (ev.autosize || ev.width !== undefined || ev.height !== undefined) {
+    if (ev["xaxis.autorange"] || ev.autosize || ev.width !== undefined || ev.height !== undefined) {
       const cur = currentXRange();
       return [Number(cur[0]), Number(cur[1])];
     }

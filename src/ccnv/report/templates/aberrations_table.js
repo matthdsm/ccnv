@@ -84,7 +84,10 @@ const initAberrationsTable = ({
 
   const clampAbHeight = h => {
     const viewH = typeof window !== "undefined" && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 800;
-    const maxH = Math.max(120, Math.round(viewH - 200));
+    const barEl = typeof document.querySelector === "function" ? document.querySelector(".bar") : null;
+    const rawBarH = barEl && typeof barEl.getBoundingClientRect === "function" ? Number(barEl.getBoundingClientRect().height) : 48;
+    const barH = Number.isFinite(rawBarH) && rawBarH > 0 ? Math.ceil(rawBarH) : 48;
+    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.85), Math.round(viewH - 200 - barH)));
     return Math.max(110, Math.min(maxH, Math.round(h)));
   };
 
@@ -150,6 +153,16 @@ const initAberrationsTable = ({
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
       window.addEventListener("blur", onUp);
+    });
+    abResizeHandle.addEventListener("keydown", ev => {
+      if (!abExpanded || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      const curH = abCustomHeight !== null
+        ? abCustomHeight
+        : (typeof abPanel.getBoundingClientRect === "function" ? abPanel.getBoundingClientRect().height : (Number(abPanel.clientHeight) || 240));
+      abCustomHeight = clampAbHeight(curH + (ev.key === "ArrowUp" ? 30 : -30));
+      abPanel.style.height = `${abCustomHeight}px`;
+      if (isPlotMounted()) resizePlot();
     });
     window.addEventListener("resize", () => {
       if (abExpanded && abCustomHeight !== null) {

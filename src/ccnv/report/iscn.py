@@ -21,6 +21,7 @@ __all__ = [
     "annotate_segments_iscn",
     "format_iscn_notation",
     "infer_contig_ploidies",
+    "infer_segment_ploidies",
     "resolve_cytoband_bounds",
 ]
 
@@ -100,6 +101,61 @@ def infer_contig_ploidies(
     return ploidies
 
 
+def infer_segment_ploidies(
+    bins: Sequence[BinResult],
+    segments: Sequence[SegmentResult],
+    prenatal_result: FetalFractionResult | None = None,
+) -> tuple[int, ...]:
+    """Infer per-segment ISCN baseline ploidy, keeping concordant whole-X XY losses diploid."""
+    if not segments:
+        return ()
+    contig_ploidy = infer_contig_ploidies(bins, prenatal_result)
+    is_singleton_xy = (
+        prenatal_result is not None
+        and prenatal_result.gestation == "singleton"
+        and prenatal_result.sca.call == "XY"
+    )
+    male_branch_contigs = {
+        contig
+        for result in bins
+        if result.branch == BRANCH_MALE_SEX
+        for contig in dict.fromkeys(result.contigs)
+    }
+    prenatal_xy_x_contigs = (
+        {
+            seg.contig
+            for seg in segments
+            if normalize_chr(seg.contig) == "X"
+            and seg.contig not in male_branch_contigs
+        }
+        if is_singleton_xy
+        else set()
+    )
+    total_x_bins = (
+        sum(seg.bin_count for seg in segments if seg.contig in prenatal_xy_x_contigs)
+        if prenatal_xy_x_contigs
+        else 0
+    )
+    result_ploidies: list[int] = []
+    for seg in segments:
+        is_maternal_or_sca = (seg.origin_call or "").startswith(
+            "MATERNAL_"
+        ) or seg.discordance_reason == "SCA_DISCORDANT"
+        is_concordant_xy_whole_x = (
+            seg.contig in prenatal_xy_x_contigs
+            and seg.call == "loss"
+            and not seg.discordant
+            and seg.origin_call is None
+            and total_x_bins > 0
+            and seg.bin_count >= 0.25 * total_x_bins
+        )
+        if is_maternal_or_sca or is_concordant_xy_whole_x:
+            result_ploidies.append(2)
+        else:
+            result_ploidies.append(contig_ploidy.get(seg.contig, 2))
+    return tuple(result_ploidies)
+
+
 def format_iscn_notation(
     contig: str,
     start: int,
@@ -128,16 +184,21 @@ def format_iscn_notation(
     prefix = f"seq[{genome_build}] " if genome_build else "seq "
     coords = f"({start + 1}_{end})"
     ploidy = max(1, int(baseline_ploidy))
-    if copy_number is not None:
+    rounded_mosaic = (
+        round(float(mosaic_fraction), 4)
+        if mosaic_fraction is not None and math.isfinite(mosaic_fraction)
+        else None
+    )
+    if rounded_mosaic is not None and 0.005 <= rounded_mosaic < 0.995:
+        base_cn = (
+            max(0, int(copy_number))
+            if copy_number is not None
+            else (ploidy + 1 if call == "gain" else max(0, ploidy - 1))
+        )
+        suffix = f"x{base_cn}[{rounded_mosaic:.2f}]"
+    elif copy_number is not None:
         cn_val = max(0, int(copy_number))
         suffix = f"x{cn_val}"
-    elif (
-        mosaic_fraction is not None
-        and math.isfinite(mosaic_fraction)
-        and 0.005 <= mosaic_fraction < 0.995
-    ):
-        base_cn = ploidy + 1 if call == "gain" else max(0, ploidy - 1)
-        suffix = f"x{base_cn}[{mosaic_fraction:.2f}]"
     else:
         suffix = (
             f"x{ploidy}~{ploidy + 1}"
@@ -153,10 +214,13 @@ def annotate_segments_iscn(
     *,
     genome_build: str | None = None,
     contig_ploidy: Mapping[str, int] | None = None,
+    segment_ploidies: Sequence[int] | None = None,
 ) -> tuple[SegmentResult, ...]:
     """Return segments with ISCN 2020/2024 strings populated on called intervals."""
     if not segments:
         return ()
+    if segment_ploidies is not None and len(segment_ploidies) != len(segments):
+        raise ValueError("segment_ploidies must match the length of segments")
     if not cytobands or not any(
         seg.iscn is None and seg.call in ("gain", "loss") for seg in segments
     ):
@@ -171,18 +235,21 @@ def annotate_segments_iscn(
     }
 
     annotated: list[SegmentResult] = []
-    for seg in segments:
+    for idx, seg in enumerate(segments):
         if seg.iscn is not None or seg.call not in ("gain", "loss"):
             annotated.append(seg)
             continue
-        is_maternal_or_sca = (seg.origin_call or "").startswith(
-            "MATERNAL_"
-        ) or seg.discordance_reason == "SCA_DISCORDANT"
-        base_ploidy = (
-            2
-            if is_maternal_or_sca
-            else (contig_ploidy.get(seg.contig, 2) if contig_ploidy else 2)
-        )
+        if segment_ploidies is not None:
+            base_ploidy = int(segment_ploidies[idx])
+        else:
+            is_maternal_or_sca = (seg.origin_call or "").startswith(
+                "MATERNAL_"
+            ) or seg.discordance_reason == "SCA_DISCORDANT"
+            base_ploidy = (
+                2
+                if is_maternal_or_sca
+                else (contig_ploidy.get(seg.contig, 2) if contig_ploidy else 2)
+            )
         iscn = format_iscn_notation(
             seg.contig,
             seg.start,

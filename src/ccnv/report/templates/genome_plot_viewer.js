@@ -127,7 +127,9 @@ const SEGMENTS = D.segments.map((seg, idx) => {
   const ciInfo = hasCyto ? resolveCytoInfo(cytoByContig, contigChroms, ci, s, e) : { span: "", first: "", last: "" };
   const originCall = isPrenatal ? seg[12] : null;
   const contigPloidy = Array.isArray(D.contig_ploidy) && D.contig_ploidy[ci] !== undefined ? Number(D.contig_ploidy[ci]) : 2;
-  const baselinePloidy = originCall && String(originCall).startsWith("MATERNAL_") ? 2 : contigPloidy;
+  const baselinePloidy = Array.isArray(D.segment_ploidies) && D.segment_ploidies[idx] !== undefined
+    ? Number(D.segment_ploidies[idx])
+    : (originCall && String(originCall).startsWith("MATERNAL_") ? 2 : contigPloidy);
   return {
     idx, ci, chrom: contigChroms[ci], baselinePloidy, s, e, size: e - s, x0: offsets[ci] + s, x1: offsets[ci] + e, r, z, bc,
     cyto: ciInfo.span, cytoFirst: ciInfo.first, cytoLast: ciInfo.last,
@@ -451,10 +453,6 @@ const attachPlotHandlers = () => {
     plotEl, tooltip, isPlotMounted: () => plotMounted, currentXRange, applyViewport
   });
   plotEl.on("plotly_relayout", ev => {
-    if (ev && ev["xaxis.autorange"]) {
-      applyViewport(0, totalLen, false);
-      return;
-    }
     const rng = extractRelayoutXRange(ev, currentXRange);
     if (!rng || !Number.isFinite(rng[0]) || !Number.isFinite(rng[1])) return;
     layout.xaxis.range = rng;

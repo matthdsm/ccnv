@@ -576,6 +576,130 @@ class TestIscnNotation(unittest.TestCase):
             )
             self.assertNotIn('data-sort="iscn"', str(no_cyto_out["theadHtml"]))
 
+    def test_mosaic_with_integer_cn_boundary_parity_and_whole_x_xy_baseline(
+        self,
+    ) -> None:
+        # 1. Mosaic fraction preserved even when integer copy_number is also set
+        bands = {
+            "chr17": (Cytoband("chr17", 0, 5_000_000, "p12", "gpos50"),),
+            "chrX": (
+                Cytoband("chrX", 0, 50_000_000, "p22.33", "gneg"),
+                Cytoband("chrX", 50_000_000, 150_000_000, "q28", "gpos25"),
+            ),
+        }
+        self.assertEqual(
+            format_iscn_notation(
+                "chr17",
+                1_000_000,
+                2_000_000,
+                "gain",
+                bands,
+                copy_number=3,
+                mosaic_fraction=0.35,
+                genome_build="GRCh38",
+            ),
+            "seq[GRCh38] 17p12(1000001_2000000)x3[0.35]",
+        )
+        # 2. Boundary mosaic_fraction in [0.99495, 0.995) and [0.00495, 0.005)
+        #    matches 4-decimal HTML payload rounding in Python and JS
+        self.assertEqual(
+            format_iscn_notation(
+                "chr17",
+                1_000_000,
+                2_000_000,
+                "gain",
+                bands,
+                mosaic_fraction=0.99496,
+                genome_build="GRCh38",
+            ),
+            "seq[GRCh38] 17p12(1000001_2000000)x2~3",
+        )
+        self.assertEqual(
+            format_iscn_notation(
+                "chr17",
+                1_000_000,
+                2_000_000,
+                "gain",
+                bands,
+                mosaic_fraction=0.00496,
+                genome_build="GRCh38",
+            ),
+            "seq[GRCh38] 17p12(1000001_2000000)x3[0.01]",
+        )
+
+        # 3. Prenatal singleton XY: concordant whole-X loss uses diploid baseline 2 (x1~2),
+        #    focal X loss uses haploid baseline 1 (x0~1), and SCA_DISCORDANT custom-threshold
+        #    HTML evaluation keeps diploid baseline 2 via segment_ploidies
+        bins_xy = (
+            make_bin_result(
+                "female_sex", ("chrX",), [0], [150_000_000], [-0.08], [-4.5]
+            ),
+        )
+        prenatal_xy = FetalFractionResult(
+            "M",
+            0.12,
+            "FFY",
+            0.12,
+            0.12,
+            0.12,
+            0.94,
+            0.01,
+            0.005,
+            SCAResult("XY", False, 0.99, -2.0),
+        )
+        seg_whole_x = replace(
+            SegmentResult("chrX", 0, 150_000_000, -0.08, -4.5, 1.0, 1000, "loss"),
+            copy_number=None,
+            q_value=1e-6,
+            discordant=False,
+            origin_call=None,
+        )
+        seg_focal_x = replace(
+            SegmentResult("chrX", 0, 5_000_000, -0.18, -5.0, 1.0, 20, "loss"),
+            copy_number=None,
+            q_value=1e-6,
+            discordant=False,
+            origin_call="FETAL_CONSTITUTIONAL",
+        )
+        seg_sca_x = replace(
+            SegmentResult("chrX", 10_000_000, 20_000_000, -0.15, -4.2, 1.0, 30, "loss"),
+            copy_number=None,
+            q_value=1e-5,
+            discordant=True,
+            discordance_reason="SCA_DISCORDANT",
+            origin_call=None,
+        )
+        cyto_x = (
+            Cytoband("chrX", 0, 50_000_000, "p22.33", "gneg"),
+            Cytoband("chrX", 50_000_000, 150_000_000, "q28", "gpos25"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "xy_whole_focal.html"
+            render_genome_plot(
+                html_path,
+                bins_xy,
+                (seg_whole_x, seg_focal_x, seg_sca_x),
+                {"chrX": 150_000_000},
+                cytobands=cyto_x,
+                z_threshold=3.0,
+                prenatal_result=prenatal_xy,
+                genome_build="GRCh38",
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        out = run_viewer_in_node(
+            self,
+            html,
+            actions=[{"kind": "set_z", "value": "2.0"}],
+        )
+        tbody = str(out["tbodyHtml"])
+        # Whole-X concordant XY loss -> diploid x1~2
+        self.assertIn("seq[GRCh38] Xp22.33q28(1_150000000)x1~2", tbody)
+        # Focal XY loss -> haploid x0~1
+        self.assertIn("seq[GRCh38] Xp22.33(1_5000000)x0~1", tbody)
+        # SCA_DISCORDANT under custom thresholds -> diploid x1~2
+        self.assertIn("seq[GRCh38] Xp22.33(10000001_20000000)x1~2", tbody)
+
 
 if __name__ == "__main__":
     unittest.main()

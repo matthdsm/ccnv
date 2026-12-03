@@ -27,7 +27,11 @@ from ccnv.models import (
     natural_sort_key,
 )
 from ccnv.models.schemas import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
-from ccnv.report.iscn import annotate_segments_iscn, infer_contig_ploidies
+from ccnv.report.iscn import (
+    annotate_segments_iscn,
+    infer_contig_ploidies,
+    infer_segment_ploidies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -275,12 +279,13 @@ def render_genome_plot(
     )
     parsed_genes: tuple[GeneInterval, ...] = tuple(genes) if genes is not None else ()
     contig_ploidy_map = infer_contig_ploidies(bins, prenatal_result)
+    all_segment_ploidies = infer_segment_ploidies(bins, segments, prenatal_result)
     if parsed_bands and segments:
         segments = annotate_segments_iscn(
             segments,
             parsed_bands,
             genome_build=genome_build,
-            contig_ploidy=contig_ploidy_map,
+            segment_ploidies=all_segment_ploidies,
         )
 
     raw_contigs: dict[str, None] = {}
@@ -381,8 +386,9 @@ def render_genome_plot(
     segment_cns: list[int | None] = []
     segment_qvals: list[float | None] = []
     segment_iscns: list[str | None] = []
+    segment_ploidies: list[int] = []
     segment_mosaic_fracs: list[float | None] = []
-    for s in segments:
+    for s, seg_ploidy in zip(segments, all_segment_ploidies, strict=True):
         if s.contig not in contig_to_idx or not np.isfinite(s.ratio):
             continue
         if (
@@ -427,6 +433,7 @@ def render_genome_plot(
         qv = float(s.q_value)
         segment_qvals.append(None if np.isnan(qv) else float(min(1.0, max(0.0, qv))))
         segment_iscns.append(s.iscn)
+        segment_ploidies.append(int(seg_ploidy))
 
     band_rows = [
         [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]
@@ -486,6 +493,7 @@ def render_genome_plot(
         "segment_cns": segment_cns,
         "segment_qvals": segment_qvals,
         "segment_iscns": segment_iscns,
+        "segment_ploidies": segment_ploidies,
         "genome_build": genome_build,
         "cytobands": band_rows,
         "genes": {

@@ -45,7 +45,7 @@ input[type="number"] {
   font-size: 13px;
   width: 68px;
 }
-input.y-invalid {
+input.input-invalid {
   border-color: #dc2626;
   background: #fef2f2;
 }
@@ -153,7 +153,12 @@ button:hover {
   background: #cbd5e1;
   transition: background-color 120ms ease;
 }
+.ab-resize-handle:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
 .ab-resize-handle:hover::after,
+.ab-resize-handle:focus-visible::after,
 body.ab-resizing .ab-resize-handle::after {
   background: #2563eb;
 }
