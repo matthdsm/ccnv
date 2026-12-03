@@ -82,7 +82,7 @@ class TestCitationCff(unittest.TestCase):
             before = yaml.safe_load(cff_path.read_text(encoding="utf-8"))
 
             _, dev_changed = self.bump_mod.bump_version(
-                root, "1.3.0dev", release_date="2026-12-02"
+                root, "99.0.0dev", release_date="2026-12-02"
             )
             self.assertNotIn(cff_path, dev_changed)
             after_dev = yaml.safe_load(cff_path.read_text(encoding="utf-8"))
@@ -104,10 +104,10 @@ class TestCitationCff(unittest.TestCase):
                 min_expected_genes=3,
             )
             _, rel_changed = self.bump_mod.bump_version(
-                root, "1.3.0", release_date="2026-12-15"
+                root, "99.0.0", release_date="2026-12-15"
             )
             self.assertIn(cff_path, rel_changed)
             after_rel = yaml.safe_load(cff_path.read_text(encoding="utf-8"))
-            self.assertEqual(after_rel["version"], "1.3.0")
+            self.assertEqual(after_rel["version"], "99.0.0")
             self.assertEqual(str(after_rel["date-released"]), "2026-12-15")
             self.assertEqual(after_rel["doi"], "10.5281/zenodo.24390872")
