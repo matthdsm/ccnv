@@ -14,7 +14,7 @@ The `ccnv.io` package manages external format ingestion, genomic track loading, 
 - [`parquet.py:write_reference_parquet`](./parquet.py), [`read_reference_parquet`](./parquet.py), [`filter_reference_branches`](./parquet.py), & [`write_text_atomic`](./parquet.py): Persist, validate, and branch-filter 17-column multi-branch `REFERENCE_SCHEMA` `.ccnv` Parquet files with per-branch row groups and preserved Arrow schema metadata, plus write UTF-8 text files atomically via sibling temporary files respecting process `umask`.
 - [`samplesheet.py:load_samplesheet`](./samplesheet.py): Parses root-list YAML/JSON samplesheets and validates entries (`filepath`, optional `sex` in `{"F", "M"}`, optional non-boolean finite `ff` in `[0.0, 1.0]`).
 - [`tracks.py:read_fasta_contigs`](./tracks.py): Reads ordered `dict[str, int]` contig lengths from indexed (`.fai`) or unindexed streaming FASTA files via `ccnv._core` (filtering canonical chromosomes unless `all_contigs=True`).
-- [`tracks.py:load_gc_track`](./tracks.py): Loads per-bin GC proportions, high-N masks, and 200 bp GC quantiles from pre-parsed `.gc.ccnv` Parquet tracks (exact or integer-multiple `reduceat` coarsening), FASTA (`ccnv._core.scan_fasta_gc_counts`), BigWig (`bigtools`), or tabular tracks through a shared count-to-GC converter.
+- [`tracks.py:load_gc_track`](./tracks.py) & [`counts_to_gc_arrays`](./tracks.py): Load per-bin GC proportions, high-N masks, and 200 bp GC quantiles from pre-parsed `.gc.ccnv` Parquet tracks (exact or integer-multiple `reduceat` coarsening), FASTA (`ccnv._core.scan_fasta_gc_counts`), BigWig (`bigtools`), or tabular tracks through the shared `counts_to_gc_arrays` converter.
 - [`tracks.py:load_mappability_track`](./tracks.py): Loads per-bin mappability scores from BigWig tracks via `bigtools` in `ccnv._core` (validating finite values lie in `[0.0, 1.0]`).
 - [`tracks.py:load_cytobands_track`](./tracks.py) & [`load_default_cytobands_track`](./tracks.py): Load UCSC cytoband intervals and Giemsa stain labels from `.txt`/`.bed`/`.tsv` (plain or `.gz`) files or auto-resolve bundled GRCh38 `cytoBand_hg38.gz` when canonical contig lengths match `hg38`.
 - [`genes.py:load_genes_track`](./genes.py) & [`load_default_genes_track`](./genes.py): Load gene intervals (`GeneInterval`) from BED4+/TSV or GTF/GFF3 files (plain or `.gz`/`.bgz`) or auto-resolve bundled GRCh38 clinical genes (`genes_hg38.tsv.gz`, tracked by `genes_hg38_provenance.json`) when canonical contig lengths match `hg38`.
@@ -22,14 +22,14 @@ The `ccnv.io` package manages external format ingestion, genomic track loading, 
 ## Invariants
 
 - [`alignments.py:validate_alignment_inputs`](./alignments.py) & [`scan_alignment_bins`](./alignments.py): CRAM alignments require an existing reference FASTA file; non-positive `bin_size`, `threads`, or contig lengths and negative `se_fragment_length` raise `AlignmentError`.
-- [`parquet.py:read_sample_buffers`](./parquet.py) & [`read_reference_parquet`](./parquet.py): Enforce `SCHEMA_VERSION = "2.0.0"` (`SUPPORTED_SCHEMA_VERSIONS = {"2.0.0"}`) and `0-based-half-open` coordinates.
+- [`parquet.py:read_sample_buffers`](./parquet.py), [`read_gc_track_parquet`](./parquet.py), & [`read_reference_parquet`](./parquet.py): Enforce `SCHEMA_VERSION = "2.0.0"` (`SUPPORTED_SCHEMA_VERSIONS = {"2.0.0"}`) and `0-based-half-open` coordinates.
 - [`samplesheet.py:load_samplesheet`](./samplesheet.py): Rejects empty lists, duplicate resolved sample paths, non-existent sample files, and schema violations with `ReferenceError`.
 - [`tracks.py:load_gc_track`](./tracks.py) & [`load_mappability_track`](./tracks.py): Finite unmasked track proportions must lie within $`[0.0, 1.0]`$; uncovered GC bins receive `NaN` and uncovered mappability bins default to `0.0` for downstream masking.
 - [`tracks.py:load_cytobands_track`](./tracks.py) & [`load_default_cytobands_track`](./tracks.py): Missing, truncated, or deflate-corrupted cytoband files raise `CovariateError`; `load_default_cytobands_track` rejects bare `str`/`bytes` `target_contigs` with `TypeError` and returns `None` unless at least one canonical chromosome matches exact GRCh38 base-pair length with zero conflicting canonical chromosomes.
 
 ## Side Effects
 
-- [`parquet.py:write_sample_parquet`](./parquet.py) & [`write_reference_parquet`](./parquet.py): Create parent directories and atomically write Zstandard-compressed Parquet files via sibling temporary files.
+- [`parquet.py:write_sample_parquet`](./parquet.py), [`write_gc_track_parquet`](./parquet.py), & [`write_reference_parquet`](./parquet.py): Create parent directories and atomically write Zstandard-compressed Parquet files via sibling temporary files.
 
 ## Verification
 

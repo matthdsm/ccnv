@@ -85,7 +85,7 @@ flowchart LR
     PQ_WS -. "sample .ccnv Parquet" .-> PR_IN
     PQ_WS -. "cohort .ccnv Parquet" .-> O_REF
     PQ_WG -. "GC track .gc.ccnv Parquet" .-> O_REF
-    PQ_WG -. "GC track .gc.ccnv Parquet" .-> PR_IN
+    PQ_WG -. "GC track .gc.ccnv Parquet" .-> O_PRD
     PQ_WR -. "reference .ccnv Parquet" .-> O_RQC
     PQ_WR -. "reference .ccnv Parquet" .-> PR_IN
 ```

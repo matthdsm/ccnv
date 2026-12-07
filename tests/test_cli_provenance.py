@@ -505,6 +505,16 @@ class TestCliProvenanceContracts(unittest.TestCase):
             self.assertTrue((root / "flat_ref.ccnv").is_file())
             self.assertFalse((root / "flat_ref.ccnv.reference_qc.json").exists())
 
+            bad_fa = root / "empty.fa"
+            bad_fa.write_text("", encoding="utf-8")
+            ref_gc_fail = runner.invoke(
+                app,
+                ["ref-gc", str(bad_fa), "--prefix", str(root / "bad_gc")],
+            )
+            self.assertNotEqual(ref_gc_fail.exit_code, 0)
+            self.assertFalse((root / "bad_gc.gc.ccnv").exists())
+            self.assertFalse((root / "bad_gc.ccnv.ref_gc_qc.json").exists())
+
     def test_python_api_single_write_and_predict_output_failure_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

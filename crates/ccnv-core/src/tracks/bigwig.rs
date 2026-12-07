@@ -6,6 +6,8 @@ use pyo3::prelude::*;
 
 use crate::{ContigLookup, covariate_error};
 
+use super::validate_contig_specs;
+
 #[pyfunction]
 #[pyo3(signature = (bw_path, contigs, bin_size, full_bin_denominator=false))]
 pub(crate) fn scan_bigwig_means<'py>(
@@ -23,8 +25,12 @@ pub(crate) fn scan_bigwig_means<'py>(
 
     let out = py
         .detach(|| -> Result<Vec<f32>, String> {
+            let (checked, total_bins) = validate_contig_specs(contigs, bsize_u64, 1)?;
             if !p.is_file() {
                 return Err(format!("BigWig file not found: {}", p.display()));
+            }
+            if checked.is_empty() {
+                return Ok(Vec::new());
             }
             let mut bw = BigWigRead::open_file(&p)
                 .map_err(|e| format!("failed to open BigWig {}: {e}", p.display()))?;
@@ -33,30 +39,19 @@ pub(crate) fn scan_bigwig_means<'py>(
                 .iter()
                 .map(|c| (c.name.clone(), c.length))
                 .collect();
-            let bw_names: Vec<String> = chroms.iter().map(|(n, _)| n.clone()).collect();
-            let lookup = ContigLookup::new(&bw_names);
+            let lookup = ContigLookup::new(chroms.iter().map(|(n, _)| n));
 
             let default_val = if full_bin_denominator {
                 0.0f32
             } else {
                 f32::NAN
             };
-            let mut total_bins = 0usize;
-            for (cname, clen) in &contigs {
-                if *clen <= 0 {
-                    return Err(format!("contig {cname} length must be positive"));
-                }
-                total_bins += (*clen as u64).div_ceil(bsize_u64) as usize;
-            }
-            if contigs.is_empty() {
-                return Ok(Vec::new());
-            }
 
             let mut out_vals = vec![default_val; total_bins];
             let mut matched_any = false;
             let mut bin_offset = 0usize;
 
-            for (cname, clen) in &contigs {
+            for (cname, clen) in &checked {
                 let target_len = *clen as u64;
                 let n_bins = target_len.div_ceil(bsize_u64) as usize;
                 if let Some(bw_idx) = lookup.resolve(cname) {

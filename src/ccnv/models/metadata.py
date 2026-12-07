@@ -521,6 +521,30 @@ def _expected_grid_bins(
     return sum((contig_lengths[c] + bin_size - 1) // bin_size for c in contig_order)
 
 
+def _parse_grid_envelope(
+    data: Mapping[str, object],
+    *,
+    require_contig_order: bool = False,
+) -> tuple[str, str, dict[str, int], tuple[str, ...], int]:
+    schema_version = _parse_schema_version(data)
+    coordinate_system = _parse_coordinate_system(data)
+    contig_lengths = _parse_contig_lengths(data.get("contig_lengths"))
+    raw_order = data.get("contig_order")
+    if raw_order is None:
+        if require_contig_order:
+            raise SchemaError("missing required contig_order metadata")
+        contig_order = tuple(contig_lengths.keys())
+    else:
+        contig_order = _as_str_tuple(raw_order, "contig_order")
+    return (
+        schema_version,
+        coordinate_system,
+        contig_lengths,
+        contig_order,
+        _req_int(data, "bin_size"),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class GcTrackMetadata:
     """Strongly-typed metadata container for Schema v2.0.0 pre-parsed GC track artifacts."""
@@ -568,17 +592,15 @@ class GcTrackMetadata:
     def from_dict(cls, data: Mapping[str, object]) -> GcTrackMetadata:
         """Construct GC track metadata from a decoded Arrow metadata dictionary."""
         try:
-            schema_version = _parse_schema_version(data)
-            coordinate_system = _parse_coordinate_system(data)
-            contig_lengths = _parse_contig_lengths(data.get("contig_lengths"))
-            raw_order = data.get("contig_order")
-            contig_order = (
-                _as_str_tuple(raw_order, "contig_order")
-                if raw_order is not None
-                else tuple(contig_lengths.keys())
-            )
+            (
+                schema_version,
+                coordinate_system,
+                contig_lengths,
+                contig_order,
+                bin_size,
+            ) = _parse_grid_envelope(data, require_contig_order=True)
             return cls(
-                bin_size=_req_int(data, "bin_size"),
+                bin_size=bin_size,
                 contig_lengths=contig_lengths,
                 contig_order=contig_order,
                 schema_version=schema_version,
@@ -665,15 +687,13 @@ class SampleMetadata:
     def from_dict(cls, data: Mapping[str, object]) -> SampleMetadata:
         """Construct sample metadata from a decoded Arrow metadata dictionary."""
         try:
-            schema_version = _parse_schema_version(data)
-            coordinate_system = _parse_coordinate_system(data)
-            contig_lengths = _parse_contig_lengths(data.get("contig_lengths"))
-            raw_order = data.get("contig_order")
-            contig_order = (
-                _as_str_tuple(raw_order, "contig_order")
-                if raw_order is not None
-                else tuple(contig_lengths.keys())
-            )
+            (
+                schema_version,
+                coordinate_system,
+                contig_lengths,
+                contig_order,
+                bin_size,
+            ) = _parse_grid_envelope(data)
             frag_obj = data.get("fragmentomics")
             frag_meta: FragmentomicsMetadata | None = None
             if frag_obj is not None:
@@ -682,7 +702,7 @@ class SampleMetadata:
                 frag_meta = FragmentomicsMetadata.from_dict(frag_obj)
 
             return cls(
-                bin_size=_req_int(data, "bin_size"),
+                bin_size=bin_size,
                 contig_lengths=contig_lengths,
                 contig_order=contig_order,
                 qc=_opt_obj_dict(data, "qc"),

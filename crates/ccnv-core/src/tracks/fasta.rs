@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use noodles::fasta;
@@ -8,9 +8,10 @@ use numpy::{PyArray1, PyArray2, PyArrayMethods};
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
-use crate::{ContigLookup, covariate_error, normalize_chr_name};
+use crate::{ContigLookup, covariate_error, find_fai_path, normalize_chr_name, read_fai};
 
-const NUM_GC_QUANTILES: usize = 8;
+use super::{NUM_GC_QUANTILES, checked_contig_bins, validate_contig_specs};
+
 const FASTA_WINDOW_BYTES: usize = 16 * 1024 * 1024;
 const PARALLEL_FASTA_WINDOW_BYTES: usize = 2 * 1024 * 1024;
 const SLIDING_GC_WINDOW_BP: usize = 200;
@@ -61,33 +62,34 @@ struct ContigBinScanner {
     cur_bin: usize,
     cur_bin_end: u64,
     cur_eff_win: usize,
-    bin_gc: u64,
-    bin_valid: u64,
+    bin_gc: u32,
+    bin_valid: u32,
     ring_gc: [u8; SLIDING_GC_WINDOW_BP],
     ring_valid: [u8; SLIDING_GC_WINDOW_BP],
     ring_idx: usize,
     ring_filled: usize,
     win_gc: u16,
     win_valid: u16,
-    win_counts: [u64; NUM_GC_QUANTILES],
+    win_counts: [u32; NUM_GC_QUANTILES],
     gc_bases: Vec<u32>,
     valid_bases: Vec<u32>,
     gc_quantile_counts: Vec<u32>,
 }
 
 impl ContigBinScanner {
-    fn new(contig_len: u64, bin_size: u64) -> Self {
+    fn new(contig_len: u64, bin_size: u32) -> Result<Self, String> {
         Self::with_max_pos(contig_len, contig_len, bin_size)
     }
 
-    fn with_max_pos(contig_len: u64, max_pos: u64, bin_size: u64) -> Self {
-        let n_bins = contig_len.div_ceil(bin_size) as usize;
-        let first_end = bin_size.min(contig_len);
+    fn with_max_pos(contig_len: u64, max_pos: u64, bin_size: u32) -> Result<Self, String> {
+        let bsize_u64 = u64::from(bin_size);
+        let (n_bins, q_len) = checked_contig_bins(contig_len, bsize_u64, NUM_GC_QUANTILES)?;
+        let first_end = bsize_u64.min(contig_len);
         let first_eff_win = (first_end as usize).clamp(1, SLIDING_GC_WINDOW_BP);
-        Self {
+        Ok(Self {
             contig_len,
             max_pos: max_pos.min(contig_len),
-            bin_size,
+            bin_size: bsize_u64,
             n_bins,
             pos: 0,
             stopped: false,
@@ -102,11 +104,11 @@ impl ContigBinScanner {
             ring_filled: 0,
             win_gc: 0,
             win_valid: 0,
-            win_counts: [0u64; NUM_GC_QUANTILES],
+            win_counts: [0u32; NUM_GC_QUANTILES],
             gc_bases: vec![0u32; n_bins],
             valid_bases: vec![0u32; n_bins],
-            gc_quantile_counts: vec![0u32; n_bins * NUM_GC_QUANTILES],
-        }
+            gc_quantile_counts: vec![0u32; q_len],
+        })
     }
 
     #[inline]
@@ -119,18 +121,17 @@ impl ContigBinScanner {
         if self.cur_bin >= self.n_bins {
             return;
         }
-        self.gc_bases[self.cur_bin] = u32::try_from(self.bin_gc).unwrap_or(u32::MAX);
-        self.valid_bases[self.cur_bin] = u32::try_from(self.bin_valid).unwrap_or(u32::MAX);
+        self.gc_bases[self.cur_bin] = self.bin_gc;
+        self.valid_bases[self.cur_bin] = self.bin_valid;
         let base = self.cur_bin * NUM_GC_QUANTILES;
-        for q in 0..NUM_GC_QUANTILES {
-            self.gc_quantile_counts[base + q] =
-                u32::try_from(self.win_counts[q]).unwrap_or(u32::MAX);
-        }
+        self.gc_quantile_counts[base..base + NUM_GC_QUANTILES].copy_from_slice(&self.win_counts);
 
         self.cur_bin += 1;
         if self.cur_bin < self.n_bins {
             let next_start = (self.cur_bin as u64) * self.bin_size;
-            self.cur_bin_end = (next_start + self.bin_size).min(self.contig_len);
+            self.cur_bin_end = next_start
+                .saturating_add(self.bin_size)
+                .min(self.contig_len);
             self.cur_eff_win =
                 ((self.cur_bin_end - next_start) as usize).clamp(1, SLIDING_GC_WINDOW_BP);
             self.bin_gc = 0;
@@ -139,7 +140,7 @@ impl ContigBinScanner {
             self.ring_filled = 0;
             self.win_gc = 0;
             self.win_valid = 0;
-            self.win_counts = [0u64; NUM_GC_QUANTILES];
+            self.win_counts = [0u32; NUM_GC_QUANTILES];
         }
     }
 
@@ -156,8 +157,8 @@ impl ContigBinScanner {
             let is_gc = u8::from(code == 1);
             let is_val = u8::from(code == 1 || code == 2);
 
-            self.bin_gc += u64::from(is_gc);
-            self.bin_valid += u64::from(is_val);
+            self.bin_gc += u32::from(is_gc);
+            self.bin_valid += u32::from(is_val);
 
             let eff_w = self.cur_eff_win;
             if self.ring_filled == eff_w {
@@ -203,7 +204,7 @@ enum FastaEvent<'a> {
 fn stream_fasta_reader<R, F>(reader: &mut R, path: &Path, mut on_event: F) -> Result<(), String>
 where
     R: BufRead,
-    F: FnMut(FastaEvent<'_>),
+    F: FnMut(FastaEvent<'_>) -> Result<(), String>,
 {
     let mut at_line_start = true;
     let mut in_header = false;
@@ -237,7 +238,7 @@ where
                     }
                 }
                 if nl.is_some() {
-                    on_event(FastaEvent::Header(&String::from_utf8_lossy(&name_buf)));
+                    on_event(FastaEvent::Header(&String::from_utf8_lossy(&name_buf)))?;
                     in_header = false;
                     at_line_start = true;
                     i = seg_end + 1;
@@ -259,7 +260,7 @@ where
                         None => break n,
                     }
                 };
-                on_event(FastaEvent::Bases(&buf[i..split]));
+                on_event(FastaEvent::Bases(&buf[i..split]))?;
                 at_line_start = buf[split - 1] == b'\n';
                 i = split;
             }
@@ -268,7 +269,7 @@ where
     }
 
     if in_header {
-        on_event(FastaEvent::Header(&String::from_utf8_lossy(&name_buf)));
+        on_event(FastaEvent::Header(&String::from_utf8_lossy(&name_buf)))?;
     }
     Ok(())
 }
@@ -280,22 +281,25 @@ fn scan_fasta_contigs_streaming(path: &Path) -> Result<Vec<(String, usize)>, Str
     let mut contigs: Vec<(String, usize)> = Vec::new();
     let mut cur: Option<(String, u64)> = None;
 
-    stream_fasta_reader(&mut reader, path, |event| match event {
-        FastaEvent::Header(name) => {
-            if let Some((prev_name, prev_len)) = cur.take() {
-                contigs.push((prev_name, prev_len as usize));
+    stream_fasta_reader(&mut reader, path, |event| {
+        match event {
+            FastaEvent::Header(name) => {
+                if let Some((prev_name, prev_len)) = cur.take() {
+                    contigs.push((prev_name, prev_len as usize));
+                }
+                cur = Some((name.to_owned(), 0));
             }
-            cur = Some((name.to_owned(), 0));
-        }
-        FastaEvent::Bases(bytes) => {
-            if let Some((_, ref mut len)) = cur {
-                for &b in bytes {
-                    if FASTA_BASE_LUT[usize::from(b)] != 0 {
-                        *len += 1;
+            FastaEvent::Bases(bytes) => {
+                if let Some((_, ref mut len)) = cur {
+                    for &b in bytes {
+                        if FASTA_BASE_LUT[usize::from(b)] != 0 {
+                            *len += 1;
+                        }
                     }
                 }
             }
         }
+        Ok(())
     })?;
 
     if let Some((last_name, last_len)) = cur {
@@ -307,75 +311,38 @@ fn scan_fasta_contigs_streaming(path: &Path) -> Result<Vec<(String, usize)>, Str
 type ContigGcCountArrays = (Vec<u32>, Vec<u32>, Vec<u32>);
 type FastaGcCountsResult = (Vec<u32>, Vec<u32>, Vec<u32>, usize);
 
-fn append_contig_gc_counts(
-    gc_all: &mut Vec<u32>,
-    vb_all: &mut Vec<u32>,
-    gq_all: &mut Vec<u32>,
-    nb: usize,
-    arrays: Option<ContigGcCountArrays>,
-) {
-    if let Some((gc, vb, gq)) = arrays {
-        gc_all.extend_from_slice(&gc);
-        vb_all.extend_from_slice(&vb);
-        gq_all.extend_from_slice(&gq);
-    } else {
-        gc_all.resize(gc_all.len() + nb, 0u32);
-        vb_all.resize(vb_all.len() + nb, 0u32);
-        gq_all.resize(gq_all.len() + nb * NUM_GC_QUANTILES, 0u32);
-    }
-}
-
-fn counts_to_float_gc(
+fn concat_contig_gc_counts(
     contigs: &[(String, usize)],
     bin_size: u64,
-    gc_bases: &[u32],
-    valid_bases: &[u32],
-    gc_q_counts: &[u32],
-) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let total_bins = gc_bases.len();
-    let mut gc_mean = vec![f32::NAN; total_bins];
-    let mut n_frac = vec![1.0f32; total_bins];
-    let mut gc_quantiles = vec![0.0f32; total_bins * NUM_GC_QUANTILES];
-
-    let mut idx = 0usize;
-    for (_, clen) in contigs {
-        let contig_len = *clen as u64;
-        let nb = contig_len.div_ceil(bin_size) as usize;
-        for b in 0..nb {
-            let b_start = (b as u64) * bin_size;
-            let b_end = (b_start + bin_size).min(contig_len);
-            let b_len = b_end.saturating_sub(b_start).max(1);
-            let gb = u64::from(gc_bases[idx]);
-            let vb = u64::from(valid_bases[idx]);
-            let n_count = b_len.saturating_sub(vb);
-            n_frac[idx] = (n_count as f64 / b_len as f64) as f32;
-            gc_mean[idx] = if vb > 0 {
-                (gb as f64 / vb as f64) as f32
-            } else {
-                f32::NAN
-            };
-
-            let base = idx * NUM_GC_QUANTILES;
-            let total_wins: u64 = (0..NUM_GC_QUANTILES)
-                .map(|q| u64::from(gc_q_counts[base + q]))
-                .sum();
-            if total_wins > 0 {
-                let denom = total_wins as f64;
-                for q in 0..NUM_GC_QUANTILES {
-                    gc_quantiles[base + q] = (u64::from(gc_q_counts[base + q]) as f64 / denom) as f32;
-                }
-            }
-            idx += 1;
+    total_bins: usize,
+    per_contig: Vec<Option<ContigGcCountArrays>>,
+) -> Result<FastaGcCountsResult, String> {
+    let total_q = total_bins
+        .checked_mul(NUM_GC_QUANTILES)
+        .ok_or_else(|| "bin buffer size overflow".to_owned())?;
+    let mut gc_all = Vec::with_capacity(total_bins);
+    let mut vb_all = Vec::with_capacity(total_bins);
+    let mut gq_all = Vec::with_capacity(total_q);
+    for ((_, clen), arrays) in contigs.iter().zip(per_contig) {
+        if let Some((gc, vb, gq)) = arrays {
+            gc_all.extend_from_slice(&gc);
+            vb_all.extend_from_slice(&vb);
+            gq_all.extend_from_slice(&gq);
+        } else {
+            let (nb, q_len) = checked_contig_bins(*clen as u64, bin_size, NUM_GC_QUANTILES)?;
+            gc_all.resize(gc_all.len() + nb, 0u32);
+            vb_all.resize(vb_all.len() + nb, 0u32);
+            gq_all.resize(gq_all.len() + q_len, 0u32);
         }
     }
-    (gc_mean, n_frac, gc_quantiles)
+    Ok((gc_all, vb_all, gq_all, total_bins))
 }
 
 fn scan_indexed_fasta_contig(
     file: &mut File,
     fai_rec: &fasta::fai::Record,
     target_len: u64,
-    bin_size: u64,
+    bin_size: u32,
     chunk_buf: &mut [u8],
 ) -> Result<ContigGcCountArrays, String> {
     let seq_len = fai_rec.length().min(target_len);
@@ -385,7 +352,7 @@ fn scan_indexed_fasta_contig(
         return Err("invalid FASTA .fai record line dimensions".to_owned());
     }
 
-    let mut scanner = ContigBinScanner::with_max_pos(target_len, seq_len, bin_size);
+    let mut scanner = ContigBinScanner::with_max_pos(target_len, seq_len, bin_size)?;
     if seq_len == 0 {
         return Ok(scanner.finish());
     }
@@ -402,10 +369,12 @@ fn scan_indexed_fasta_contig(
 
     let mut remaining = total_file_bytes;
     while remaining > 0 && !scanner.is_stopped() {
-        let to_read = (remaining as usize).min(chunk_buf.len());
-        let n = file
-            .read(&mut chunk_buf[..to_read])
-            .map_err(|e| format!("FASTA read error: {e}"))?;
+        let to_read = remaining.min(chunk_buf.len() as u64) as usize;
+        let n = match file.read(&mut chunk_buf[..to_read]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("FASTA read error: {e}")),
+        };
         if n == 0 {
             break;
         }
@@ -420,17 +389,18 @@ fn scan_unindexed_fasta_reader<R: BufRead>(
     reader: &mut R,
     path: &Path,
     contigs: &[(String, usize)],
-    bin_size: u64,
+    bin_size: u32,
 ) -> Result<FastaGcCountsResult, String> {
+    let bsize_u64 = u64::from(bin_size);
     let mut by_exact: HashMap<String, Vec<(usize, u8)>> = HashMap::with_capacity(contigs.len() * 2);
     let mut by_lower: HashMap<String, Vec<usize>> = HashMap::with_capacity(contigs.len());
-    let mut per_target_nbins: Vec<usize> = Vec::with_capacity(contigs.len());
     let mut total_bins = 0usize;
 
     for (t_idx, (cname, clen)) in contigs.iter().enumerate() {
-        let n_bins = (*clen as u64).div_ceil(bin_size) as usize;
-        per_target_nbins.push(n_bins);
-        total_bins += n_bins;
+        let (n_bins, _) = checked_contig_bins(*clen as u64, bsize_u64, NUM_GC_QUANTILES)?;
+        total_bins = total_bins
+            .checked_add(n_bins)
+            .ok_or_else(|| "total bin count overflow".to_owned())?;
 
         let stripped = normalize_chr_name(cname);
         for (key, rank) in [
@@ -457,35 +427,39 @@ fn scan_unindexed_fasta_reader<R: BufRead>(
         }
     };
 
-    stream_fasta_reader(reader, path, |event| match event {
-        FastaEvent::Header(fa_name) => {
-            finalize_active(&mut active_scanners, &mut results);
-            let mut try_activate = |t_idx: usize, rank: u8| {
-                if best_rank[t_idx].is_none_or(|prev| rank < prev) {
-                    best_rank[t_idx] = Some(rank);
-                    active_scanners.push((
-                        t_idx,
-                        ContigBinScanner::new(contigs[t_idx].1 as u64, bin_size),
-                    ));
+    stream_fasta_reader(reader, path, |event| {
+        match event {
+            FastaEvent::Header(fa_name) => {
+                finalize_active(&mut active_scanners, &mut results);
+                let mut try_activate = |t_idx: usize, rank: u8| -> Result<(), String> {
+                    if best_rank[t_idx].is_none_or(|prev| rank < prev) {
+                        best_rank[t_idx] = Some(rank);
+                        active_scanners.push((
+                            t_idx,
+                            ContigBinScanner::new(contigs[t_idx].1 as u64, bin_size)?,
+                        ));
+                    }
+                    Ok(())
+                };
+                if let Some(candidates) = by_exact.get(fa_name) {
+                    for &(t_idx, rank) in candidates {
+                        try_activate(t_idx, rank)?;
+                    }
                 }
-            };
-            if let Some(candidates) = by_exact.get(fa_name) {
-                for &(t_idx, rank) in candidates {
-                    try_activate(t_idx, rank);
+                let norm_lower = normalize_chr_name(fa_name).to_ascii_lowercase();
+                if let Some(candidates) = by_lower.get(&norm_lower) {
+                    for &t_idx in candidates {
+                        try_activate(t_idx, 3)?;
+                    }
                 }
             }
-            let norm_lower = normalize_chr_name(fa_name).to_ascii_lowercase();
-            if let Some(candidates) = by_lower.get(&norm_lower) {
-                for &t_idx in candidates {
-                    try_activate(t_idx, 3);
+            FastaEvent::Bases(bytes) => {
+                for (_, sc) in &mut active_scanners {
+                    sc.feed_bytes(bytes);
                 }
             }
         }
-        FastaEvent::Bases(bytes) => {
-            for (_, sc) in &mut active_scanners {
-                sc.feed_bytes(bytes);
-            }
-        }
+        Ok(())
     })?;
     finalize_active(&mut active_scanners, &mut results);
 
@@ -496,25 +470,13 @@ fn scan_unindexed_fasta_reader<R: BufRead>(
         ));
     }
 
-    let mut gc_all = Vec::with_capacity(total_bins);
-    let mut vb_all = Vec::with_capacity(total_bins);
-    let mut gq_all = Vec::with_capacity(total_bins * NUM_GC_QUANTILES);
-    for (t_idx, res_opt) in results.into_iter().enumerate() {
-        append_contig_gc_counts(
-            &mut gc_all,
-            &mut vb_all,
-            &mut gq_all,
-            per_target_nbins[t_idx],
-            res_opt,
-        );
-    }
-    Ok((gc_all, vb_all, gq_all, total_bins))
+    concat_contig_gc_counts(contigs, bsize_u64, total_bins, results)
 }
 
 fn scan_unindexed_fasta(
     path: &Path,
     contigs: &[(String, usize)],
-    bin_size: u64,
+    bin_size: u32,
 ) -> Result<FastaGcCountsResult, String> {
     let file =
         File::open(path).map_err(|e| format!("failed to open FASTA {}: {e}", path.display()))?;
@@ -525,31 +487,36 @@ fn scan_unindexed_fasta(
 fn scan_fasta_counts_impl(
     p: &Path,
     checked_contigs: &[(String, usize)],
-    bsize_u64: u64,
+    bsize_u32: u32,
     threads: usize,
 ) -> Result<FastaGcCountsResult, String> {
     if !p.is_file() {
         return Err(format!("FASTA not found: {}", p.display()));
     }
-    let fai_path = PathBuf::from(format!("{}.fai", p.display()));
-    if !fai_path.is_file() {
-        return scan_unindexed_fasta(p, checked_contigs, bsize_u64);
+    if checked_contigs.is_empty() {
+        return Ok((Vec::new(), Vec::new(), Vec::new(), 0));
     }
+    let bsize_u64 = u64::from(bsize_u32);
+    let Some(fai_path) = find_fai_path(p) else {
+        return scan_unindexed_fasta(p, checked_contigs, bsize_u32);
+    };
 
-    let fai = fasta::fai::fs::read(&fai_path)
-        .map_err(|e| format!("failed to read FASTA index {}: {e}", fai_path.display()))?;
+    let fai = read_fai(&fai_path)?;
     let fai_records = fai.as_ref();
-    let fa_names: Vec<String> = fai_records
-        .iter()
-        .map(|r| String::from_utf8_lossy(r.name()).into_owned())
-        .collect();
-    let lookup = ContigLookup::new(&fa_names);
+    let lookup = ContigLookup::new(
+        fai_records
+            .iter()
+            .map(|r| String::from_utf8_lossy(r.name())),
+    );
 
     let mut total_bins = 0usize;
     let mut matched: Vec<Option<usize>> = Vec::with_capacity(checked_contigs.len());
     let mut matched_count = 0usize;
     for (cname, clen) in checked_contigs {
-        total_bins += (*clen as u64).div_ceil(bsize_u64) as usize;
+        let (n_bins, _) = checked_contig_bins(*clen as u64, bsize_u64, NUM_GC_QUANTILES)?;
+        total_bins = total_bins
+            .checked_add(n_bins)
+            .ok_or_else(|| "total bin count overflow".to_owned())?;
         let idx = lookup.resolve(cname);
         if idx.is_some() {
             matched_count += 1;
@@ -557,7 +524,7 @@ fn scan_fasta_counts_impl(
         matched.push(idx);
     }
 
-    if matched_count == 0 && !checked_contigs.is_empty() {
+    if matched_count == 0 {
         return Err(format!(
             "FASTA {} contains none of the target contigs",
             p.display()
@@ -577,7 +544,7 @@ fn scan_fasta_counts_impl(
                 .map_init(
                     || None::<(File, Vec<u8>)>,
                     |state, ((_, clen), fa_opt)| {
-                        let Some(&fa_idx) = fa_opt.as_ref() else {
+                        let Some(fa_idx) = *fa_opt else {
                             return Ok(None);
                         };
                         let (file, chunk_buf) = match state {
@@ -593,7 +560,7 @@ fn scan_fasta_counts_impl(
                             file,
                             &fai_records[fa_idx],
                             *clen as u64,
-                            bsize_u64,
+                            bsize_u32,
                             chunk_buf,
                         )
                         .map(Some)
@@ -607,12 +574,12 @@ fn scan_fasta_counts_impl(
         let mut chunk_buf = vec![0u8; FASTA_WINDOW_BYTES];
         let mut out = Vec::with_capacity(checked_contigs.len());
         for ((_, clen), fa_opt) in checked_contigs.iter().zip(matched.iter()) {
-            let arrays = if let Some(&fa_idx) = fa_opt.as_ref() {
+            let arrays = if let Some(fa_idx) = *fa_opt {
                 Some(scan_indexed_fasta_contig(
                     &mut file,
                     &fai_records[fa_idx],
                     *clen as u64,
-                    bsize_u64,
+                    bsize_u32,
                     &mut chunk_buf,
                 )?)
             } else {
@@ -623,25 +590,7 @@ fn scan_fasta_counts_impl(
         out
     };
 
-    let mut gc_all = Vec::with_capacity(total_bins);
-    let mut vb_all = Vec::with_capacity(total_bins);
-    let mut gq_all = Vec::with_capacity(total_bins * NUM_GC_QUANTILES);
-    for ((_, clen), arrays) in checked_contigs.iter().zip(per_contig.into_iter()) {
-        let nb = (*clen as u64).div_ceil(bsize_u64) as usize;
-        append_contig_gc_counts(&mut gc_all, &mut vb_all, &mut gq_all, nb, arrays);
-    }
-    Ok((gc_all, vb_all, gq_all, total_bins))
-}
-
-fn validate_contig_specs(contigs: Vec<(String, isize)>) -> Result<Vec<(String, usize)>, String> {
-    let mut checked = Vec::with_capacity(contigs.len());
-    for (cname, clen) in contigs {
-        if clen <= 0 {
-            return Err(format!("contig {cname} length must be positive"));
-        }
-        checked.push((cname, clen as usize));
-    }
-    Ok(checked)
+    concat_contig_gc_counts(checked_contigs, bsize_u64, total_bins, per_contig)
 }
 
 #[pyfunction]
@@ -654,10 +603,8 @@ pub(crate) fn read_fasta_contigs_core(
         if !p.is_file() {
             return Err(format!("FASTA not found: {}", p.display()));
         }
-        let fai_path = PathBuf::from(format!("{}.fai", p.display()));
-        if fai_path.is_file() {
-            let fai = fasta::fai::fs::read(&fai_path)
-                .map_err(|e| format!("failed to read FASTA index {}: {e}", fai_path.display()))?;
+        if let Some(fai_path) = find_fai_path(&p) {
+            let fai = read_fai(&fai_path)?;
             Ok(fai
                 .as_ref()
                 .iter()
@@ -683,7 +630,7 @@ pub(crate) fn scan_fasta_gc_counts<'py>(
     fasta_path: &str,
     contigs: Vec<(String, isize)>,
     bin_size: isize,
-    threads: usize,
+    threads: isize,
 ) -> PyResult<(
     Bound<'py, PyArray1<u32>>,
     Bound<'py, PyArray1<u32>>,
@@ -692,16 +639,23 @@ pub(crate) fn scan_fasta_gc_counts<'py>(
     if bin_size <= 0 {
         return Err(covariate_error("bin_size must be a positive integer"));
     }
-    if threads == 0 {
+    let bsize_u32 = u32::try_from(bin_size).map_err(|_| {
+        covariate_error(format!(
+            "bin_size must be at most {} (got {bin_size})",
+            u32::MAX
+        ))
+    })?;
+    if threads <= 0 {
         return Err(covariate_error("threads must be a positive integer"));
     }
     let p = PathBuf::from(fasta_path);
-    let bsize_u64 = bin_size as u64;
+    let bsize_u64 = u64::from(bsize_u32);
+    let threads = threads as usize;
 
     let (gc_vec, vb_vec, gq_vec, total_bins) = py
         .detach(|| -> Result<FastaGcCountsResult, String> {
-            let checked = validate_contig_specs(contigs)?;
-            scan_fasta_counts_impl(&p, &checked, bsize_u64, threads)
+            let (checked, _) = validate_contig_specs(contigs, bsize_u64, NUM_GC_QUANTILES)?;
+            scan_fasta_counts_impl(&p, &checked, bsize_u32, threads)
         })
         .map_err(covariate_error)?;
 
@@ -711,47 +665,13 @@ pub(crate) fn scan_fasta_gc_counts<'py>(
     Ok((gc_arr, vb_arr, gq_arr))
 }
 
-#[pyfunction]
-#[allow(clippy::type_complexity)]
-pub(crate) fn scan_fasta_gc_quantiles<'py>(
-    py: Python<'py>,
-    fasta_path: &str,
-    contigs: Vec<(String, isize)>,
-    bin_size: isize,
-) -> PyResult<(
-    Bound<'py, PyArray1<f32>>,
-    Bound<'py, PyArray1<f32>>,
-    Bound<'py, PyArray2<f32>>,
-)> {
-    if bin_size <= 0 {
-        return Err(covariate_error("bin_size must be a positive integer"));
-    }
-    let p = PathBuf::from(fasta_path);
-    let bsize_u64 = bin_size as u64;
-
-    let (gc_vec, nf_vec, gq_vec, total_bins) = py
-        .detach(|| -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, usize), String> {
-            let checked = validate_contig_specs(contigs)?;
-            let (gb, vb, gqc, total_bins) = scan_fasta_counts_impl(&p, &checked, bsize_u64, 1)?;
-            let (gc_mean, n_frac, gc_q) = counts_to_float_gc(&checked, bsize_u64, &gb, &vb, &gqc);
-            Ok((gc_mean, n_frac, gc_q, total_bins))
-        })
-        .map_err(covariate_error)?;
-
-    let gc_arr = PyArray1::from_vec(py, gc_vec);
-    let nf_arr = PyArray1::from_vec(py, nf_vec);
-    let gq_arr = PyArray1::from_vec(py, gq_vec).reshape([total_bins, NUM_GC_QUANTILES])?;
-    Ok((gc_arr, nf_arr, gq_arr))
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{BufReader, Cursor, Write};
     use std::path::Path;
 
     use super::{
-        NUM_GC_QUANTILES, counts_to_float_gc, scan_fasta_counts_impl, scan_unindexed_fasta,
-        scan_unindexed_fasta_reader,
+        NUM_GC_QUANTILES, scan_fasta_counts_impl, scan_unindexed_fasta, scan_unindexed_fasta_reader,
     };
 
     #[test]
@@ -768,18 +688,15 @@ mod tests {
         let mut full_reader = BufReader::with_capacity(4096, Cursor::new(&fasta[..]));
         let (exp_gb, exp_vb, exp_gqc, total_bins) =
             scan_unindexed_fasta_reader(&mut full_reader, dummy_path, &targets, 4).unwrap();
-        let (exp_gc, exp_nf, exp_gq) = counts_to_float_gc(&targets, 4, &exp_gb, &exp_vb, &exp_gqc);
         assert_eq!(total_bins, 7);
         assert_eq!(&exp_gb, &[4, 4, 4, 4, 0, 0, 0]);
         assert_eq!(&exp_vb, &[4, 4, 4, 4, 4, 0, 0]);
-        assert_eq!(&exp_gc[..5], &[1.0, 1.0, 1.0, 1.0, 0.0]);
-        assert!(exp_gc[5].is_nan() && exp_gc[6].is_nan());
-        assert_eq!(&exp_nf, &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(exp_gq[7], 1.0);
+        assert_eq!(&exp_gqc[..NUM_GC_QUANTILES], &[0, 0, 0, 0, 0, 0, 0, 1]);
         assert_eq!(
-            &exp_gq[5 * NUM_GC_QUANTILES..],
-            &[0.0; 2 * NUM_GC_QUANTILES]
+            &exp_gqc[4 * NUM_GC_QUANTILES..5 * NUM_GC_QUANTILES],
+            &[1, 0, 0, 0, 0, 0, 0, 0]
         );
+        assert_eq!(&exp_gqc[5 * NUM_GC_QUANTILES..], &[0; 2 * NUM_GC_QUANTILES]);
 
         for cap in [1, 2, 3, 5, 7, 13, 29] {
             let mut tiny = BufReader::with_capacity(cap, Cursor::new(&fasta[..]));
@@ -800,6 +717,9 @@ mod tests {
         assert_eq!(file_gb, exp_gb);
         assert_eq!(file_vb, exp_vb);
         assert_eq!(file_gqc, exp_gqc);
+
+        let empty = scan_fasta_counts_impl(&tmp, &[], 4, 1).unwrap();
+        assert_eq!(empty, (Vec::new(), Vec::new(), Vec::new(), 0));
 
         let unmatched = vec![("chrZ".to_owned(), 10)];
         let err = scan_unindexed_fasta(&tmp, &unmatched, 4).unwrap_err();
@@ -875,13 +795,11 @@ mod tests {
         let (gb, vb, gqc) = scan_indexed_fasta_contig(&mut f, &stale_rec, 8, 4, &mut buf).unwrap();
         let _ = std::fs::remove_file(&tmp);
 
-        let (gc, nf, _) = counts_to_float_gc(&[("chr1".to_owned(), 8)], 4, &gb, &vb, &gqc);
-        // Bin 0 sees 4 G bases (gc=1.0, nf=0.0); '>' stops before bin 1 so bin 1 stays untouched (NAN, nf=1.0).
+        // Bin 0 sees 4 G bases (1 high-GC window); '>' stops before bin 1 so bin 1 stays all zeros.
         assert_eq!(gb, vec![4, 0]);
         assert_eq!(vb, vec![4, 0]);
-        assert_eq!(gc[0], 1.0);
-        assert!(gc[1].is_nan());
-        assert_eq!(nf, vec![0.0, 1.0]);
+        assert_eq!(&gqc[..NUM_GC_QUANTILES], &[0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(&gqc[NUM_GC_QUANTILES..], &[0; NUM_GC_QUANTILES]);
     }
 
     #[test]

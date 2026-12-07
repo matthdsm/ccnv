@@ -6,7 +6,7 @@
 
 Visit the [documentation site](https://matthdsm.github.io/ccnv/) for detailed guides:
 
-- [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 4-stage execution model and coordinate contracts.
+- [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 5-stage execution model and coordinate contracts.
 - [Architecture & Call Graphs](https://matthdsm.github.io/ccnv/architecture/): Package tier hierarchy and stage-level call-graph DAGs.
 - [CLI Reference](https://matthdsm.github.io/ccnv/cli/): Flag specification, defaults, inputs, and exit codes.
 - [Outputs & Visualization](https://matthdsm.github.io/ccnv/outputs/): Canonical reference for Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, interactive HTML genome viewer, and bundled gene track provenance.

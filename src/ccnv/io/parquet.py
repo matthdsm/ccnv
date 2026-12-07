@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -36,9 +37,26 @@ __all__ = [
 ]
 
 
+@contextmanager
+def _atomic_tmp_path(path: Path | str) -> Iterator[tuple[Path, Path]]:
+    out_path = Path(path).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(
+        f".{out_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    )
+    try:
+        yield tmp_path, out_path
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def read_gc_track_parquet(path: Path | str) -> tuple[pa.Table, GcTrackMetadata]:
     """Read and validate a Schema v2.0.0 pre-parsed GC track Parquet artifact."""
-    table = pq.read_table(Path(path).expanduser())
+    pf = pq.ParquetFile(Path(path).expanduser())
+    validate_schema(pf.schema_arrow, ArtifactKind.GC_TRACK)
+    table = pf.read()
     meta = validate_gc_track_table(table)
     return table, meta
 
@@ -49,20 +67,13 @@ def _write_zstd_parquet_atomic(
     *,
     compression_level: int = 3,
 ) -> Path:
-    out_path = Path(path).expanduser()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = _sibling_tmp_path(out_path)
-    try:
+    with _atomic_tmp_path(path) as (tmp_path, out_path):
         pq.write_table(
             table,
             tmp_path,
             compression="zstd",
             compression_level=compression_level,
         )
-        os.replace(tmp_path, out_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
     return out_path
 
 
@@ -84,23 +95,10 @@ def read_sample_buffers(path: Path | str) -> SampleBuffers:
     )
 
 
-def _sibling_tmp_path(out_path: Path) -> Path:
-    return out_path.with_name(
-        f".{out_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    )
-
-
 def write_text_atomic(path: Path | str, content: str) -> Path:
     """Atomically write UTF-8 text via sibling temporary file replacement respecting umask."""
-    out_path = Path(path).expanduser()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = _sibling_tmp_path(out_path)
-    try:
+    with _atomic_tmp_path(path) as (tmp_path, out_path):
         tmp_path.write_text(content, encoding="utf-8", newline="\n")
-        os.replace(tmp_path, out_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
     return out_path
 
 
@@ -247,9 +245,6 @@ def write_reference_parquet(
                 canon_branch = canon
 
     validate_reference_table(table, check_rows=True)
-    out_path = Path(path).expanduser()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
     writer_kwargs: dict[str, object] = {
         "compression": "zstd",
         "compression_level": compression_level,
@@ -259,8 +254,7 @@ def write_reference_parquet(
             "end": "DELTA_BINARY_PACKED",
         },
     }
-    tmp_path = _sibling_tmp_path(out_path)
-    try:
+    with _atomic_tmp_path(path) as (tmp_path, out_path):
         if table.num_rows == 0 or canon_branch is None:
             pq.write_table(table, tmp_path, **writer_kwargs)
         else:
@@ -274,8 +268,4 @@ def write_reference_parquet(
                     writer.write_table(
                         branch_slice, row_group_size=max(branch_slice.num_rows, 1)
                     )
-        os.replace(tmp_path, out_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
     return out_path

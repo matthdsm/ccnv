@@ -494,10 +494,17 @@ def build_ref_gc_qc_payload(
 ) -> dict[str, object]:
     """Construct structured QC metrics for a ``ccnv ref-gc`` stage invocation."""
     from ccnv.io.tracks import counts_to_gc_arrays
+    from ccnv.models.exceptions import SchemaError
     from ccnv.models.metadata import SCHEMA_VERSION, GcTrackMetadata
     from ccnv.models.schemas import gc_track_bin_widths
 
     meta = GcTrackMetadata.from_table(table)
+    expected_rows = meta.expected_num_bins
+    if table.num_rows != expected_rows:
+        raise SchemaError(
+            f"GC track row count {table.num_rows} does not match expected grid size "
+            f"{expected_rows} for bin_size={meta.bin_size}"
+        )
     gc_bases = table.column("gc_bases").combine_chunks().to_numpy(zero_copy_only=False)
     valid_bases = (
         table.column("valid_bases").combine_chunks().to_numpy(zero_copy_only=False)
@@ -517,7 +524,7 @@ def build_ref_gc_qc_payload(
         "valid_bins": valid_bins,
         "masked_bins": masked_bins,
         "mean_gc": mean_gc,
-        "contig_lengths": dict(meta.contig_lengths),
+        "contig_lengths": {c: meta.contig_lengths[c] for c in meta.contig_order},
     }
     if run is not None:
         payload["run"] = dict(run)

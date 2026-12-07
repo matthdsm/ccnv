@@ -54,6 +54,7 @@ _KIND_METADATA: Final[Mapping[ArtifactKind, frozenset[str]]] = {
     ArtifactKind.GC_TRACK: frozenset(
         {
             "bin_size",
+            "contig_order",
         }
     ),
 }
@@ -204,17 +205,14 @@ def validate_gc_track_table(table: pa.Table) -> GcTrackMetadata:
             f"GC track row count {table.num_rows} is outside expected grid size "
             f"{expected_rows} for bin_size={gc_meta.bin_size}"
         )
-    if table.num_rows > 0:
-        gc_bases = (
-            table.column("gc_bases").combine_chunks().to_numpy(zero_copy_only=False)
-        )
-        valid_bases = (
-            table.column("valid_bases").combine_chunks().to_numpy(zero_copy_only=False)
-        )
-        if bool(np.any(gc_bases > valid_bases)):
-            raise SchemaError("GC track contains bins where gc_bases > valid_bases")
-        if bool(np.any(valid_bases > gc_track_bin_widths(gc_meta))):
-            raise SchemaError("GC track contains bins where valid_bases > bin width")
+    gc_bases = table.column("gc_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    valid_bases = (
+        table.column("valid_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    )
+    if bool(np.any(gc_bases > valid_bases)):
+        raise SchemaError("GC track contains bins where gc_bases > valid_bases")
+    if bool(np.any(valid_bases > gc_track_bin_widths(gc_meta))):
+        raise SchemaError("GC track contains bins where valid_bases > bin width")
     return gc_meta
 
 

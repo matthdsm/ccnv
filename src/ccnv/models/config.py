@@ -10,7 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final, Literal
 
-from ccnv.models.domain import SamplesheetEntry
+from ccnv.models.domain import MAX_SCHEMA_COORD, SamplesheetEntry
 from ccnv.models.exceptions import SchemaError
 
 DEFAULT_BIN_SIZE: Final[int] = 5000
@@ -314,6 +314,10 @@ class ReferenceGCConfig:
         if self.prefix is not None and not isinstance(self.prefix, Path):
             object.__setattr__(self, "prefix", Path(self.prefix))
         _require_pos_int(self.bin_size, "bin_size")
+        if self.bin_size > MAX_SCHEMA_COORD:
+            raise ValueError(
+                f"bin_size {self.bin_size} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
+            )
         _require_bool(self.all_contigs, "all_contigs")
         _require_pos_int(self.threads, "threads")
         _require_bool(self.checksum, "checksum")

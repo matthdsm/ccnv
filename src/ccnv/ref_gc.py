@@ -13,6 +13,7 @@ from ccnv.io.tracks import read_fasta_contigs
 from ccnv.models import (
     DEFAULT_BIN_SIZE,
     GC_TRACK_SCHEMA,
+    MAX_SCHEMA_COORD,
     NUM_GC_QUANTILES,
     CovariateError,
     GcTrackMetadata,
@@ -50,6 +51,10 @@ def build_gc_track_table(
     """Scan a FASTA file once and assemble a Schema v2.0.0 GC track Arrow table."""
     if isinstance(bin_size, bool) or not isinstance(bin_size, int) or bin_size <= 0:
         raise CovariateError("bin_size must be a positive integer")
+    if bin_size > MAX_SCHEMA_COORD:
+        raise CovariateError(
+            f"bin_size {bin_size} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
+        )
     if isinstance(threads, bool) or not isinstance(threads, int) or threads <= 0:
         raise CovariateError("threads must be a positive integer")
 
@@ -60,11 +65,8 @@ def build_gc_track_table(
         contig_lengths=contigs,
         contig_order=tuple(contigs.keys()),
     )
-    scan_path = (
-        fasta_path if Path(f"{fasta_path}.fai").is_file() else fasta_path.resolve()
-    )
     gc_bases, valid_bases, gc_quantile_counts = scan_fasta_gc_counts(
-        str(scan_path),
+        str(fasta_path),
         list(contigs.items()),
         bin_size,
         threads,
@@ -106,25 +108,30 @@ def run_reference_gc(config: ReferenceGCConfig) -> ReferenceGCOutputs:
             f"failed to write GC track parquet {target_path}: {error}"
         ) from error
 
-    inputs_fp, outputs_fp = compute_stage_fingerprints(
-        {"fasta": config.fasta},
-        {"gc_track": written_track},
-        checksum=config.checksum,
-        threads=config.threads,
-    )
     qc_path = qc_json_path(out_prefix, "ref-gc")
-    qc_payload = build_ref_gc_qc_payload(
-        table,
-        run=resolve_run_metadata(
-            "ref-gc",
-            config,
-            inputs=inputs_fp,
-            outputs=outputs_fp,
-            started_at=started_at,
-            started=started,
-        ),
-    )
-    written_qc = write_qc_json(qc_path, qc_payload)
+    try:
+        inputs_fp, outputs_fp = compute_stage_fingerprints(
+            {"fasta": config.fasta},
+            {"gc_track": written_track},
+            checksum=config.checksum,
+            threads=config.threads,
+        )
+        qc_payload = build_ref_gc_qc_payload(
+            table,
+            run=resolve_run_metadata(
+                "ref-gc",
+                config,
+                inputs=inputs_fp,
+                outputs=outputs_fp,
+                started_at=started_at,
+                started=started,
+            ),
+        )
+        written_qc = write_qc_json(qc_path, qc_payload)
+    except OSError as error:
+        raise ReferenceError(
+            f"failed to write ref-gc QC report {qc_path}: {error}"
+        ) from error
     logger.debug("wrote GC track %s and QC %s", written_track, written_qc)
     return ReferenceGCOutputs(gc_track=written_track, qc_json=written_qc)
 

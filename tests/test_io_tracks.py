@@ -17,7 +17,7 @@ from helpers import write_test_bigwig, write_tiny_fasta
 from ccnv._core import (
     read_fasta_contigs_core,
     scan_bigwig_means,
-    scan_fasta_gc_quantiles,
+    scan_fasta_gc_counts,
     write_bgzf_indexed,
 )
 from ccnv.features import covariates as covariates_mod
@@ -26,6 +26,7 @@ from ccnv.io.alignments import validate_alignment_inputs
 from ccnv.io.tracks import (
     _bin_weighted_mean,
     _load_bundled_hg38_cytobands,
+    counts_to_gc_arrays,
     load_cytobands_track,
     load_default_cytobands_track,
     load_gc_track,
@@ -34,12 +35,6 @@ from ccnv.io.tracks import (
 )
 from ccnv.models import AlignmentError, CovariateError, Cytoband
 from ccnv.report._common import write_bgzf_atomic
-
-
-def _write_indexed_fasta(path: Path, records: dict[str, str]) -> Path:
-    write_tiny_fasta(path, records)
-    pysam.faidx(str(path))
-    return path
 
 
 class TestTracksIO(unittest.TestCase):
@@ -193,7 +188,7 @@ class TestTrackLoadingAndMasking(unittest.TestCase):
             seq_chr1 = (
                 ("G" * 40 + "A" * 60) + ("C" * 70 + "T" * 30) + ("N" * 80 + "G" * 20)
             )
-            fasta = _write_indexed_fasta(root / "genome.fa", {"chr1": seq_chr1})
+            fasta = write_tiny_fasta(root / "genome.fa", {"chr1": seq_chr1}, index=True)
             contigs = ["chr1", "chr1", "chr1"]
             starts = np.array([0, 100, 200], dtype=np.int64)
             ends = np.array([100, 200, 300], dtype=np.int64)
@@ -388,15 +383,18 @@ class TestRustCoreTracksAndBgzf(unittest.TestCase):
                 ("C" * 6 + "T" * 4) * 500,
                 ("G" * 8 + "A" * 2) * 500,
             ]
-            fa_path = _write_indexed_fasta(root / "gc.fa", {"chr1": "".join(seq_bins)})
+            fa_path = write_tiny_fasta(
+                root / "gc.fa", {"chr1": "".join(seq_bins)}, index=True
+            )
             self.assertEqual(read_fasta_contigs_core(str(fa_path)), [("chr1", 20_000)])
 
-            gc_mean, n_frac, gc_q = scan_fasta_gc_quantiles(
-                str(fa_path), [("chr1", 20_000)], 5_000
-            )
+            widths = np.full(4, 5_000, dtype=np.int64)
+            gb, vb, gqc = scan_fasta_gc_counts(str(fa_path), [("chr1", 20_000)], 5_000)
+            gc_mean, n_mask, gc_q = counts_to_gc_arrays(gb, vb, gqc, widths)
             self.assertEqual(gc_q.shape, (4, 8))
+            np.testing.assert_array_equal(vb, [5_000, 5_000, 5_000, 5_000])
+            np.testing.assert_array_equal(n_mask, [False, False, False, False])
             np.testing.assert_allclose(gc_mean, [0.20, 0.42, 0.60, 0.80], atol=1e-6)
-            np.testing.assert_allclose(n_frac, [0.0, 0.0, 0.0, 0.0], atol=1e-6)
             np.testing.assert_allclose(gc_q.sum(axis=1), 1.0, atol=1e-6)
             self.assertAlmostEqual(float(gc_q[0, 0]), 1.0, places=5)
             self.assertAlmostEqual(float(gc_q[1, 3]), 1.0, places=5)
@@ -405,11 +403,15 @@ class TestRustCoreTracksAndBgzf(unittest.TestCase):
 
             os.unlink(f"{fa_path}.fai")
             self.assertEqual(read_fasta_contigs_core(str(fa_path)), [("chr1", 20_000)])
-            gc_u, nf_u, gq_u = scan_fasta_gc_quantiles(
+            gb_u, vb_u, gqc_u = scan_fasta_gc_counts(
                 str(fa_path), [("chr1", 20_000)], 5_000
             )
+            np.testing.assert_array_equal(gb_u, gb)
+            np.testing.assert_array_equal(vb_u, vb)
+            np.testing.assert_array_equal(gqc_u, gqc)
+            gc_u, nm_u, gq_u = counts_to_gc_arrays(gb_u, vb_u, gqc_u, widths)
             np.testing.assert_allclose(gc_u, gc_mean, atol=1e-6)
-            np.testing.assert_allclose(nf_u, n_frac, atol=1e-6)
+            np.testing.assert_array_equal(nm_u, n_mask)
             np.testing.assert_allclose(gq_u, gc_q, atol=1e-6)
 
             bw_path = write_test_bigwig(
@@ -595,9 +597,10 @@ class TestRustCoreTracksAndBgzf(unittest.TestCase):
     def test_extract_contig_grid_rejects_mismatched_or_nonuniform_ends(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            fa_path = _write_indexed_fasta(
+            fa_path = write_tiny_fasta(
                 root / "grid.fa",
                 {"chr1": "ACGT" * 2_500, "chr2": "GGCC" * 2_500},
+                index=True,
             )
             bw_path = write_test_bigwig(
                 root / "grid.bw",
@@ -657,13 +660,9 @@ class TestRustCoreTracksAndBgzf(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             with self.assertRaises(CovariateError):
-                scan_fasta_gc_quantiles(
-                    str(tmp_dir / "missing.fa"), [("chr1", 1000)], 0
-                )
+                scan_fasta_gc_counts(str(tmp_dir / "missing.fa"), [("chr1", 1000)], 0)
             with self.assertRaises(CovariateError):
-                scan_fasta_gc_quantiles(
-                    str(tmp_dir / "missing.fa"), [("chr1", -1)], 5000
-                )
+                scan_fasta_gc_counts(str(tmp_dir / "missing.fa"), [("chr1", -1)], 5000)
             with self.assertRaises(CovariateError):
                 scan_bigwig_means(str(tmp_dir / "missing.bw"), [("chr1", 1000)], 0)
             with self.assertRaises(CovariateError):

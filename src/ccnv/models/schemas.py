@@ -121,8 +121,7 @@ REFERENCE_SCHEMA: Final[pa.Schema] = build_reference_schema(0)
 def gc_track_bin_widths(meta: GcTrackMetadata) -> NDArray[np.uint32]:
     """Compute exact base-pair width for every bin on a GC track's implicit grid."""
     bin_size = meta.bin_size
-    fill_val = min(bin_size, MAX_SCHEMA_COORD)
-    widths = np.full(meta.expected_num_bins, fill_val, dtype=np.uint32)
+    widths = np.full(meta.expected_num_bins, bin_size, dtype=np.uint32)
     offset = 0
     for name in meta.contig_order:
         length = meta.contig_lengths[name]

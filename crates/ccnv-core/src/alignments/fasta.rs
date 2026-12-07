@@ -25,8 +25,7 @@ pub(super) struct BoundedIndexedFasta {
 
 impl BoundedIndexedFasta {
     pub(super) fn open(fasta_path: &Path, fai_path: &Path) -> Result<Arc<Self>, String> {
-        let fai_index = fasta::fai::fs::read(fai_path)
-            .map_err(|e| format!("failed to read FASTA index {}: {e}", fai_path.display()))?;
+        let fai_index = crate::read_fai(fai_path)?;
         Ok(Self::from_index(fasta_path, fai_index))
     }
 
@@ -176,8 +175,7 @@ pub(super) enum FastaSource {
 
 impl FastaSource {
     pub(super) fn open(fasta_path: &Path) -> Result<Self, String> {
-        let fai_path = PathBuf::from(format!("{}.fai", fasta_path.display()));
-        if fai_path.is_file() {
+        if let Some(fai_path) = crate::find_fai_path(fasta_path) {
             return BoundedIndexedFasta::open(fasta_path, &fai_path).map(Self::Indexed);
         }
         if let Ok(fai_index) = fasta::fs::index(fasta_path) {

@@ -67,16 +67,17 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 
 ### Package Symbols
 
-- [`__init__.py`](./__init__.py): Top-level public API exporting `run_extract`, `run_reference`, `run_reference_qc`, `run_predict`, configuration dataclasses (`ExtractConfig`, `ReferenceConfig`, `ReferenceQCConfig`, `PredictConfig`, `ReadFilters`), stage exceptions (`AlignmentError`, `ExtractError`, `ReferenceError`, `ReferenceQCError`, `PredictError`), and `__version__`.
-- [`cli.py:app`](./cli.py): Typer CLI application hosting `extract`, `reference`, `ref-qc`, and `predict`.
+- [`__init__.py`](./__init__.py): Top-level public API exporting `run_extract`, `run_reference_gc`, `run_reference`, `run_reference_qc`, `run_predict`, configuration dataclasses (`ExtractConfig`, `ReferenceGCConfig`, `ReferenceConfig`, `ReferenceQCConfig`, `PredictConfig`, `ReadFilters`), stage exceptions (`AlignmentError`, `ExtractError`, `ReferenceError`, `ReferenceQCError`, `PredictError`), and `__version__`.
+- [`cli.py:app`](./cli.py): Typer CLI application hosting `extract`, `ref-gc`, `reference`, `ref-qc`, and `predict`.
 - [`extract.py:run`](./extract.py) (`run_extract`): Streams BAM/CRAM alignments across contigs, accumulates 7-channel counts and fragmentomics, and writes sample `.ccnv` Parquet plus `<prefix>.ccnv.extract_qc.json`.
+- [`ref_gc.py:run_reference_gc`](./ref_gc.py) (`build_gc_track_table`, `run`): Pre-parses a reference FASTA once into a Schema `2.0.0` `.gc.ccnv` GC track Parquet table plus `<prefix>.ccnv.ref_gc_qc.json`.
 - [`reference.py:run`](./reference.py) (`run_reference`): Builds cohort or flat FASTA germline and prenatal reference `.ccnv` Parquet tables and writes `<prefix>.ccnv.reference_qc.json`.
 - [`ref_qc.py:run_reference_qc`](./ref_qc.py): Audits reference `.ccnv` Parquet tables, prints usability verdicts to `stderr`, and writes `<prefix>.ccnv.ref_qc.json`.
 - [`predict.py:run`](./predict.py) (`run_predict`): Executes single-sample normalization, PCA projection, compiled Rust PELT segmentation, BLUE scoring, Bayes factor calling, prenatal/fragmentomic annotation, BED/VCF/HTML reporting, and `<prefix>.ccnv.predict_qc.json` serialization.
 
 ## Invariants
 
-- [`models/validation.py:validate_sample_table`](./models/validation.py), [`validate_reference_table`](./models/validation.py), & [`validate_schema`](./models/validation.py): Persisted tables must conform to `SAMPLE_SCHEMA` or `REFERENCE_SCHEMA` under `SCHEMA_VERSION = "2.0.0"` (`SUPPORTED_SCHEMA_VERSIONS = {"2.0.0"}`) with `0-based-half-open` coordinates.
+- [`models/validation.py:validate_sample_table`](./models/validation.py), [`validate_gc_track_table`](./models/validation.py), [`validate_reference_table`](./models/validation.py), & [`validate_schema`](./models/validation.py): Persisted tables must conform to `SAMPLE_SCHEMA`, `GC_TRACK_SCHEMA`, or `REFERENCE_SCHEMA` under `SCHEMA_VERSION = "2.0.0"` (`SUPPORTED_SCHEMA_VERSIONS = {"2.0.0"}`) with `0-based-half-open` coordinates.
 - [`models/validation.py:validate_metadata`](./models/validation.py): Metadata requires non-empty `contig_lengths` mapping contig names to positive integers with $`0 \le \text{start} \lt \text{end} \le \text{length}`$.
 - [`features/cohort.py:validate_cohort`](./features/cohort.py): Cohort samples must share identical contig order, contig lengths, bin intervals, and homogeneous sequencing pairing (all paired-end or all single-end).
 - [`features/covariates.py:validate_min_mappability`](./features/covariates.py): Minimum mappability must be a finite float in $`[0.0, 1.0]`$.
@@ -88,7 +89,7 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 
 - [`extract.py`](./extract.py) & [`io/alignments.py`](./io/alignments.py): Stream BAM/CRAM handles via compiled Rust `ccnv._core`.
 - [`features/cohort.py:load_and_assemble_cohort`](./features/cohort.py) & [`io/parquet.py`](./io/parquet.py): Spawn worker threads during parallel cohort streaming (spilling to temporary `np.memmap` files above `max_batch_memory_mb`) and write Zstandard-compressed Parquet files.
-- [`extract.py`](./extract.py), [`reference.py`](./reference.py), [`ref_qc.py`](./ref_qc.py), & [`predict.py`](./predict.py): Atomically write stage-tagged `<prefix>.ccnv.<stage>_qc.json` payloads with embedded `"run"` provenance via [`qc/sample.py:write_qc_json`](./qc/sample.py) and emit reference QC usability verdicts to `sys.stderr`.
+- [`extract.py`](./extract.py), [`ref_gc.py`](./ref_gc.py), [`reference.py`](./reference.py), [`ref_qc.py`](./ref_qc.py), & [`predict.py`](./predict.py): Atomically write stage-tagged `<prefix>.ccnv.<stage>_qc.json` payloads with embedded `"run"` provenance via [`qc/sample.py:write_qc_json`](./qc/sample.py) and emit reference QC usability verdicts to `sys.stderr`.
 - [`report/__init__.py:write_outputs`](./report/__init__.py) & [`report/html.py:render_genome_plot`](./report/html.py): Atomically write single-pass bgzipped/tabix-indexed BED and VCF deliverables via `ccnv._core` and standalone HTML viewer `<prefix>_plot.html`.
 
 ## Verification
