@@ -15,6 +15,7 @@ from ccnv.models.config import (
     PredictConfig,
     ReadFilters,
     ReferenceConfig,
+    ReferenceGCConfig,
     ReferenceQCConfig,
 )
 from ccnv.models.exceptions import (
@@ -55,6 +56,7 @@ _preload_aarch64_gomp()
 if TYPE_CHECKING:
     from ccnv.extract import run_extract as run_extract
     from ccnv.predict import run_predict as run_predict
+    from ccnv.ref_gc import run_reference_gc as run_reference_gc
     from ccnv.ref_qc import run_reference_qc as run_reference_qc
     from ccnv.reference import run_reference as run_reference
 
@@ -69,12 +71,14 @@ __all__ = [
     "ReadFilters",
     "ReferenceConfig",
     "ReferenceError",
+    "ReferenceGCConfig",
     "ReferenceQCConfig",
     "ReferenceQCError",
     "__version__",
     "run_extract",
     "run_predict",
     "run_reference",
+    "run_reference_gc",
     "run_reference_qc",
 ]
 
@@ -93,6 +97,10 @@ def __getattr__(name: str) -> object:
         from ccnv.reference import run_reference
 
         return run_reference
+    if name == "run_reference_gc":
+        from ccnv.ref_gc import run_reference_gc
+
+        return run_reference_gc
     if name == "run_reference_qc":
         from ccnv.ref_qc import run_reference_qc
 

@@ -52,6 +52,7 @@ QC_COUNTERS: Final[tuple[str, ...]] = (
 __all__ = [
     "QC_COUNTERS",
     "build_extract_qc_payload",
+    "build_ref_gc_qc_payload",
     "build_run_metadata",
     "build_sample_qc",
     "compute_cohort_fingerprint",
@@ -480,6 +481,50 @@ def build_extract_qc_payload(
         "num_bins": int(table.num_rows),
         "read_metrics": dict(meta.qc),
         "fragmentomics": summarize_fragmentomics_qc(meta.fragmentomics),
+    }
+    if run is not None:
+        payload["run"] = dict(run)
+    return payload
+
+
+def build_ref_gc_qc_payload(
+    table: pa.Table,
+    *,
+    run: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Construct structured QC metrics for a ``ccnv ref-gc`` stage invocation."""
+    from ccnv.io.tracks import counts_to_gc_arrays
+    from ccnv.models.exceptions import SchemaError
+    from ccnv.models.metadata import SCHEMA_VERSION, GcTrackMetadata
+    from ccnv.models.schemas import gc_track_bin_widths
+
+    meta = GcTrackMetadata.from_table(table)
+    expected_rows = meta.expected_num_bins
+    if table.num_rows != expected_rows:
+        raise SchemaError(
+            f"GC track row count {table.num_rows} does not match expected grid size "
+            f"{expected_rows} for bin_size={meta.bin_size}"
+        )
+    gc_bases = table.column("gc_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    valid_bases = (
+        table.column("valid_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    )
+    widths = gc_track_bin_widths(meta)
+
+    gc_vals, n_mask, _ = counts_to_gc_arrays(gc_bases, valid_bases, None, widths)
+    valid_bins = int(np.count_nonzero(~n_mask))
+    masked_bins = int(table.num_rows) - valid_bins
+    mean_gc = float(np.mean(gc_vals[~n_mask])) if valid_bins > 0 else None
+
+    payload: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "bin_size": int(meta.bin_size),
+        "contigs": len(meta.contig_lengths),
+        "num_bins": int(table.num_rows),
+        "valid_bins": valid_bins,
+        "masked_bins": masked_bins,
+        "mean_gc": mean_gc,
+        "contig_lengths": {c: meta.contig_lengths[c] for c in meta.contig_order},
     }
     if run is not None:
         payload["run"] = dict(run)

@@ -6,7 +6,7 @@ description: Module dependency tiers and stage-level AST call-graph DAGs
 The `ccnv` codebase forms a strict directed acyclic graph (DAG) across package tiers, CLI entry points, stage orchestrators, statistical kernels, I/O readers/writers, and the compiled Rust (`ccnv._core`) extension. For per-module class, function, and type signatures extracted statically from `src/ccnv`, see [API Reference](/ccnv/api/ccnv/); for stage descriptions, CLI flags, and derivations, see [Pipeline Architecture](pipeline.md), [CLI Reference](cli.md), and [Mathematical Methodology](methodology.md).
 
 :::note
-Top-level aliases (`ccnv.run_extract`, `ccnv.run_reference`, `ccnv.run_reference_qc`, `ccnv.run_predict`) are loaded lazily via `__getattr__` so CLI startup and lightweight metadata checks avoid importing NumPy, SciPy, scikit-learn, and PyArrow until an execution stage begins. All five Mermaid diagrams below are contract-tested against the live `src/ccnv` AST (`tests/test_api_docs_contracts.py`).
+Top-level aliases (`ccnv.run_extract`, `ccnv.run_reference`, `ccnv.run_reference_gc`, `ccnv.run_reference_qc`, `ccnv.run_predict`) are loaded lazily via `__getattr__` so CLI startup and lightweight metadata checks avoid importing NumPy, SciPy, scikit-learn, and PyArrow until an execution stage begins. All five Mermaid diagrams below are contract-tested against the live `src/ccnv` AST (`tests/test_api_docs_contracts.py`).
 :::
 
 ## 1. Architecture & Call-Graph DAGs
@@ -17,7 +17,7 @@ The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circul
 
 ```mermaid
 flowchart TB
-    CLI["ccnv.cli (Typer commands)"] --> ORCH["Stage Orchestrators (extract, reference, ref_qc, predict)"]
+    CLI["ccnv.cli (Typer commands)"] --> ORCH["Stage Orchestrators (extract, reference, ref_gc, ref_qc, predict)"]
     PKG["ccnv.__init__ (lazy aliases)"] --> ORCH
     ORCH --> FEAT["ccnv.features (binning, cohort, normalization, sex, prenatal, fragmentomics)"]
     ORCH --> QC["ccnv.qc (sample, reference, predict)"]
@@ -42,18 +42,22 @@ flowchart LR
     subgraph CLI["CLI Entry Points"]
         C_EXT["cli.extract"]
         C_REF["cli.reference"]
+        C_RGC["cli.ref_gc"]
         C_RQC["cli.ref_qc"]
         C_PRD["cli.predict"]
     end
     subgraph ORCH["Pipeline Orchestrators"]
         O_EXT["extract.run"]
         O_REF["reference.run"]
+        O_RGC["ref_gc.run_reference_gc"]
         O_RQC["ref_qc.run_reference_qc"]
         O_PRD["predict.run"]
     end
     subgraph EXT_IO["Extract & Schema"]
         EX_TBL["extract.extract_sample_table"]
         PQ_WS["parquet.write_sample_parquet"]
+        GC_TBL["ref_gc.build_gc_track_table"]
+        PQ_WG["parquet.write_gc_track_parquet"]
     end
     subgraph REF_BLD["Reference Fitting"]
         RF_BLD["reference.build_reference_table"]
@@ -68,6 +72,8 @@ flowchart LR
     end
     C_EXT --> O_EXT --> EX_TBL
     O_EXT --> PQ_WS
+    C_RGC --> O_RGC --> GC_TBL
+    O_RGC --> PQ_WG
     C_REF --> O_REF --> RF_BLD
     O_REF --> PQ_WR
     O_REF --> Q_REF
@@ -78,6 +84,8 @@ flowchart LR
     O_PRD --> Q_PRD
     PQ_WS -. "sample .ccnv Parquet" .-> PR_IN
     PQ_WS -. "cohort .ccnv Parquet" .-> O_REF
+    PQ_WG -. "GC track .gc.ccnv Parquet" .-> O_REF
+    PQ_WG -. "GC track .gc.ccnv Parquet" .-> O_PRD
     PQ_WR -. "reference .ccnv Parquet" .-> O_RQC
     PQ_WR -. "reference .ccnv Parquet" .-> PR_IN
 ```
@@ -104,8 +112,15 @@ flowchart LR
     EX_TBL --> SB_TO["SampleBuffers.to_table"]
     SB_TO --> SM_META["SampleMetadata.build_arrow_metadata"]
     TR_MAP["tracks.load_mappability_track"] --> C_BW["_core.scan_bigwig_means"]
-    TR_GC["tracks.load_gc_track"] --> C_FA["_core.scan_fasta_gc_quantiles"]
+    TR_GC["tracks.load_gc_track"] --> C_FGC["_core.scan_fasta_gc_counts"]
+    TR_GC --> PQ_RG["parquet.read_gc_track_parquet"]
     TR_FC["tracks.read_fasta_contigs"] --> C_FC["_core.read_fasta_contigs_core"]
+    R_RGC["ref_gc.run_reference_gc"] --> GC_TBL["ref_gc.build_gc_track_table"]
+    R_RGC --> PQ_WG["parquet.write_gc_track_parquet"]
+    R_RGC --> QC_GC["qc.sample.build_ref_gc_qc_payload / qc.sample.write_qc_json"]
+    R_RGC --> QC_FP
+    GC_TBL --> TR_FC
+    GC_TBL --> C_FGC
 ```
 
 ### 1.4 Reference Construction, Prenatal Fitting & Ref-QC Call DAG

@@ -29,6 +29,7 @@ from ccnv.models import (
     PredictConfig,
     QCStage,
     ReferenceConfig,
+    ReferenceGCConfig,
     ReferenceQCConfig,
     qc_json_path,
 )
@@ -125,6 +126,10 @@ class TestCliProvenanceContracts(unittest.TestCase):
             Path("dir/ref.ccnv.reference_qc.json"),
         )
         self.assertEqual(
+            qc_json_path(Path("dir/ref"), "ref-gc"),
+            Path("dir/ref.ccnv.ref_gc_qc.json"),
+        )
+        self.assertEqual(
             qc_json_path(Path("dir/ref"), "ref-qc"),
             Path("dir/ref.ccnv.ref_qc.json"),
         )
@@ -164,7 +169,11 @@ class TestCliProvenanceContracts(unittest.TestCase):
                 str,
                 Callable[
                     ...,
-                    ExtractConfig | ReferenceConfig | ReferenceQCConfig | PredictConfig,
+                    ExtractConfig
+                    | ReferenceConfig
+                    | ReferenceGCConfig
+                    | ReferenceQCConfig
+                    | PredictConfig,
                 ],
                 dict[str, object],
             ]
@@ -175,6 +184,11 @@ class TestCliProvenanceContracts(unittest.TestCase):
                 {"alignment": Path("in.bam"), "prefix": Path("out")},
             ),
             ("ReferenceConfig", ReferenceConfig, {"prefix": Path("ref")}),
+            (
+                "ReferenceGCConfig",
+                ReferenceGCConfig,
+                {"fasta": Path("genome.fa")},
+            ),
             (
                 "ReferenceQCConfig",
                 ReferenceQCConfig,
@@ -337,6 +351,27 @@ class TestCliProvenanceContracts(unittest.TestCase):
             # Reference QC and ref-qc outputs coexist cleanly on the same prefix.
             self.assertTrue(ref_qc_path.is_file())
 
+            fa_path = root / "genome.fa"
+            fa_path.write_text(
+                ">chr1\n" + ("GCAT" * 250) + "\n>chr2\n" + ("CGTA" * 250) + "\n",
+                encoding="utf-8",
+            )
+            ref_gc_res = runner.invoke(
+                app, ["ref-gc", str(fa_path), "--bin-size", str(_BIN_SIZE)]
+            )
+            self.assertEqual(ref_gc_res.exit_code, 0, ref_gc_res.output)
+            ref_gc_qc_path = root / "genome.ccnv.ref_gc_qc.json"
+            self.assertTrue(ref_gc_qc_path.is_file())
+            ref_gc_qc = json.loads(ref_gc_qc_path.read_text(encoding="utf-8"))
+            ref_gc_run = self._assert_run_block(ref_gc_qc, command="ref-gc")
+            self.assertEqual(ref_gc_run["parameters"]["bin_size"], _BIN_SIZE)
+            self.assertEqual(ref_gc_run["parameters"]["prefix"], str(root / "genome"))
+            self.assertEqual(ref_gc_run["inputs"], {"fasta": _expected_fp(fa_path)})
+            self.assertEqual(
+                ref_gc_run["outputs"],
+                {"gc_track": _expected_fp(root / "genome.gc.ccnv")},
+            )
+
             # Omit --prefix on predict to verify non-collision with extract QC JSON.
             pred_res = runner.invoke(
                 app,
@@ -469,6 +504,16 @@ class TestCliProvenanceContracts(unittest.TestCase):
             self.assertEqual(ref_res.exit_code, 0, ref_res.output)
             self.assertTrue((root / "flat_ref.ccnv").is_file())
             self.assertFalse((root / "flat_ref.ccnv.reference_qc.json").exists())
+
+            bad_fa = root / "empty.fa"
+            bad_fa.write_text("", encoding="utf-8")
+            ref_gc_fail = runner.invoke(
+                app,
+                ["ref-gc", str(bad_fa), "--prefix", str(root / "bad_gc")],
+            )
+            self.assertNotEqual(ref_gc_fail.exit_code, 0)
+            self.assertFalse((root / "bad_gc.gc.ccnv").exists())
+            self.assertFalse((root / "bad_gc.ccnv.ref_gc_qc.json").exists())
 
     def test_python_api_single_write_and_predict_output_failure_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

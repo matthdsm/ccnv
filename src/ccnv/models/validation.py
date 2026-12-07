@@ -15,17 +15,24 @@ from ccnv.models.metadata import (
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_VERSIONS,
     ArtifactKind,
+    GcTrackMetadata,
     ReferenceMetadata,
     SampleMetadata,
     decode_metadata,
 )
 from ccnv.models.schemas import (
     BRANCH_PRENATAL_AUTOSOMAL,
+    GC_TRACK_SCHEMA,
     KNOWN_REFERENCE_BRANCHES,
+    NUM_GC_QUANTILES,
     SAMPLE_SCHEMA,
     build_reference_schema,
     canonical_dictionary_array,
+    fixed_size_list_to_numpy,
+    gc_track_bin_widths,
 )
+
+_GC_SLIDING_WINDOW_BP: Final[int] = 200
 
 _COMMON_METADATA: Final[frozenset[str]] = frozenset(
     {
@@ -48,9 +55,16 @@ _KIND_METADATA: Final[Mapping[ArtifactKind, frozenset[str]]] = {
             "model",
         }
     ),
+    ArtifactKind.GC_TRACK: frozenset(
+        {
+            "bin_size",
+            "contig_order",
+        }
+    ),
 }
 
 __all__ = [
+    "validate_gc_track_table",
     "validate_metadata",
     "validate_reference_table",
     "validate_sample_table",
@@ -86,13 +100,19 @@ def validate_metadata(
 
 @overload
 def validate_metadata(
+    metadata: Mapping[str, object], kind: Literal[ArtifactKind.GC_TRACK]
+) -> GcTrackMetadata: ...
+
+
+@overload
+def validate_metadata(
     metadata: Mapping[str, object], kind: ArtifactKind
-) -> SampleMetadata | ReferenceMetadata: ...
+) -> SampleMetadata | ReferenceMetadata | GcTrackMetadata: ...
 
 
 def validate_metadata(
     metadata: Mapping[str, object], kind: ArtifactKind
-) -> SampleMetadata | ReferenceMetadata:
+) -> SampleMetadata | ReferenceMetadata | GcTrackMetadata:
     """Validate required envelope keys, coordinate invariants, and typed metadata."""
     _check_version_header(metadata, kind)
     required = _COMMON_METADATA | _KIND_METADATA[kind]
@@ -106,6 +126,9 @@ def validate_metadata(
             raise SchemaError("filters must be an object")
         ReadFilters.from_dict(filters, strict=True)
         return SampleMetadata.from_dict(metadata)
+
+    if kind is ArtifactKind.GC_TRACK:
+        return GcTrackMetadata.from_dict(metadata)
 
     model = metadata.get("model")
     if not isinstance(model, Mapping):
@@ -162,13 +185,50 @@ def validate_schema(schema: pa.Schema, kind: ArtifactKind) -> None:
     """Validate Arrow fields and embedded file metadata."""
     metadata = decode_metadata(schema.metadata)
     _check_version_header(metadata, kind)
-    expected = (
-        SAMPLE_SCHEMA
-        if kind is ArtifactKind.SAMPLE
-        else _expected_reference_schema(schema)
-    )
+    if kind is ArtifactKind.SAMPLE:
+        expected = SAMPLE_SCHEMA
+    elif kind is ArtifactKind.GC_TRACK:
+        expected = GC_TRACK_SCHEMA
+    else:
+        expected = _expected_reference_schema(schema)
     _validate_arrow_fields(schema, expected, kind)
     validate_metadata(metadata, kind)
+
+
+def validate_gc_track_table(table: pa.Table) -> GcTrackMetadata:
+    """Validate compact Schema v2.0.0 GC track table, metadata, and count bounds."""
+    metadata = decode_metadata(table.schema.metadata)
+    _check_version_header(metadata, ArtifactKind.GC_TRACK)
+    _validate_arrow_fields(table.schema, GC_TRACK_SCHEMA, ArtifactKind.GC_TRACK)
+    _validate_non_null_columns(table, GC_TRACK_SCHEMA)
+    gc_meta = validate_metadata(metadata, ArtifactKind.GC_TRACK)
+
+    expected_rows = gc_meta.expected_num_bins
+    if table.num_rows != expected_rows:
+        raise SchemaError(
+            f"GC track row count {table.num_rows} is outside expected grid size "
+            f"{expected_rows} for bin_size={gc_meta.bin_size}"
+        )
+    gc_bases = table.column("gc_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    valid_bases = (
+        table.column("valid_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    )
+    if bool(np.any(gc_bases > valid_bases)):
+        raise SchemaError("GC track contains bins where gc_bases > valid_bases")
+    bin_widths = gc_track_bin_widths(gc_meta)
+    if bool(np.any(valid_bases > bin_widths)):
+        raise SchemaError("GC track contains bins where valid_bases > bin width")
+    gc_q_counts = fixed_size_list_to_numpy(
+        table.column("gc_quantile_counts"), NUM_GC_QUANTILES, np.uint32
+    )
+    max_windows = np.maximum(
+        bin_widths.astype(np.int64) - (_GC_SLIDING_WINDOW_BP - 1), 1
+    ).astype(np.uint64)
+    if bool(np.any(gc_q_counts.sum(axis=1, dtype=np.uint64) > max_windows)):
+        raise SchemaError(
+            "GC track contains bins where gc_quantile_counts total exceeds bin window count"
+        )
+    return gc_meta
 
 
 def validate_sample_table(table: pa.Table) -> SampleMetadata:

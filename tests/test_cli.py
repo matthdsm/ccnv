@@ -280,6 +280,7 @@ class TestReferenceSampleExpansion(unittest.TestCase):
             ["-h"],
             ["extract", "-h"],
             ["reference", "-h"],
+            ["ref-gc", "-h"],
             ["ref-qc", "-h"],
             ["predict", "-h"],
         ):
@@ -299,6 +300,7 @@ class TestReferenceSampleExpansion(unittest.TestCase):
             ["extract", "--version"],
             ["extract", "/does/not/exist.bam", "-v"],
             ["reference", "-v"],
+            ["ref-gc", "-v"],
             ["ref-qc", "-v"],
             ["predict", "-v"],
             [

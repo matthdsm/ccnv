@@ -3,10 +3,10 @@ title: QC Reports & MultiQC
 description: MultiQC-compatible stage QC JSON reports, run provenance, SHA-256 checksums, and full schemas
 ---
 
-Every `ccnv` subcommand writes a self-identifying, stage-tagged JSON quality control and provenance report: `<prefix>.ccnv.extract_qc.json`, `<prefix>.ccnv.reference_qc.json` (disable with `--no-qc-report`), `<prefix>.ccnv.ref_qc.json`, or `<prefix>.ccnv.predict_qc.json`. Running with `--loglevel DEBUG` also prints version metadata and resolved parameters to `stderr`.
+Every `ccnv` subcommand writes a self-identifying, stage-tagged JSON quality control and provenance report: `<prefix>.ccnv.extract_qc.json`, `<prefix>.ccnv.reference_qc.json` (disable with `--no-qc-report`), `<prefix>.ccnv.ref_gc_qc.json`, `<prefix>.ccnv.ref_qc.json`, or `<prefix>.ccnv.predict_qc.json`. Running with `--loglevel DEBUG` also prints version metadata and resolved parameters to `stderr`.
 
 :::tip
-**MultiQC Compatibility**: All stage-tagged `ccnv` QC JSON reports (`*.ccnv.extract_qc.json`, `*.ccnv.reference_qc.json`, `*.ccnv.ref_qc.json`, and `*.ccnv.predict_qc.json`) are compatible with MultiQC. Self-identifying filenames prevent collisions on shared sample prefixes and allow MultiQC to automatically discover and aggregate read accounting, fragmentomics, reference verdicts, fetal fraction metrics, and CNV summaries across runs.
+**MultiQC Compatibility**: All stage-tagged `ccnv` QC JSON reports (`*.ccnv.extract_qc.json`, `*.ccnv.reference_qc.json`, `*.ccnv.ref_gc_qc.json`, `*.ccnv.ref_qc.json`, and `*.ccnv.predict_qc.json`) are compatible with MultiQC. Self-identifying filenames prevent collisions on shared sample prefixes and allow MultiQC to automatically discover and aggregate read accounting, fragmentomics, reference verdicts, fetal fraction metrics, and CNV summaries across runs.
 :::
 
 ## Shared `"run"` Provenance & SHA-256 Fingerprints
@@ -123,6 +123,53 @@ Written to `<prefix>.ccnv.extract_qc.json`. Summarizes target-contig read filter
     },
     "outputs": {
       "sample_parquet": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      }
+    }
+  }
+}
+```
+
+## `ref-gc`
+
+Written to `<prefix>.ccnv.ref_gc_qc.json`. Summarizes pre-parsed GC track bin counts, high-`N` masked bin count, mean unmasked GC fraction, contig lengths, and `"run"` fingerprints for `fasta` and `gc_track`.
+
+```json title="<prefix>.ccnv.ref_gc_qc.json" expandable={16}
+{
+  "schema_version": "<string>",
+  "bin_size": "<int>",
+  "contigs": "<int>",
+  "num_bins": "<int>",
+  "valid_bins": "<int>",
+  "masked_bins": "<int>",
+  "mean_gc": "<float | null>",
+  "contig_lengths": {
+    "<contig>": "<int>"
+  },
+  "run": {
+    "tool": "<string>",
+    "version": "<string>",
+    "core_version": "<string>",
+    "schema_version": "<string>",
+    "command": "ref-gc",
+    "parameters": {
+      "<param_name>": "<string | int | float | bool | list | null>"
+    },
+    "argv": ["<string>"],
+    "loglevel": "<string>",
+    "started_at": "<string>",
+    "duration_s": "<float>",
+    "inputs": {
+      "fasta": {
+        "path": "<string>",
+        "size_bytes": "<int>",
+        "sha256": "<string | null>"
+      }
+    },
+    "outputs": {
+      "gc_track": {
         "path": "<string>",
         "size_bytes": "<int>",
         "sha256": "<string | null>"

@@ -632,6 +632,34 @@ class TestProvenanceChecksums(unittest.TestCase):
                 )
                 self.assertEqual(audit_run["outputs"], {})
 
+                nc_fa = root / "nc_genome.fa"
+                nc_fa.write_text(
+                    ">chr1\n" + ("ACGT" * 250) + "\n>chr2\n" + ("GGCC" * 250) + "\n",
+                    encoding="utf-8",
+                )
+                ref_gc_run = self._invoke_run(
+                    runner,
+                    root / "nc_gc.ccnv.ref_gc_qc.json",
+                    [
+                        "ref-gc",
+                        str(nc_fa),
+                        "--prefix",
+                        str(root / "nc_gc"),
+                        "--bin-size",
+                        str(_BIN_SIZE),
+                        "--no-checksum",
+                    ],
+                )
+                self.assertIs(ref_gc_run["parameters"]["checksum"], False)
+                self.assertEqual(
+                    ref_gc_run["inputs"],
+                    {"fasta": _expected_fp(nc_fa, checksum=False)},
+                )
+                self.assertEqual(
+                    ref_gc_run["outputs"],
+                    {"gc_track": _expected_fp(root / "nc_gc.gc.ccnv", checksum=False)},
+                )
+
                 pred_run = self._invoke_run(
                     runner,
                     root / "nc_pred.ccnv.predict_qc.json",

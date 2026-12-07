@@ -17,10 +17,12 @@ _SKIPPED_TIER_TOKENS: frozenset[str] = frozenset(
 _LAZY_ROOT_ALIASES: dict[str, str] = {
     "ccnv.run_extract": "ccnv.extract.run",
     "ccnv.run_reference": "ccnv.reference.run",
+    "ccnv.run_reference_gc": "ccnv.ref_gc.run_reference_gc",
     "ccnv.run_reference_qc": "ccnv.ref_qc.run_reference_qc",
     "ccnv.run_predict": "ccnv.predict.run",
     "run_extract": "ccnv.extract.run",
     "run_reference": "ccnv.reference.run",
+    "run_reference_gc": "ccnv.ref_gc.run_reference_gc",
     "run_reference_qc": "ccnv.ref_qc.run_reference_qc",
     "run_predict": "ccnv.predict.run",
 }

@@ -521,13 +521,17 @@ def write_synthetic_reference(path: Path, table: pa.Table) -> Path:
     return path
 
 
-def write_tiny_fasta(path: Path, contigs: Mapping[str, str]) -> Path:
+def write_tiny_fasta(
+    path: Path, contigs: Mapping[str, str], *, index: bool = False
+) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     for name, seq in contigs.items():
         lines.append(f">{name}")
         lines.extend(seq[i : i + 60] for i in range(0, len(seq), 60))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if index:
+        pysam.faidx(str(path))
     return path
 
 

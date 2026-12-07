@@ -3,7 +3,7 @@ title: CLI Reference
 description: Command-line options, defaults, input requirements, and exit codes
 ---
 
-`ccnv` provides four subcommands: `extract`, `reference`, `ref-qc`, and `predict`. Commands accept `--prefix` and append canonical suffixes automatically; omit file extensions in `--prefix`.
+`ccnv` provides five subcommands: `extract`, `reference`, `ref-gc`, `ref-qc`, and `predict`. Commands accept `--prefix` and append canonical suffixes automatically; omit file extensions in `--prefix`.
 
 Every command accepts `-h`/`--help`, `-v`/`--version`, `--checksum / --no-checksum` (default `--checksum`), and `--loglevel` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`; default `WARNING`; `--loglevel DEBUG` also logs version metadata and resolved parameters to `stderr`). See [Pipeline Architecture](pipeline.md) for stage algorithms and [Outputs](outputs/index.md) (including [QC Reports & MultiQC](outputs/qc-reports.md) and [Visualization](outputs/visualization.md)) for all generated files and schemas.
 
@@ -66,7 +66,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--min-cohort-size` | `10` | Minimum control samples required for the autosomal branch. |
 | `--min-sex-group-size` | `5` | Minimum samples per sex required to build a sex-specific branch. |
 | `--mappability` | unset | Mappability BigWig track (`.bw`/`.bigWig`) for masking and per-sample bias normalization. |
-| `--gc` | unset (or FASTA in flat mode) | GC content track (`.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). Automatically derived from the input FASTA in flat reference mode when omitted. |
+| `--gc` | unset (or FASTA in flat mode) | GC content track (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). Automatically derived from the input FASTA in flat reference mode when omitted. |
 | `--min-mappability` | `0.5` | Minimum bin mappability in `[0, 1]` required to keep a bin unmasked when `--mappability` is provided. |
 | `--qc-report / --no-qc-report` | `--qc-report` | Write the reference QC JSON report and print a QC summary to `stderr`. |
 | `-t`, `--threads` | CPU count | CPU budget for parallel sample loading and reference modeling. |
@@ -74,6 +74,24 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--loglevel` | `WARNING` | Logging verbosity. |
 
 ![ccnv reference command flow metro map](/ccnv/diagrams/cli-reference.svg)
+
+## `ref-gc`
+
+Pre-parse an uncompressed reference FASTA once into a compact, fast-loading `ccnv`-native GC track Parquet (`<prefix>.gc.ccnv`) storing additive per-bin GC base counts, valid base counts, and 8-band 200 bp GC quantile counts. Pass `<prefix>.gc.ccnv` to `--gc` in `ccnv reference` or `ccnv predict` to avoid re-scanning the FASTA across multiple references; tracks coarsen with exact mean GC and N-mask to any integer-multiple bin size (e.g., `5 kb` to `25 kb`, `50 kb`, or `100 kb`). See [GC Track Parquet](outputs/index.md#gc-track-parquet-ref-gc) and [`ref-gc` QC](outputs/qc-reports.md#ref-gc) for generated files.
+
+```console placeholder="FASTA,PREFIX"
+ccnv ref-gc FASTA [--prefix PREFIX] [--bin-size 5000] [options]
+```
+
+| Flag / Argument | Default | Description |
+| --- | --- | --- |
+| `FASTA` | required | Uncompressed reference FASTA (`.fa`/`.fasta`/`.fna`). An accompanying `.fai` index enables parallel per-contig scanning with `--threads > 1`. |
+| `--prefix` | FASTA stem | Output path prefix; writes `PREFIX.gc.ccnv` and `PREFIX.ccnv.ref_gc_qc.json`. |
+| `--bin-size` | `5000` | Base bin width in bases (compatible with exact matches and any integer-multiple coarser bin size). |
+| `--all-contigs` | off | Scan every FASTA contig instead of canonical chromosomes (`1-22`, `X`, `Y`) only. |
+| `-t`, `--threads` | CPU count | Worker threads for parallel per-contig scanning when a `.fai` index is present. |
+| `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
+| `--loglevel` | `WARNING` | Logging verbosity. |
 
 ## `ref-qc`
 
@@ -114,7 +132,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `--mask-repeats` | `3` | Outlier-masking iterations during within-sample normalization. |
 | `--max-blacklist-gap` | `2000000` | Maximum masked gap (bp) bridged within a single segment. |
 | `--mappability` | reference track | Optional mappability BigWig override (`.bw`/`.bigWig`) for prediction normalization. |
-| `--gc` | reference track | Optional GC content track override (`.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). |
+| `--gc` | reference track | Optional GC content track override (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). |
 | `--min-mappability` | `0.5` | Minimum bin mappability in `[0, 1]` required to keep a bin unmasked. |
 | `--fasta` | unset | Reference FASTA (required when `SAMPLE` is CRAM). |
 | `--plot / --no-plot` | `--plot` | Enable or disable the interactive HTML genome viewer ([Visualization](outputs/visualization.md)). |
@@ -132,5 +150,5 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Command completed without error (including `ccnv ref-qc` when the reference usability verdict is `WARN` or `FAIL`). |
-| `1` | Pipeline domain error (`ExtractError`, `ReferenceError`, `ReferenceQCError`, or `PredictError`), such as missing/incompatible inputs, schema validation failures, or mixed single-end/paired-end cohorts. |
+| `1` | Pipeline domain error (`ExtractError`, `CovariateError`, `ReferenceError`, `ReferenceQCError`, or `PredictError`), such as missing/incompatible inputs, schema validation failures, or mixed single-end/paired-end cohorts. |
 | `2` | Command-line usage or argument validation error (such as missing required options or mutually exclusive `--samplesheet` and `--fasta` flags). |

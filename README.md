@@ -6,7 +6,7 @@
 
 Visit the [documentation site](https://matthdsm.github.io/ccnv/) for detailed guides:
 
-- [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 4-stage execution model and coordinate contracts.
+- [Pipeline Architecture](https://matthdsm.github.io/ccnv/pipeline/): 5-stage execution model and coordinate contracts.
 - [Architecture & Call Graphs](https://matthdsm.github.io/ccnv/architecture/): Package tier hierarchy and stage-level call-graph DAGs.
 - [CLI Reference](https://matthdsm.github.io/ccnv/cli/): Flag specification, defaults, inputs, and exit codes.
 - [Outputs & Visualization](https://matthdsm.github.io/ccnv/outputs/): Canonical reference for Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, interactive HTML genome viewer, and bundled gene track provenance.
@@ -77,11 +77,17 @@ Nextflow [modules](https://nf-co.re/modules) and a reference building [subworkfl
 ccnv extract sample.bam --prefix sample --bin-size 5000
 ```
 
+- Pre-parse a reference FASTA once into a fast-loading GC track (`.gc.ccnv`) reusable across multiple references
+
+```console
+ccnv ref-gc genome.fa --prefix genome --bin-size 5000
+```
+
 - Build a germline reference model from a cohort samplesheet or build a flat uniform-depth germline reference from a FASTA
 
 ```
 # cohort
-ccnv reference -s cohort.yaml --prefix reference --bin-size 5000 --gc genome.fa --mappability mappability.bw (--mode prenatal)
+ccnv reference -s cohort.yaml --prefix reference --bin-size 5000 --gc genome.gc.ccnv --mappability mappability.bw (--mode prenatal)
 
 # fasta 
 ccnv reference --fasta genome.fa --prefix reference --bin-size 5000 --mappability mappability.bw
@@ -115,9 +121,10 @@ WGS read depth fluctuates across chromosomes even in diploid samples: GC-rich an
 
 1. **`ccnv extract` — Alignment Streaming & Fragment Profiling**: Reads a `BAM` or `CRAM` file in a compact `.ccnv` Parquet file alongside `<prefix>.ccnv.extract_qc.json`
 
-2. **`ccnv reference` — Cohort Modeling & Baseline Construction**: Builds a reusable `.ccnv` reference from control `.ccnv` files listed in a YAML or JSON samplesheet. It scales library depths across `1 Mb` blocks using median ratios (so an unexpected trisomy in a control cannot skew total depth), masks gap-heavy (`N`-rich) and low-mappability bins from optional `FASTA` and BigWig tracks, and regresses out GC, mappability, and fragment-length biases without dropping zero-count bins. It then separates `autosomal`, `female_sex`, and `male_sex` branches from X/Y dosage (setting sex-chromosome outliers aside), captures cohort batch waves via PCA, links each bin to off-chromosome prototype sets, and splits random low-coverage Poisson noise from repeatable biological variability so the model works across sequencing depths. Without a control cohort, `--fasta` builds a sequence-only flat germline reference, and reference diagnostics plus run provenance are written to `<prefix>.ccnv.reference_qc.json` unless `--no-qc-report` is set.
-3. **`ccnv ref-qc` — Reference Usability Audit**: Audits a reference `.ccnv` model before use by checking unmasked bin counts, prototype distance distributions across branches, and male `chrY` coverage. It writes structured diagnostics and run provenance to `<prefix>.ccnv.ref_qc.json` and logs a `PASS`, `WARN`, or `FAIL` verdict (`--fasta` references report `WARN` because empirical cohort noise estimates are missing).
-4. **`ccnv predict` — Projection, Segmentation & Event Calling**: Normalizes a test sample (`.ccnv`, `BAM`, or `CRAM`) using outlier-resistant regression onto the reference PCA waves so large CNVs or trisomies cannot pull the baseline, then computes `log2` ratios and per-bin precision weights against off-chromosome prototypes while iteratively masking extreme regions. Chromosomes are split across large unmappable gaps such as centromeres (`> 2 Mb` by default) so calls never bridge chromosome arms, segmented via linear-time PELT change-point detection, and scored with both autocorrelation-adjusted Z-scores and integer copy-number likelihoods (`CN = 0, 1, 2, 3, 4+`), resolving homozygous deletions (`CN = 0`) down to `0.1x` coverage as well as high-depth `30x+` WGS. Outputs include bgzipped/indexed `BED` and `VCF` files, `<prefix>.ccnv.predict_qc.json`, and a self-contained offline HTML genome plot (`<prefix>_plot.html`) with a collapsible aberrations table and TSV export.
+2. **`ccnv ref-gc` — Fast Reusable GC Track Preparation**: Pre-parses a reference `FASTA` once (in parallel when a `.fai` index is present) into a compact `.gc.ccnv` Parquet file storing additive per-bin GC, valid-base, and 200 bp quantile counts alongside `<prefix>.ccnv.ref_gc_qc.json`, avoiding repeated FASTA scans across multiple `reference` or `predict` runs at native or integer-multiple bin sizes.
+3. **`ccnv reference` — Cohort Modeling & Baseline Construction**: Builds a reusable `.ccnv` reference from control `.ccnv` files listed in a YAML or JSON samplesheet. It scales library depths across `1 Mb` blocks using median ratios (so an unexpected trisomy in a control cannot skew total depth), masks gap-heavy (`N`-rich) and low-mappability bins from optional `FASTA` (or `.gc.ccnv`) and BigWig tracks, and regresses out GC, mappability, and fragment-length biases without dropping zero-count bins. It then separates `autosomal`, `female_sex`, and `male_sex` branches from X/Y dosage (setting sex-chromosome outliers aside), captures cohort batch waves via PCA, links each bin to off-chromosome prototype sets, and splits random low-coverage Poisson noise from repeatable biological variability so the model works across sequencing depths. Without a control cohort, `--fasta` builds a sequence-only flat germline reference, and reference diagnostics plus run provenance are written to `<prefix>.ccnv.reference_qc.json` unless `--no-qc-report` is set.
+4. **`ccnv ref-qc` — Reference Usability Audit**: Audits a reference `.ccnv` model before use by checking unmasked bin counts, prototype distance distributions across branches, and male `chrY` coverage. It writes structured diagnostics and run provenance to `<prefix>.ccnv.ref_qc.json` and logs a `PASS`, `WARN`, or `FAIL` verdict (`--fasta` references report `WARN` because empirical cohort noise estimates are missing).
+5. **`ccnv predict` — Projection, Segmentation & Event Calling**: Normalizes a test sample (`.ccnv`, `BAM`, or `CRAM`) using outlier-resistant regression onto the reference PCA waves so large CNVs or trisomies cannot pull the baseline, then computes `log2` ratios and per-bin precision weights against off-chromosome prototypes while iteratively masking extreme regions. Chromosomes are split across large unmappable gaps such as centromeres (`> 2 Mb` by default) so calls never bridge chromosome arms, segmented via linear-time PELT change-point detection, and scored with both autocorrelation-adjusted Z-scores and integer copy-number likelihoods (`CN = 0, 1, 2, 3, 4+`), resolving homozygous deletions (`CN = 0`) down to `0.1x` coverage as well as high-depth `30x+` WGS. Outputs include bgzipped/indexed `BED` and `VCF` files, `<prefix>.ccnv.predict_qc.json`, and a self-contained offline HTML genome plot (`<prefix>_plot.html`) with a collapsible aberrations table and TSV export.
 
 ## Development & Verification
 

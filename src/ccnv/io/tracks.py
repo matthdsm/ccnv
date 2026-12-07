@@ -13,23 +13,28 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Final, overload
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
 from numpy.typing import NDArray
 
 from ccnv._core import (
     read_fasta_contigs_core,
     scan_bigwig_means,
-    scan_fasta_gc_quantiles,
+    scan_fasta_gc_counts,
 )
+from ccnv.io.parquet import read_gc_track_parquet
 from ccnv.models import (
+    NUM_GC_QUANTILES,
     ContigLookup,
     CovariateError,
     Cytoband,
     ExtractError,
     ReferenceError,
+    SchemaError,
+    fixed_size_list_to_numpy,
     is_canonical_contig,
     natural_sort_key,
     select_layout,
@@ -39,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "BUNDLED_HG38_CYTOBANDS_RESOURCE",
+    "counts_to_gc_arrays",
     "load_cytobands_track",
     "load_default_cytobands_track",
     "load_gc_track",
@@ -50,6 +56,7 @@ BUNDLED_HG38_CYTOBANDS_RESOURCE: Final[str] = "cytoBand_hg38.gz"
 
 _MAX_N_FRACTION: Final[float] = 0.5
 
+_CCNV_SUFFIXES: Final[frozenset[str]] = frozenset({".ccnv"})
 _FASTA_SUFFIXES: Final[frozenset[str]] = frozenset({".fa", ".fasta", ".fna"})
 _BIGWIG_SUFFIXES: Final[frozenset[str]] = frozenset({".bw", ".bigwig"})
 _BED_SUFFIXES: Final[frozenset[str]] = frozenset({".bed", ".bedgraph", ".tsv", ".txt"})
@@ -72,7 +79,6 @@ def _ensure_uncompressed_file(
     missing_msg: str,
     compressed_exc: type[Exception] = CovariateError,
     missing_exc: type[Exception] | None = None,
-    resolve_path: bool = False,
 ) -> Path:
     """Verify ``path`` exists as an uncompressed regular file."""
     expanded = Path(path).expanduser()
@@ -82,12 +88,11 @@ def _ensure_uncompressed_file(
         or resolved.suffix.lower() in _GZ_SUFFIXES
     ):
         raise compressed_exc(compressed_msg)
-    target = resolved if resolve_path else expanded
-    if not target.is_file():
-        raise (missing_exc or compressed_exc)(missing_msg.format(path=target))
-    if _has_gzip_magic(target):
+    if not expanded.is_file():
+        raise (missing_exc or compressed_exc)(missing_msg.format(path=expanded))
+    if _has_gzip_magic(expanded):
         raise compressed_exc(compressed_msg)
-    return target
+    return expanded
 
 
 def _bin_weighted_mean(
@@ -336,6 +341,64 @@ def load_mappability_track(
     return values
 
 
+@overload
+def counts_to_gc_arrays(
+    gc_bases: NDArray[np.unsignedinteger],
+    valid_bases: NDArray[np.unsignedinteger],
+    gc_quantile_counts: NDArray[np.unsignedinteger],
+    bin_lengths: NDArray[np.integer],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float32]]: ...
+
+
+@overload
+def counts_to_gc_arrays(
+    gc_bases: NDArray[np.unsignedinteger],
+    valid_bases: NDArray[np.unsignedinteger],
+    gc_quantile_counts: None,
+    bin_lengths: NDArray[np.integer],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], None]: ...
+
+
+def counts_to_gc_arrays(
+    gc_bases: NDArray[np.unsignedinteger],
+    valid_bases: NDArray[np.unsignedinteger],
+    gc_quantile_counts: NDArray[np.unsignedinteger] | None,
+    bin_lengths: NDArray[np.integer],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float32] | None]:
+    """Convert per-bin additive GC, valid-base, and optional quantile counts to (gc, n_mask, gc_quantiles)."""
+    n_bins = int(gc_bases.size)
+    if n_bins == 0:
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.bool_),
+            (
+                np.empty((0, NUM_GC_QUANTILES), dtype=np.float32)
+                if gc_quantile_counts is not None
+                else None
+            ),
+        )
+    gb = np.asarray(gc_bases, dtype=np.float64)
+    vb = np.asarray(valid_bases, dtype=np.float64)
+    bl = np.maximum(np.asarray(bin_lengths, dtype=np.float64), 1.0)
+    n_frac = np.maximum(bl - vb, 0.0) / bl
+    has_valid = vb > 0.0
+    gc_raw = np.full(n_bins, np.nan, dtype=np.float64)
+    gc_raw[has_valid] = gb[has_valid] / vb[has_valid]
+    n_mask: NDArray[np.bool_] = (~np.isfinite(gc_raw)) | (n_frac > _MAX_N_FRACTION)
+    gc_raw[n_mask] = np.nan
+
+    if gc_quantile_counts is None:
+        return gc_raw, n_mask, None
+
+    q_f64 = np.asarray(gc_quantile_counts, dtype=np.float64)
+    q_total = np.sum(q_f64, axis=1, keepdims=True)
+    gc_q = np.zeros((n_bins, NUM_GC_QUANTILES), dtype=np.float32)
+    has_q = q_total[:, 0] > 0.0
+    if np.any(has_q):
+        gc_q[has_q] = (q_f64[has_q] / q_total[has_q]).astype(np.float32)
+    return gc_raw, n_mask, gc_q
+
+
 def _compute_fasta_gc(
     path: Path,
     contigs: Sequence[str],
@@ -353,36 +416,139 @@ def _compute_fasta_gc(
     )
 
     specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
-    gc_core, n_frac_core, gc_q_core = scan_fasta_gc_quantiles(
-        str(fasta), specs, bin_size
-    )
-    if starts.size == 0:
-        return (
-            np.empty(0, dtype=np.float64),
-            np.empty(0, dtype=np.bool_),
-            np.empty((0, 8), dtype=np.float32),
-        )
+    gb_core, vb_core, gqc_core = scan_fasta_gc_counts(str(fasta), specs, bin_size)
 
     if len(placements) == 1 and placements[0][2] is None:
-        gc_raw = gc_core.astype(np.float64)
-        n_frac = n_frac_core
-        gc_q_out = np.nan_to_num(gc_q_core, nan=0.0).astype(np.float32, copy=False)
+        gb_out = gb_core
+        vb_out = vb_core
+        gqc_out = gqc_core
     else:
-        gc_raw = np.empty(starts.size, dtype=np.float64)
-        n_frac = np.empty(starts.size, dtype=np.float32)
-        gc_q_out = np.empty((starts.size, gc_q_core.shape[1]), dtype=np.float32)
+        gb_out = np.empty(starts.size, dtype=np.uint32)
+        vb_out = np.empty(starts.size, dtype=np.uint32)
+        gqc_out = np.empty((starts.size, NUM_GC_QUANTILES), dtype=np.uint32)
         for dst_slice, src_slice, bin_idx in placements:
-            c_gc = gc_core[src_slice]
-            c_nf = n_frac_core[src_slice]
-            c_gq = gc_q_core[src_slice]
-            gc_raw[dst_slice] = c_gc if bin_idx is None else c_gc[bin_idx]
-            n_frac[dst_slice] = c_nf if bin_idx is None else c_nf[bin_idx]
-            gc_q_out[dst_slice] = c_gq if bin_idx is None else c_gq[bin_idx]
-        gc_q_out = np.nan_to_num(gc_q_out, nan=0.0).astype(np.float32, copy=False)
+            c_gb = gb_core[src_slice]
+            c_vb = vb_core[src_slice]
+            c_gqc = gqc_core[src_slice]
+            gb_out[dst_slice] = c_gb if bin_idx is None else c_gb[bin_idx]
+            vb_out[dst_slice] = c_vb if bin_idx is None else c_vb[bin_idx]
+            gqc_out[dst_slice] = c_gqc if bin_idx is None else c_gqc[bin_idx]
 
-    n_mask: NDArray[np.bool_] = (~np.isfinite(gc_raw)) | (n_frac > _MAX_N_FRACTION)
-    gc_raw[n_mask] = np.nan
-    return gc_raw, n_mask, gc_q_out
+    return counts_to_gc_arrays(gb_out, vb_out, gqc_out, ends - starts)
+
+
+def _load_ccnv_gc(
+    path: Path,
+    contigs: Sequence[str],
+    starts: NDArray[np.int64],
+    ends: NDArray[np.int64],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float32]]:
+    """Load pre-parsed ccnv GC track Parquet with exact or integer-multiple coarsening."""
+    resolved = path.expanduser()
+    if not resolved.is_file():
+        raise CovariateError(f"GC track file not found: {resolved}")
+
+    specs, target_bin_size, placements = _extract_contig_grid(contigs, starts, ends)
+    try:
+        table, meta = read_gc_track_parquet(resolved)
+    except (SchemaError, pa.ArrowException, OSError) as error:
+        raise CovariateError(
+            f"failed to read ccnv GC track {resolved}: {error}"
+        ) from error
+
+    if starts.size == 0:
+        return counts_to_gc_arrays(
+            np.empty(0, dtype=np.uint64),
+            np.empty(0, dtype=np.uint64),
+            np.empty((0, NUM_GC_QUANTILES), dtype=np.uint64),
+            np.empty(0, dtype=np.int64),
+        )
+
+    lookup = ContigLookup.from_names(meta.contig_order)
+    resolved_entries: list[tuple[str, int, str, slice, NDArray[np.intp] | None]] = []
+    for (cname, req_len), (dst_slice, _, bin_idx) in zip(
+        specs, placements, strict=True
+    ):
+        track_cname = lookup.resolve(cname)
+        if track_cname is not None:
+            resolved_entries.append((cname, req_len, track_cname, dst_slice, bin_idx))
+
+    if not resolved_entries:
+        raise CovariateError(f"GC track {resolved} contains none of the target contigs")
+
+    single_bin_full_grid = all(
+        dst_slice.stop - dst_slice.start == 1 and bin_idx is None
+        for dst_slice, _, bin_idx in placements
+    ) and all(
+        req_len == meta.contig_lengths[track_cname]
+        for _, req_len, track_cname, _, _ in resolved_entries
+    )
+
+    factor = 0
+    if not single_bin_full_grid:
+        if target_bin_size < meta.bin_size:
+            raise CovariateError(
+                f"cannot upsample GC track {resolved} from {meta.bin_size} bp to finer "
+                f"{target_bin_size} bp; regenerate with --bin-size <= {target_bin_size} "
+                "or pass the FASTA directly"
+            )
+        if target_bin_size % meta.bin_size != 0:
+            raise CovariateError(
+                f"target bin size {target_bin_size} bp is not an integer multiple of "
+                f"GC track {resolved} bin size {meta.bin_size} bp; regenerate with a "
+                "compatible --bin-size or pass the FASTA directly"
+            )
+        factor = target_bin_size // meta.bin_size
+
+    src_gb = table.column("gc_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    src_vb = table.column("valid_bases").combine_chunks().to_numpy(zero_copy_only=False)
+    src_gqc = fixed_size_list_to_numpy(
+        table.column("gc_quantile_counts"), NUM_GC_QUANTILES, np.uint32
+    )
+
+    contig_offsets: dict[str, int] = {}
+    offset = 0
+    for c_name in meta.contig_order:
+        contig_offsets[c_name] = offset
+        offset += (meta.contig_lengths[c_name] + meta.bin_size - 1) // meta.bin_size
+
+    out_gb = np.zeros(starts.size, dtype=np.uint64)
+    out_vb = np.zeros(starts.size, dtype=np.uint64)
+    out_gqc = np.zeros((starts.size, NUM_GC_QUANTILES), dtype=np.uint64)
+
+    for cname, req_len, track_cname, dst_slice, bin_idx in resolved_entries:
+        row_s = contig_offsets[track_cname]
+        track_len = meta.contig_lengths[track_cname]
+        if req_len > track_len or (
+            req_len < track_len and req_len % meta.bin_size != 0
+        ):
+            raise CovariateError(
+                f"GC track {resolved} contig {track_cname!r} length {track_len} "
+                f"is incompatible with target contig {cname!r} length {req_len}"
+            )
+        n_src_needed = (req_len + meta.bin_size - 1) // meta.bin_size
+        c_gb = src_gb[row_s : row_s + n_src_needed]
+        c_vb = src_vb[row_s : row_s + n_src_needed]
+        c_gqc = src_gqc[row_s : row_s + n_src_needed]
+        if single_bin_full_grid:
+            out_gb[dst_slice] = np.sum(c_gb, dtype=np.uint64)
+            out_vb[dst_slice] = np.sum(c_vb, dtype=np.uint64)
+            out_gqc[dst_slice] = np.sum(c_gqc, axis=0, dtype=np.uint64)
+            continue
+        if factor == 1:
+            t_gb = c_gb
+            t_vb = c_vb
+            t_gqc = c_gqc
+        else:
+            r_idx = np.arange(0, n_src_needed, factor, dtype=np.int64)
+            t_gb = np.add.reduceat(c_gb, r_idx, dtype=np.uint64)
+            t_vb = np.add.reduceat(c_vb, r_idx, dtype=np.uint64)
+            t_gqc = np.add.reduceat(c_gqc, r_idx, axis=0, dtype=np.uint64)
+        out_gb[dst_slice] = t_gb if bin_idx is None else t_gb[bin_idx]
+        out_vb[dst_slice] = t_vb if bin_idx is None else t_vb[bin_idx]
+        out_gqc[dst_slice] = t_gqc if bin_idx is None else t_gqc[bin_idx]
+
+    return counts_to_gc_arrays(out_gb, out_vb, out_gqc, ends - starts)
 
 
 def _load_bed_gc(
@@ -499,7 +665,7 @@ def _load_bed_gc(
 
 
 def _classify_gc_source(path: Path) -> str:
-    """Identify whether a GC track path is FASTA, BigWig, or BED/TSV."""
+    """Identify whether a GC track path is ccnv Parquet, FASTA, BigWig, or BED/TSV."""
     suffixes = [s.lower() for s in path.suffixes]
     if not suffixes:
         return "bed"
@@ -515,11 +681,19 @@ def _classify_gc_source(path: Path) -> str:
             raise CovariateError(
                 f"compressed BigWig GC track {path} is not supported; decompress first"
             )
+        if len(suffixes) >= 2 and suffixes[-2] in _CCNV_SUFFIXES:
+            raise CovariateError(
+                f"compressed ccnv GC track {path} is not supported; "
+                "pass the uncompressed .gc.ccnv Parquet file directly"
+            )
         raise CovariateError(
             f"unsupported GC track extension for {path}; "
-            "expected BigWig (.bw/.bigWig), BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+            "expected ccnv GC track (.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), "
+            "BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
         )
     effective = suffixes[-1]
+    if effective in _CCNV_SUFFIXES:
+        return "ccnv"
     if effective in _FASTA_SUFFIXES:
         return "fasta"
     if effective in _BIGWIG_SUFFIXES:
@@ -528,7 +702,8 @@ def _classify_gc_source(path: Path) -> str:
         return "bed"
     raise CovariateError(
         f"unsupported GC track extension for {path}; "
-        "expected BigWig (.bw/.bigWig), BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+        "expected ccnv GC track (.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), "
+        "BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
     )
 
 
@@ -541,7 +716,9 @@ def load_gc_track(
     """Load per-bin GC content in [0, 1], N-base mask, and optional FASTA GC quantiles."""
     kind = _classify_gc_source(path)
     gc_quantiles: NDArray[np.float32] | None = None
-    if kind == "fasta":
+    if kind == "ccnv":
+        gc, n_mask, gc_quantiles = _load_ccnv_gc(path, contigs, starts, ends)
+    elif kind == "fasta":
         gc, n_mask, gc_quantiles = _compute_fasta_gc(path, contigs, starts, ends)
     elif kind == "bigwig":
         gc = _load_bigwig_intervals(path, contigs, starts, ends, label="GC")
@@ -751,7 +928,6 @@ def read_fasta_contigs(
         ),
         missing_msg="FASTA not found: {path}",
         missing_exc=ReferenceError,
-        resolve_path=True,
     )
     try:
         pairs = read_fasta_contigs_core(str(fasta))
