@@ -167,7 +167,7 @@ def run(config: ReferenceConfig) -> Path:
                 run=resolve_run_metadata(
                     "reference",
                     config,
-                    exclude=("entries", "cohort_qc_thresholds"),
+                    exclude=("entries",),
                     inputs=inputs_fp,
                     outputs=outputs_fp,
                     started_at=started_at,
@@ -268,6 +268,7 @@ def _apply_cohort_screening(
                 keep_mask,
                 max_batch_memory_mb=config.max_batch_memory_mb,
                 scratch_dir=scratch_dir,
+                threads=config.threads,
             )
             if config.entries and len(config.entries) == screening.input_sample_count:
                 config = replace(

@@ -852,12 +852,55 @@ def rebin_cohort(cohort: Cohort, target_bin_size: int) -> Cohort:
     )
 
 
+def _recompute_frag_covariates_from_paths(
+    paths: Sequence[Path],
+    n_bins: int,
+    bin_size: int,
+    *,
+    threads: int = 1,
+) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
+    """Stream retained sample Parquet files to recompute paired-end fragment covariates."""
+    sum_count = np.zeros(n_bins, dtype=np.float64)
+    sum_paired = np.zeros(n_bins, dtype=np.float64)
+    sum_flen = np.zeros(n_bins, dtype=np.float64)
+    sum_ep = np.zeros(n_bins, dtype=np.float64)
+    workers = max(1, min(threads, len(paths)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending: deque[Future[_StreamedSample]] = deque(
+            pool.submit(_read_and_extract_sample, idx, paths[idx], bin_size)
+            for idx in range(min(len(paths), 2 * workers))
+        )
+        next_idx = len(pending)
+        while pending:
+            sample = pending.popleft().result()
+            sum_count += sample.count
+            sum_paired += sample.paired_count
+            sum_flen += sample.frag_len_sum
+            sum_ep += sample.endpoint_count
+            if next_idx < len(paths):
+                pending.append(
+                    pool.submit(
+                        _read_and_extract_sample, next_idx, paths[next_idx], bin_size
+                    )
+                )
+                next_idx += 1
+    return _finalize_frag_covariates(
+        sum_count,
+        sum_paired,
+        sum_flen,
+        sum_ep,
+        is_paired=bool(np.any(sum_paired > 0.0)),
+    )
+
+
 def subset_cohort(
     cohort: Cohort,
     keep_mask: NDArray[np.bool_],
     *,
     max_batch_memory_mb: int = 256,
     scratch_dir: Path | None = None,
+    threads: int = 1,
+    recompute_frag_covariates: bool = True,
 ) -> Cohort:
     """Return a Cohort restricted to samples where keep_mask is True."""
     n_bins, n_samples = cohort.counts.shape
@@ -892,23 +935,32 @@ def subset_cohort(
         else cohort.in_memory_tables
     )
 
-    ref_frag_len = cohort.ref_frag_len
-    ref_ep_rate = cohort.ref_ep_rate
-    if len(sub_tables) == keep_idx.size and (
-        ref_frag_len is not None or ref_ep_rate is not None
+    ref_frag_len: NDArray[np.float32] | None = None
+    ref_ep_rate: NDArray[np.float32] | None = None
+    if recompute_frag_covariates and (
+        cohort.ref_frag_len is not None or cohort.ref_ep_rate is not None
     ):
-        sum_count = np.zeros(n_bins, dtype=np.float64)
-        sum_paired = np.zeros(n_bins, dtype=np.float64)
-        sum_flen = np.zeros(n_bins, dtype=np.float64)
-        sum_ep = np.zeros(n_bins, dtype=np.float64)
-        for bufs in sub_tables:
-            sum_count += bufs.count
-            sum_paired += bufs.paired_count
-            sum_flen += bufs.frag_len_sum
-            sum_ep += bufs.endpoint_count
-        ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
-            sum_count, sum_paired, sum_flen, sum_ep, is_paired=True
-        )
+        if len(sub_tables) == keep_idx.size:
+            sum_count = np.zeros(n_bins, dtype=np.float64)
+            sum_paired = np.zeros(n_bins, dtype=np.float64)
+            sum_flen = np.zeros(n_bins, dtype=np.float64)
+            sum_ep = np.zeros(n_bins, dtype=np.float64)
+            for bufs in sub_tables:
+                sum_count += bufs.count
+                sum_paired += bufs.paired_count
+                sum_flen += bufs.frag_len_sum
+                sum_ep += bufs.endpoint_count
+            ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
+                sum_count,
+                sum_paired,
+                sum_flen,
+                sum_ep,
+                is_paired=bool(np.any(sum_paired > 0.0)),
+            )
+        elif len(sub_paths) == keep_idx.size:
+            ref_frag_len, ref_ep_rate = _recompute_frag_covariates_from_paths(
+                sub_paths, n_bins, cohort.bin_size, threads=threads
+            )
 
     return replace(
         cohort,

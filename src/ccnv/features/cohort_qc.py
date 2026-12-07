@@ -251,7 +251,11 @@ class _GcStratumSummary:
     strata_ids: NDArray[np.intp]
     counts: NDArray[np.float64]
     exposure: NDArray[np.float64]
+    bins: NDArray[np.int64]
+    gc_mean: NDArray[np.float64]
     contig_exposure: NDArray[np.float64]
+    contig_bins: NDArray[np.int64]
+    contig_counts: NDArray[np.float64] | None
 
 
 def _accumulate_autosomal_summaries(
@@ -260,7 +264,10 @@ def _accumulate_autosomal_summaries(
     auto_contig_codes: NDArray[np.intp],
     n_auto_contigs: int,
     exposure_auto: NDArray[np.float64],
+    gc_auto: NDArray[np.float64] | None,
     gc_strata: tuple[NDArray[np.intp], int] | None,
+    *,
+    max_batch_memory_mb: int = 256,
 ) -> tuple[
     NDArray[np.float64],
     NDArray[np.float64],
@@ -273,43 +280,74 @@ def _accumulate_autosomal_summaries(
     strata_ids: NDArray[np.intp] | None = None
     n_strata = 0
     stratum_counts: NDArray[np.float64] | None = None
+    contig_stratum_counts: NDArray[np.float64] | None = None
     if gc_strata is not None:
         strata_ids, n_strata = gc_strata
         stratum_counts = np.zeros((n_strata, n_samples), dtype=np.float64)
+        loco_budget = min(64, max(1, max_batch_memory_mb // 4)) * 1024 * 1024
+        if n_auto_contigs * n_strata * n_samples * 8 <= loco_budget:
+            contig_stratum_counts = np.zeros(
+                (n_auto_contigs, n_strata, n_samples), dtype=np.float64
+            )
 
-    step = max(1024, (32 * 1024 * 1024) // max(n_samples * 8, 1))
+    acc_budget = min(32, max(1, max_batch_memory_mb // 4)) * 1024 * 1024
+    step = max(64, acc_budget // max(n_samples * 16, 1))
     for r0 in range(0, n_auto, step):
         r1 = min(r0 + step, n_auto)
         block = np.asarray(_slice_count_rows(counts, auto_idx[r0:r1]), dtype=np.float64)
         c_chunk = auto_contig_codes[r0:r1]
         u_c = np.unique(c_chunk)
         if u_c.size == 1:
-            contig_sums[int(u_c[0])] += np.sum(block, axis=0, dtype=np.float64)
+            ci = int(u_c[0])
+            contig_sums[ci] += np.sum(block, axis=0, dtype=np.float64)
+            if strata_ids is not None and stratum_counts is not None:
+                s_chunk = strata_ids[r0:r1]
+                for b in range(n_strata):
+                    in_b = s_chunk == b
+                    if np.any(in_b):
+                        s_sum = np.sum(block[in_b], axis=0, dtype=np.float64)
+                        stratum_counts[b] += s_sum
+                        if contig_stratum_counts is not None:
+                            contig_stratum_counts[ci, b] += s_sum
         else:
-            for ci in u_c:
-                contig_sums[int(ci)] += np.sum(
-                    block[c_chunk == ci], axis=0, dtype=np.float64
-                )
-        if strata_ids is not None and stratum_counts is not None:
-            s_chunk = strata_ids[r0:r1]
-            for b in range(n_strata):
-                in_b = s_chunk == b
-                if np.any(in_b):
-                    stratum_counts[b] += np.sum(block[in_b], axis=0, dtype=np.float64)
+            s_chunk_m = strata_ids[r0:r1] if strata_ids is not None else None
+            for c_val in u_c:
+                ci = int(c_val)
+                in_c = c_chunk == ci
+                contig_sums[ci] += np.sum(block[in_c], axis=0, dtype=np.float64)
+                if s_chunk_m is not None and stratum_counts is not None:
+                    for b in range(n_strata):
+                        in_cb = in_c & (s_chunk_m == b)
+                        if np.any(in_cb):
+                            s_sum = np.sum(block[in_cb], axis=0, dtype=np.float64)
+                            stratum_counts[b] += s_sum
+                            if contig_stratum_counts is not None:
+                                contig_stratum_counts[ci, b] += s_sum
 
     auto_totals = np.sum(contig_sums, axis=0)
-    if strata_ids is None or stratum_counts is None:
+    if strata_ids is None or stratum_counts is None or gc_auto is None:
         return contig_sums, auto_totals, None
 
     valid_s = strata_ids >= 0
+    stratum_bins = np.bincount(strata_ids[valid_s], minlength=n_strata).astype(np.int64)
     stratum_exp = np.bincount(
         strata_ids[valid_s], weights=exposure_auto[valid_s], minlength=n_strata
+    ).astype(np.float64)
+    stratum_gc_mean = (
+        np.bincount(strata_ids[valid_s], weights=gc_auto[valid_s], minlength=n_strata)
+        / np.maximum(stratum_bins, 1)
     ).astype(np.float64)
     contig_stratum_exp = np.zeros((n_auto_contigs, n_strata), dtype=np.float64)
     np.add.at(
         contig_stratum_exp,
         (auto_contig_codes[valid_s], strata_ids[valid_s]),
         exposure_auto[valid_s],
+    )
+    contig_stratum_bins = np.zeros((n_auto_contigs, n_strata), dtype=np.int64)
+    np.add.at(
+        contig_stratum_bins,
+        (auto_contig_codes[valid_s], strata_ids[valid_s]),
+        1,
     )
     return (
         contig_sums,
@@ -318,51 +356,144 @@ def _accumulate_autosomal_summaries(
             strata_ids=strata_ids,
             counts=stratum_counts,
             exposure=stratum_exp,
+            bins=stratum_bins,
+            gc_mean=stratum_gc_mean,
             contig_exposure=contig_stratum_exp,
+            contig_bins=contig_stratum_bins,
+            contig_counts=contig_stratum_counts,
         ),
     )
 
 
 def _compute_autosomal_rel_ratios(
     contig_sums: NDArray[np.float64],
-    auto_totals: NDArray[np.float64],
+    contig_has_baseline: NDArray[np.bool_],
     base_mask: NDArray[np.bool_],
     gc_summary: _GcStratumSummary | None,
-) -> tuple[NDArray[np.float64], tuple[NDArray[np.intp], NDArray[np.float64]] | None]:
-    """Compute GC-detrended (or exposure-normalized fallback) per-autosome relative ratios."""
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.bool_],
+    tuple[NDArray[np.intp], NDArray[np.float64]] | None,
+]:
+    """Compute LOCO GC-detrended (or fraction fallback) per-autosome relative ratios."""
+    n_contigs, n_samples = contig_sums.shape
     if gc_summary is not None:
+        n_strata = int(gc_summary.counts.shape[0])
         stratum_rates = gc_summary.counts / np.maximum(
             gc_summary.exposure[:, np.newaxis], 1e-12
         )
         med_stratum_rate = np.median(stratum_rates[:, base_mask], axis=1)
-        pos_s = med_stratum_rate > 0.0
-        if int(np.count_nonzero(pos_s)) >= 2:
-            rel_yield = np.where(
-                pos_s[:, np.newaxis],
-                stratum_rates / np.maximum(med_stratum_rate[:, np.newaxis], 1e-12),
-                1.0,
-            )
-            sample_med_y = np.median(rel_yield[pos_s], axis=0)
-            gc_factor = rel_yield / np.maximum(sample_med_y[np.newaxis, :], 1e-12)
-            weighted_exp = (
-                gc_summary.contig_exposure[:, pos_s]
-                * med_stratum_rate[np.newaxis, pos_s]
-            )
-            expected = weighted_exp @ gc_factor[pos_s]
-            raw_r = np.where(
-                expected > 0.0, contig_sums / np.maximum(expected, 1e-12), 0.0
-            )
-            sample_med_r = np.median(raw_r, axis=0)
-            norm_r = raw_r / np.maximum(sample_med_r[np.newaxis, :], 1e-12)
-            contig_med = np.median(norm_r[:, base_mask], axis=1)
-            return norm_r / np.maximum(contig_med[:, np.newaxis], 1e-12), (
-                gc_summary.strata_ids,
-                gc_factor,
-            )
+        pos_global = med_stratum_rate > 0.0
+        if int(np.count_nonzero(pos_global)) >= 2:
+            expected = np.zeros((n_contigs, n_samples), dtype=np.float64)
+            loco_supported = 0
+            for c in np.flatnonzero(contig_has_baseline):
+                ci = int(c)
+                other_bins = gc_summary.bins - gc_summary.contig_bins[ci]
+                other_exp = gc_summary.exposure - gc_summary.contig_exposure[ci]
+                other_counts = (
+                    gc_summary.counts - gc_summary.contig_counts[ci]
+                    if gc_summary.contig_counts is not None
+                    else gc_summary.counts
+                )
+                valid_other = (other_bins >= _MIN_GC_STRATUM_BINS) & (other_exp > 0.0)
+                if int(np.count_nonzero(valid_other)) >= 2:
+                    other_rates = np.where(
+                        valid_other[:, np.newaxis],
+                        other_counts / np.maximum(other_exp[:, np.newaxis], 1e-12),
+                        0.0,
+                    )
+                    other_med = np.median(other_rates[:, base_mask], axis=1)
+                    pos_other = valid_other & (other_med > 0.0)
+                else:
+                    other_rates = np.zeros((n_strata, n_samples), dtype=np.float64)
+                    other_med = np.zeros(n_strata, dtype=np.float64)
+                    pos_other = np.zeros(n_strata, dtype=np.bool_)
 
-    fracs = contig_sums / np.maximum(auto_totals[np.newaxis, :], 1e-12)
+                if int(np.count_nonzero(pos_other)) >= 2:
+                    loco_supported += 1
+                    other_ry = np.where(
+                        pos_other[:, np.newaxis],
+                        other_rates / np.maximum(other_med[:, np.newaxis], 1e-12),
+                        1.0,
+                    )
+                    other_med_y = np.median(other_ry[pos_other], axis=0)
+                    gc_factor_c = np.where(
+                        pos_other[:, np.newaxis],
+                        other_ry / np.maximum(other_med_y[np.newaxis, :], 1e-12),
+                        1.0,
+                    )
+                    missing = (
+                        pos_global
+                        & (~pos_other)
+                        & (gc_summary.contig_exposure[ci] > 0.0)
+                    )
+                    if np.any(missing):
+                        x_obs = gc_summary.gc_mean[pos_other]
+                        if float(np.ptp(x_obs)) >= 0.02:
+                            x_mean = float(np.mean(x_obs))
+                            xc = x_obs - x_mean
+                            denom = float(xc @ xc)
+                            if denom > 0.0:
+                                y_obs = np.log(
+                                    np.clip(gc_factor_c[pos_other], 0.1, 10.0)
+                                )
+                                slope = (xc @ y_obs) / denom
+                                intercept = np.mean(y_obs, axis=0) - slope * x_mean
+                                pred_log = (
+                                    gc_summary.gc_mean[missing, np.newaxis]
+                                    * slope[np.newaxis, :]
+                                    + intercept[np.newaxis, :]
+                                )
+                                gc_factor_c[missing] = np.exp(
+                                    np.clip(pred_log, -2.0, 2.0)
+                                )
+                    expected[ci] = (
+                        gc_summary.contig_exposure[ci, pos_global]
+                        * med_stratum_rate[pos_global]
+                    ) @ gc_factor_c[pos_global]
+                else:
+                    expected[ci] = float(
+                        np.sum(
+                            gc_summary.contig_exposure[ci, pos_global]
+                            * med_stratum_rate[pos_global]
+                        )
+                    )
+
+            if loco_supported > 0:
+                raw_r = np.where(
+                    expected > 0.0, contig_sums / np.maximum(expected, 1e-12), 0.0
+                )
+                sample_med_r = np.median(raw_r[contig_has_baseline], axis=0)
+                norm_r = raw_r / np.maximum(sample_med_r[np.newaxis, :], 1e-12)
+                contig_med = np.median(norm_r[:, base_mask], axis=1)
+                valid_c = contig_has_baseline & (contig_med > 0.0)
+                rel_ratios = np.where(
+                    valid_c[:, np.newaxis],
+                    norm_r / np.maximum(contig_med[:, np.newaxis], 1e-12),
+                    1.0,
+                )
+                rel_yield = np.where(
+                    pos_global[:, np.newaxis],
+                    stratum_rates / np.maximum(med_stratum_rate[:, np.newaxis], 1e-12),
+                    1.0,
+                )
+                sample_med_y = np.median(rel_yield[pos_global], axis=0)
+                global_gc_factor = rel_yield / np.maximum(
+                    sample_med_y[np.newaxis, :], 1e-12
+                )
+                return rel_ratios, valid_c, (gc_summary.strata_ids, global_gc_factor)
+
+    active_totals = np.sum(contig_sums[contig_has_baseline], axis=0)
+    fracs = contig_sums / np.maximum(active_totals[np.newaxis, :], 1e-12)
     contig_med = np.median(fracs[:, base_mask], axis=1)
-    return fracs / np.maximum(contig_med[:, np.newaxis], 1e-12), None
+    valid_c = contig_has_baseline & (contig_med > 0.0)
+    rel_ratios = np.where(
+        valid_c[:, np.newaxis],
+        fracs / np.maximum(contig_med[:, np.newaxis], 1e-12),
+        1.0,
+    )
+    return rel_ratios, valid_c, None
 
 
 def _compute_sample_dispersions(
@@ -374,6 +505,8 @@ def _compute_sample_dispersions(
     rel_depth: NDArray[np.float64],
     base_mask: NDArray[np.bool_],
     gc_model: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None,
+    *,
+    max_batch_memory_mb: int = 256,
 ) -> tuple[NDArray[np.float64], bool]:
     """Compute streaming adjacent-bin log2-ratio MAD per baseline sample."""
     n_samples = int(counts.shape[1])
@@ -392,12 +525,18 @@ def _compute_sample_dispersions(
 
     base_idx = np.flatnonzero(base_mask)
     base_depth = np.maximum(rel_depth[base_idx], 1e-12)
+    # Budget for gather (4 B) + float64 block (8 B) + workspace margin (12 B) = 24 B/elem.
+    budget_bytes = max(1, max_batch_memory_mb) * 1024 * 1024
+    chunk_rows = max(
+        64, min(_DISPERSION_CHUNK_ROWS, budget_bytes // max(int(base_idx.size) * 24, 1))
+    )
     med_bin = np.zeros(n_auto, dtype=np.float64)
-    for r0 in range(0, n_auto, _DISPERSION_CHUNK_ROWS):
-        r1 = min(r0 + _DISPERSION_CHUNK_ROWS, n_auto)
+    for r0 in range(0, n_auto, chunk_rows):
+        r1 = min(r0 + chunk_rows, n_auto)
         row_view = _slice_count_rows(counts, auto_idx[r0:r1])
         block = np.asarray(row_view[:, base_idx], dtype=np.float64)
-        med_bin[r0:r1] = np.median(block / base_depth[np.newaxis, :], axis=1)
+        block /= base_depth[np.newaxis, :]
+        med_bin[r0:r1] = np.median(block, axis=1, overwrite_input=True)
 
     gc_factor: NDArray[np.float64] | None = None
     safe_strata: NDArray[np.intp] | None = None
@@ -442,11 +581,11 @@ def _screen_sex_anomalies(
     n_samples = int(cohort.counts.shape[1])
     sex_flagged = np.zeros(n_samples, dtype=np.bool_)
     n_base = int(np.count_nonzero(base_mask))
-    if not sex_contigs or n_base < max(2, min_sex_group_size):
+    if not sex_contigs:
         return sex_flagged
 
     if str(mode) == "germline":
-        if signal_contig is None:
+        if signal_contig is None or n_base < max(2, min_sex_group_size):
             return sex_flagged
         all_base = bool(np.all(base_mask))
         base_idx = np.flatnonzero(base_mask)
@@ -458,6 +597,7 @@ def _screen_sex_anomalies(
                 base_mask,
                 max_batch_memory_mb=max_batch_memory_mb,
                 scratch_dir=scratch_dir,
+                recompute_frag_covariates=False,
             )
         )
         sub_explicit = (
@@ -645,9 +785,14 @@ def screen_cohort_samples(
     ).astype(np.float64)
     exposure_auto = exposure_all[auto_idx]
     auto_exp_total = float(np.sum(exposure_auto))
+    gc_auto = (
+        np.asarray(cohort_gc[auto_idx], dtype=np.float64)
+        if cohort_gc is not None
+        else None
+    )
     gc_strata = (
-        _build_gc_strata(np.asarray(cohort_gc[auto_idx], dtype=np.float64))
-        if (cohort_gc is not None and n_auto_contigs >= 2)
+        _build_gc_strata(gc_auto)
+        if (gc_auto is not None and n_auto_contigs >= 2)
         else None
     )
 
@@ -657,7 +802,9 @@ def screen_cohort_samples(
         auto_contig_codes,
         n_auto_contigs,
         exposure_auto,
+        gc_auto,
         gc_strata,
+        max_batch_memory_mb=max_batch_memory_mb,
     )
 
     # Check 1: cohort-relative low depth and empty autosomal contigs
@@ -670,22 +817,32 @@ def screen_cohort_samples(
 
     empty_contigs_per_sample: list[list[str]] = [[] for _ in range(n_samples)]
     median_ref = base_mask if n_base > 0 else np.ones(n_samples, dtype=np.bool_)
+    contig_med_reads = np.median(contig_sums[:, median_ref], axis=1)
     for c_code, c_name in enumerate(auto_contig_names):
-        c_med = float(np.median(contig_sums[c_code, median_ref]))
-        if c_med >= thr.min_contig_median_reads:
+        if float(contig_med_reads[c_code]) >= thr.min_contig_median_reads:
             for j in np.flatnonzero(contig_sums[c_code] <= 0.0):
                 empty_contigs_per_sample[int(j)].append(c_name)
 
-    # Check 2: GC-detrended whole-chromosome autosomal imbalance
+    # Check 2: LOCO GC-detrended whole-chromosome autosomal imbalance
     abnormal_contigs_per_sample: list[dict[str, dict[str, float]]] = [
         {} for _ in range(n_samples)
     ]
     gc_model: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None
-    if n_auto_contigs >= 2 and n_base >= _MIN_BASELINE_SAMPLES:
-        rel_ratios, gc_model = _compute_autosomal_rel_ratios(
-            contig_sums, auto_totals, base_mask, gc_summary
+    contig_has_baseline = (
+        contig_med_reads > 0.0
+        if n_base > 0
+        else np.zeros(n_auto_contigs, dtype=np.bool_)
+    )
+    if (
+        int(np.count_nonzero(contig_has_baseline)) >= 2
+        and n_base >= _MIN_BASELINE_SAMPLES
+    ):
+        rel_ratios, valid_c, gc_model = _compute_autosomal_rel_ratios(
+            contig_sums, contig_has_baseline, base_mask, gc_summary
         )
         for c_code, c_name in enumerate(auto_contig_names):
+            if not bool(valid_c[c_code]):
+                continue
             c_rel = rel_ratios[c_code]
             sigma_c = max(float(mad_scale(c_rel[base_mask])), 1e-4)
             z_c = (c_rel - 1.0) / sigma_c
@@ -730,6 +887,7 @@ def screen_cohort_samples(
         rel_depth,
         base_mask,
         gc_model=gc_model,
+        max_batch_memory_mb=max_batch_memory_mb,
     )
     disp_flagged = np.zeros(n_samples, dtype=np.bool_)
     disp_ratio_arr = np.full(n_samples, np.nan, dtype=np.float64)
