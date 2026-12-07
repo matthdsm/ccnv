@@ -188,19 +188,6 @@ def resolve_cohort_qc_thresholds(
     return cfg, min_auto_dev, auto_z_thr
 
 
-def _slice_count_rows(
-    counts: NDArray[np.float32] | NDArray[np.float64],
-    row_indices: NDArray[np.intp],
-) -> NDArray[np.float32] | NDArray[np.float64]:
-    """Return a zero-copy slice when indices are contiguous, otherwise gather rows."""
-    if (
-        row_indices.size > 0
-        and int(row_indices[-1] - row_indices[0]) == row_indices.size - 1
-    ):
-        return counts[int(row_indices[0]) : int(row_indices[-1]) + 1]
-    return counts[row_indices]
-
-
 def _build_gc_strata(
     gc_vals: NDArray[np.float64],
 ) -> tuple[NDArray[np.intp], int] | None:
@@ -255,7 +242,14 @@ class _GcStratumSummary:
     gc_mean: NDArray[np.float64]
     contig_exposure: NDArray[np.float64]
     contig_bins: NDArray[np.int64]
-    contig_counts: NDArray[np.float64] | None
+    contig_counts: NDArray[np.float64]
+
+
+def _dispersion_chunk_rows(n_base: int, itemsize: int, max_batch_memory_mb: int) -> int:
+    """Size dispersion chunks to fit gather, float64 block, and median workspace within budget."""
+    budget_bytes = max(1, max_batch_memory_mb) * 1024 * 1024
+    bytes_per_row = max(n_base * (itemsize + 16), 1)
+    return max(1, min(_DISPERSION_CHUNK_ROWS, budget_bytes // bytes_per_row))
 
 
 def _accumulate_autosomal_summaries(
@@ -273,7 +267,7 @@ def _accumulate_autosomal_summaries(
     NDArray[np.float64],
     _GcStratumSummary | None,
 ]:
-    """Accumulate per-contig, total autosomal, and optional GC-stratum counts in one sequential pass."""
+    """Accumulate per-contig, total autosomal, and optional LOCO GC-stratum counts in one pass."""
     n_samples = int(counts.shape[1])
     n_auto = int(auto_idx.size)
     contig_sums = np.zeros((n_auto_contigs, n_samples), dtype=np.float64)
@@ -282,50 +276,67 @@ def _accumulate_autosomal_summaries(
     stratum_counts: NDArray[np.float64] | None = None
     contig_stratum_counts: NDArray[np.float64] | None = None
     if gc_strata is not None:
-        strata_ids, n_strata = gc_strata
-        stratum_counts = np.zeros((n_strata, n_samples), dtype=np.float64)
+        cand_ids, cand_n = gc_strata
         loco_budget = min(64, max(1, max_batch_memory_mb // 4)) * 1024 * 1024
-        if n_auto_contigs * n_strata * n_samples * 8 <= loco_budget:
+        if n_auto_contigs * cand_n * n_samples * 8 <= loco_budget:
+            strata_ids, n_strata = cand_ids, cand_n
+            stratum_counts = np.zeros((n_strata, n_samples), dtype=np.float64)
             contig_stratum_counts = np.zeros(
                 (n_auto_contigs, n_strata, n_samples), dtype=np.float64
             )
 
     acc_budget = min(32, max(1, max_batch_memory_mb // 4)) * 1024 * 1024
-    step = max(64, acc_budget // max(n_samples * 16, 1))
+    step = max(1, acc_budget // max(n_samples * (int(counts.dtype.itemsize) + 8), 1))
     for r0 in range(0, n_auto, step):
         r1 = min(r0 + step, n_auto)
-        block = np.asarray(_slice_count_rows(counts, auto_idx[r0:r1]), dtype=np.float64)
+        idx_chunk = auto_idx[r0:r1]
+        if int(idx_chunk[-1] - idx_chunk[0]) == idx_chunk.size - 1:
+            row_slice = counts[int(idx_chunk[0]) : int(idx_chunk[-1]) + 1]
+        else:
+            row_slice = counts[idx_chunk]
+        block = np.asarray(row_slice, dtype=np.float64)
         c_chunk = auto_contig_codes[r0:r1]
         u_c = np.unique(c_chunk)
         if u_c.size == 1:
             ci = int(u_c[0])
             contig_sums[ci] += np.sum(block, axis=0, dtype=np.float64)
-            if strata_ids is not None and stratum_counts is not None:
+            if (
+                strata_ids is not None
+                and stratum_counts is not None
+                and contig_stratum_counts is not None
+            ):
                 s_chunk = strata_ids[r0:r1]
                 for b in range(n_strata):
                     in_b = s_chunk == b
                     if np.any(in_b):
                         s_sum = np.sum(block[in_b], axis=0, dtype=np.float64)
                         stratum_counts[b] += s_sum
-                        if contig_stratum_counts is not None:
-                            contig_stratum_counts[ci, b] += s_sum
+                        contig_stratum_counts[ci, b] += s_sum
         else:
             s_chunk_m = strata_ids[r0:r1] if strata_ids is not None else None
             for c_val in u_c:
                 ci = int(c_val)
                 in_c = c_chunk == ci
                 contig_sums[ci] += np.sum(block[in_c], axis=0, dtype=np.float64)
-                if s_chunk_m is not None and stratum_counts is not None:
+                if (
+                    s_chunk_m is not None
+                    and stratum_counts is not None
+                    and contig_stratum_counts is not None
+                ):
                     for b in range(n_strata):
                         in_cb = in_c & (s_chunk_m == b)
                         if np.any(in_cb):
                             s_sum = np.sum(block[in_cb], axis=0, dtype=np.float64)
                             stratum_counts[b] += s_sum
-                            if contig_stratum_counts is not None:
-                                contig_stratum_counts[ci, b] += s_sum
+                            contig_stratum_counts[ci, b] += s_sum
 
     auto_totals = np.sum(contig_sums, axis=0)
-    if strata_ids is None or stratum_counts is None or gc_auto is None:
+    if (
+        strata_ids is None
+        or stratum_counts is None
+        or contig_stratum_counts is None
+        or gc_auto is None
+    ):
         return contig_sums, auto_totals, None
 
     valid_s = strata_ids >= 0
@@ -391,11 +402,7 @@ def _compute_autosomal_rel_ratios(
                 ci = int(c)
                 other_bins = gc_summary.bins - gc_summary.contig_bins[ci]
                 other_exp = gc_summary.exposure - gc_summary.contig_exposure[ci]
-                other_counts = (
-                    gc_summary.counts - gc_summary.contig_counts[ci]
-                    if gc_summary.contig_counts is not None
-                    else gc_summary.counts
-                )
+                other_counts = gc_summary.counts - gc_summary.contig_counts[ci]
                 valid_other = (other_bins >= _MIN_GC_STRATUM_BINS) & (other_exp > 0.0)
                 if int(np.count_nonzero(valid_other)) >= 2:
                     other_rates = np.where(
@@ -525,16 +532,20 @@ def _compute_sample_dispersions(
 
     base_idx = np.flatnonzero(base_mask)
     base_depth = np.maximum(rel_depth[base_idx], 1e-12)
-    # Budget for gather (4 B) + float64 block (8 B) + workspace margin (12 B) = 24 B/elem.
-    budget_bytes = max(1, max_batch_memory_mb) * 1024 * 1024
-    chunk_rows = max(
-        64, min(_DISPERSION_CHUNK_ROWS, budget_bytes // max(int(base_idx.size) * 24, 1))
+    chunk_rows = _dispersion_chunk_rows(
+        int(base_idx.size), int(counts.dtype.itemsize), max_batch_memory_mb
     )
     med_bin = np.zeros(n_auto, dtype=np.float64)
     for r0 in range(0, n_auto, chunk_rows):
         r1 = min(r0 + chunk_rows, n_auto)
-        row_view = _slice_count_rows(counts, auto_idx[r0:r1])
-        block = np.asarray(row_view[:, base_idx], dtype=np.float64)
+        idx_chunk = auto_idx[r0:r1]
+        if int(idx_chunk[-1] - idx_chunk[0]) == idx_chunk.size - 1:
+            block = np.asarray(
+                counts[int(idx_chunk[0]) : int(idx_chunk[-1]) + 1, base_idx],
+                dtype=np.float64,
+            )
+        else:
+            block = np.asarray(counts[np.ix_(idx_chunk, base_idx)], dtype=np.float64)
         block /= base_depth[np.newaxis, :]
         med_bin[r0:r1] = np.median(block, axis=1, overwrite_input=True)
 

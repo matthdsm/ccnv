@@ -18,6 +18,8 @@ from ccnv.features.cohort import (
 )
 from ccnv.features.cohort_qc import (
     _build_gc_strata,
+    _compute_sample_dispersions,
+    _dispersion_chunk_rows,
     resolve_cohort_qc_thresholds,
     screen_cohort_samples,
 )
@@ -392,6 +394,89 @@ class TestCohortQcScreening(unittest.TestCase):
         self.assertEqual([s.index for s in res.flagged_samples], [0])
         self.assertIn("autosomal_imbalance", res.flagged_samples[0].reasons)
         self.assertIn("chr21", res.flagged_samples[0].metrics["abnormal_contigs"])
+
+    def test_loco_gc_budget_exceeded_falls_back_to_uncorrected_without_self_masking(
+        self,
+    ) -> None:
+        # 22 autosomes x 10 shared GC strata x 600 samples exceeds 1 MiB LOCO budget
+        # (22 * 10 * 600 * 8 = 1.056 MiB > 1 MiB), so GC detrending falls back cleanly
+        # to uncorrected fractions rather than self-fitting global GC counts.
+        contig_lengths = {f"chr{i}": 1_000_000 for i in range(1, 23)}
+        bin_size = 100_000
+        contigs, starts, ends, lengths = build_coordinate_grid(contig_lengths, bin_size)
+        c_arr = np.asarray(contigs, dtype=str)
+        n_bins = starts.size
+        gc_arr = np.tile(np.linspace(0.32, 0.58, 10), 22).astype(np.float64)
+        counts = np.full((n_bins, 600), 100.0, dtype=np.float32)
+        counts[c_arr == "chr21", 0] = 150.0  # +50% on chr21.
+        cohort = Cohort(
+            counts=counts,
+            contigs=contigs,
+            starts=starts,
+            ends=ends,
+            contig_lengths=lengths,
+            bin_size=bin_size,
+            paths=tuple(Path(f"b_{j}.ccnv") for j in range(600)),
+        )
+        res = screen_cohort_samples(
+            cohort,
+            usable=np.ones(n_bins, dtype=np.bool_),
+            autosomes=tuple(contig_lengths.keys()),
+            sex_contigs=(),
+            signal_contig=None,
+            mode=AnalysisMode.germline,
+            cohort_gc=gc_arr,
+            max_batch_memory_mb=1,
+        )
+        self.assertEqual([s.index for s in res.flagged_samples], [0])
+        self.assertIn("autosomal_imbalance", res.flagged_samples[0].reasons)
+        self.assertIn("chr21", res.flagged_samples[0].metrics["abnormal_contigs"])
+
+    def test_dispersion_masked_noncontiguous_rows_and_small_budget(self) -> None:
+        # Verify chunk sizing honors tight memory budgets (< 64 rows when needed).
+        self.assertEqual(_dispersion_chunk_rows(5000, 4, 1), 10)
+        self.assertEqual(_dispersion_chunk_rows(5000, 4, 256), 2684)
+
+        cohort, usable, _ = _make_synthetic_cohort(n_female=10, n_male=0, seed=171)
+        # Mask every 5th bin to force non-contiguous auto_idx gathers and add 2 low-depth cols.
+        usable_masked = usable.copy()
+        usable_masked[::5] = False
+        cohort.counts[:, 0] = 0.0
+        cohort.counts[:, 1] = 0.0
+        c_arr = np.asarray(cohort.contigs, dtype=str)
+        auto_idx = np.flatnonzero(
+            np.isin(c_arr, ("chr1", "chr2", "chr18", "chr19", "chr21")) & usable_masked
+        )
+        _, inv = np.unique(c_arr[auto_idx], return_inverse=True)
+        base_mask = np.array([j >= 2 for j in range(10)], dtype=np.bool_)
+        rel_depth = np.where(base_mask, 1.0, 0.0)
+
+        mad_big, ok_big = _compute_sample_dispersions(
+            cohort.counts,
+            auto_idx,
+            inv.astype(np.intp),
+            cohort.starts,
+            cohort.ends,
+            rel_depth,
+            base_mask,
+            max_batch_memory_mb=256,
+        )
+        with patch("ccnv.features.cohort_qc._dispersion_chunk_rows", return_value=7):
+            mad_tiny, ok_tiny = _compute_sample_dispersions(
+                cohort.counts,
+                auto_idx,
+                inv.astype(np.intp),
+                cohort.starts,
+                cohort.ends,
+                rel_depth,
+                base_mask,
+                max_batch_memory_mb=1,
+            )
+        self.assertTrue(ok_big)
+        self.assertTrue(ok_tiny)
+        self.assertTrue(
+            np.allclose(mad_big[base_mask], mad_tiny[base_mask], atol=1e-12)
+        )
 
     def test_prenatal_maternal_x_check_uses_baseline_min_not_min_sex_group_size(
         self,
