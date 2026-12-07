@@ -122,11 +122,12 @@ class SexBranch(StrEnum):
     male = "male"
 
 
-QCStage = Literal["extract", "reference", "ref-qc", "predict"]
+QCStage = Literal["extract", "reference", "ref-gc", "ref-qc", "predict"]
 
 _QC_STAGE_SUFFIX: Final[dict[QCStage, str]] = {
     "extract": ".ccnv.extract_qc.json",
     "reference": ".ccnv.reference_qc.json",
+    "ref-gc": ".ccnv.ref_gc_qc.json",
     "ref-qc": ".ccnv.ref_qc.json",
     "predict": ".ccnv.predict_qc.json",
 }
@@ -136,6 +137,12 @@ def parquet_path(prefix: Path) -> Path:
     """Canonical sample or reference Parquet path for a CLI prefix."""
 
     return Path(f"{prefix}.ccnv")
+
+
+def gc_track_path(prefix: Path) -> Path:
+    """Canonical pre-parsed GC track Parquet path for a CLI prefix."""
+
+    return Path(f"{prefix}.gc.ccnv")
 
 
 def qc_json_path(prefix: Path | str, stage: QCStage) -> Path:
@@ -290,6 +297,29 @@ class ReferenceConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ReferenceGCConfig:
+    """Validated runtime configuration for the ``ccnv ref-gc`` stage."""
+
+    fasta: Path
+    prefix: Path | None = None
+    bin_size: int = DEFAULT_BIN_SIZE
+    all_contigs: bool = False
+    threads: int = 1
+    checksum: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate GC track generation paths and runtime options."""
+        if not isinstance(self.fasta, Path):
+            object.__setattr__(self, "fasta", Path(self.fasta))
+        if self.prefix is not None and not isinstance(self.prefix, Path):
+            object.__setattr__(self, "prefix", Path(self.prefix))
+        _require_pos_int(self.bin_size, "bin_size")
+        _require_bool(self.all_contigs, "all_contigs")
+        _require_pos_int(self.threads, "threads")
+        _require_bool(self.checksum, "checksum")
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceQCConfig:
     """Validated runtime configuration for the ``ccnv ref-qc`` stage."""
 
@@ -367,9 +397,11 @@ __all__ = [
     "QCStage",
     "ReadFilters",
     "ReferenceConfig",
+    "ReferenceGCConfig",
     "ReferenceQCConfig",
     "SexBranch",
     "available_cpu_count",
+    "gc_track_path",
     "parquet_path",
     "qc_json_path",
 ]

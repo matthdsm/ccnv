@@ -31,6 +31,7 @@ class ArtifactKind(StrEnum):
 
     SAMPLE = "sample"
     REFERENCE = "reference"
+    GC_TRACK = "gc_track"
 
 
 __all__ = [
@@ -44,6 +45,7 @@ __all__ = [
     "SUPPORTED_SCHEMA_VERSIONS",
     "ArtifactKind",
     "FragmentomicsMetadata",
+    "GcTrackMetadata",
     "PrenatalModelMetadata",
     "ReferenceMetadata",
     "SampleMetadata",
@@ -498,6 +500,106 @@ def _parse_contig_lengths(raw_lengths: object) -> dict[str, int]:
     }
 
 
+def _validate_contig_order(
+    contig_order: object, contig_lengths: Mapping[str, int]
+) -> None:
+    if not isinstance(contig_order, tuple) or any(
+        not isinstance(c, str) or not c for c in contig_order
+    ):
+        raise SchemaError("contig_order must be a tuple of non-empty contig names")
+    if len(contig_order) != len(contig_lengths) or set(contig_order) != set(
+        contig_lengths.keys()
+    ):
+        raise SchemaError("contig_order does not match contig_lengths keys")
+
+
+def _expected_grid_bins(
+    contig_order: tuple[str, ...],
+    contig_lengths: Mapping[str, int],
+    bin_size: int,
+) -> int:
+    return sum((contig_lengths[c] + bin_size - 1) // bin_size for c in contig_order)
+
+
+@dataclass(frozen=True, slots=True)
+class GcTrackMetadata:
+    """Strongly-typed metadata container for Schema v2.0.0 pre-parsed GC track artifacts."""
+
+    bin_size: int
+    contig_lengths: dict[str, int]
+    contig_order: tuple[str, ...]
+    schema_version: str = SCHEMA_VERSION
+    coordinate_system: str = COORDINATE_SYSTEM
+
+    def __post_init__(self) -> None:
+        """Validate GC track metadata invariants."""
+        _check_envelope_invariants(self.schema_version, self.coordinate_system)
+        _schema_pos_int(self.bin_size, "bin_size")
+        if self.bin_size > MAX_SCHEMA_COORD:
+            raise SchemaError(
+                f"bin_size {self.bin_size} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
+            )
+        _validate_contig_lengths(self.contig_lengths)
+        _validate_contig_order(self.contig_order, self.contig_lengths)
+
+    @property
+    def expected_num_bins(self) -> int:
+        """Total row count implied by contig_order, contig_lengths, and bin_size."""
+        return _expected_grid_bins(
+            self.contig_order, self.contig_lengths, self.bin_size
+        )
+
+    def to_metadata(self) -> dict[str, object]:
+        """Convert GC track metadata to a dictionary for Arrow table persistence."""
+        return {
+            "artifact_kind": ArtifactKind.GC_TRACK.value,
+            "schema_version": self.schema_version,
+            "coordinate_system": self.coordinate_system,
+            "contig_lengths": dict(self.contig_lengths),
+            "contig_order": list(self.contig_order),
+            "bin_size": int(self.bin_size),
+        }
+
+    def build_arrow_metadata(self) -> dict[bytes, bytes]:
+        """Build Arrow metadata mapping containing GC track metadata."""
+        return encode_metadata(self.to_metadata())
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> GcTrackMetadata:
+        """Construct GC track metadata from a decoded Arrow metadata dictionary."""
+        try:
+            schema_version = _parse_schema_version(data)
+            coordinate_system = _parse_coordinate_system(data)
+            contig_lengths = _parse_contig_lengths(data.get("contig_lengths"))
+            raw_order = data.get("contig_order")
+            contig_order = (
+                _as_str_tuple(raw_order, "contig_order")
+                if raw_order is not None
+                else tuple(contig_lengths.keys())
+            )
+            return cls(
+                bin_size=_req_int(data, "bin_size"),
+                contig_lengths=contig_lengths,
+                contig_order=contig_order,
+                schema_version=schema_version,
+                coordinate_system=coordinate_system,
+            )
+        except SchemaError:
+            raise
+        except (KeyError, TypeError, ValueError) as err:
+            raise SchemaError(f"invalid GC track metadata: {err}") from err
+
+    @classmethod
+    def from_schema(cls, schema: pa.Schema) -> GcTrackMetadata:
+        """Construct GC track metadata from an Arrow Schema."""
+        return cls.from_dict(decode_metadata(schema.metadata))
+
+    @classmethod
+    def from_table(cls, table: pa.Table) -> GcTrackMetadata:
+        """Construct GC track metadata from an Arrow Table."""
+        return cls.from_schema(table.schema)
+
+
 @dataclass(frozen=True, slots=True)
 class SampleMetadata:
     """Strongly-typed metadata container for Schema v2.0.0 sample sketch artifacts."""
@@ -516,14 +618,7 @@ class SampleMetadata:
         _check_envelope_invariants(self.schema_version, self.coordinate_system)
         _schema_pos_int(self.bin_size, "bin_size")
         _validate_contig_lengths(self.contig_lengths)
-        if not isinstance(self.contig_order, tuple) or any(
-            not isinstance(c, str) or not c for c in self.contig_order
-        ):
-            raise SchemaError("contig_order must be a tuple of non-empty contig names")
-        if len(self.contig_order) != len(self.contig_lengths) or set(
-            self.contig_order
-        ) != set(self.contig_lengths.keys()):
-            raise SchemaError("contig_order does not match contig_lengths keys")
+        _validate_contig_order(self.contig_order, self.contig_lengths)
         for attr in ("qc", "filters"):
             if not isinstance(getattr(self, attr), Mapping):
                 raise SchemaError(f"{attr} must be a mapping")
@@ -542,9 +637,8 @@ class SampleMetadata:
     @property
     def expected_num_bins(self) -> int:
         """Total row count implied by contig_order, contig_lengths, and bin_size."""
-        return sum(
-            (self.contig_lengths[c] + self.bin_size - 1) // self.bin_size
-            for c in self.contig_order
+        return _expected_grid_bins(
+            self.contig_order, self.contig_lengths, self.bin_size
         )
 
     def to_metadata(self) -> dict[str, object]:

@@ -21,6 +21,7 @@ from ccnv.models.metadata import (
     SUPPORTED_SCHEMA_VERSIONS,
     ArtifactKind,
     FragmentomicsMetadata,
+    GcTrackMetadata,
     PrenatalModelMetadata,
     ReferenceMetadata,
     SampleMetadata,
@@ -57,6 +58,18 @@ SAMPLE_SCHEMA: Final[pa.Schema] = pa.schema(
         pa.field("endpoint_count", pa.uint32(), nullable=False),
         pa.field("frag_gc_sum", pa.float32(), nullable=False),
         pa.field("frag_bands", pa.list_(pa.uint32(), NUM_FRAG_BANDS), nullable=True),
+    ]
+)
+
+GC_TRACK_SCHEMA: Final[pa.Schema] = pa.schema(
+    [
+        pa.field("gc_bases", pa.uint32(), nullable=False),
+        pa.field("valid_bases", pa.uint32(), nullable=False),
+        pa.field(
+            "gc_quantile_counts",
+            pa.list_(pa.uint32(), NUM_GC_QUANTILES),
+            nullable=False,
+        ),
     ]
 )
 
@@ -103,6 +116,22 @@ def build_reference_schema(pca_rank: int) -> pa.Schema:
 
 
 REFERENCE_SCHEMA: Final[pa.Schema] = build_reference_schema(0)
+
+
+def gc_track_bin_widths(meta: GcTrackMetadata) -> NDArray[np.uint32]:
+    """Compute exact base-pair width for every bin on a GC track's implicit grid."""
+    bin_size = meta.bin_size
+    fill_val = min(bin_size, MAX_SCHEMA_COORD)
+    widths = np.full(meta.expected_num_bins, fill_val, dtype=np.uint32)
+    offset = 0
+    for name in meta.contig_order:
+        length = meta.contig_lengths[name]
+        n_bins = (length + bin_size - 1) // bin_size
+        rem = length % bin_size
+        if rem != 0:
+            widths[offset + n_bins - 1] = rem
+        offset += n_bins
+    return widths
 
 
 def reconstruct_sample_grid(
@@ -257,6 +286,7 @@ __all__ = [
     "BRANCH_PRENATAL_FFY",
     "COORDINATE_SYSTEM",
     "FRAGMENTOMICS_METADATA_KEY",
+    "GC_TRACK_SCHEMA",
     "KNOWN_REFERENCE_BRANCHES",
     "MAX_SCHEMA_CONTIGS",
     "MAX_SCHEMA_COORD",
@@ -271,6 +301,7 @@ __all__ = [
     "SUPPORTED_SCHEMA_VERSIONS",
     "ArtifactKind",
     "FragmentomicsMetadata",
+    "GcTrackMetadata",
     "PrenatalModelMetadata",
     "ReferenceMetadata",
     "SampleMetadata",
@@ -282,6 +313,7 @@ __all__ = [
     "decode_metadata",
     "encode_metadata",
     "fixed_size_list_to_numpy",
+    "gc_track_bin_widths",
     "reconstruct_sample_grid",
     "unique_dictionary_contigs",
 ]

@@ -14,9 +14,11 @@ import pyarrow.parquet as pq
 
 from ccnv.models import (
     ArtifactKind,
+    GcTrackMetadata,
     ReferenceMetadata,
     SampleBuffers,
     canonical_dictionary_array,
+    validate_gc_track_table,
     validate_reference_table,
     validate_sample_table,
     validate_schema,
@@ -24,12 +26,55 @@ from ccnv.models import (
 
 __all__ = [
     "filter_reference_branches",
+    "read_gc_track_parquet",
     "read_reference_parquet",
     "read_sample_buffers",
+    "write_gc_track_parquet",
     "write_reference_parquet",
     "write_sample_parquet",
     "write_text_atomic",
 ]
+
+
+def read_gc_track_parquet(path: Path | str) -> tuple[pa.Table, GcTrackMetadata]:
+    """Read and validate a Schema v2.0.0 pre-parsed GC track Parquet artifact."""
+    table = pq.read_table(Path(path).expanduser())
+    meta = validate_gc_track_table(table)
+    return table, meta
+
+
+def _write_zstd_parquet_atomic(
+    table: pa.Table,
+    path: Path | str,
+    *,
+    compression_level: int = 3,
+) -> Path:
+    out_path = Path(path).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = _sibling_tmp_path(out_path)
+    try:
+        pq.write_table(
+            table,
+            tmp_path,
+            compression="zstd",
+            compression_level=compression_level,
+        )
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return out_path
+
+
+def write_gc_track_parquet(
+    table: pa.Table,
+    path: Path | str,
+    *,
+    compression_level: int = 3,
+) -> Path:
+    """Validate GC track table contract and atomically persist as a zstd-compressed Parquet table."""
+    validate_gc_track_table(table)
+    return _write_zstd_parquet_atomic(table, path, compression_level=compression_level)
 
 
 def read_sample_buffers(path: Path | str) -> SampleBuffers:
@@ -67,21 +112,7 @@ def write_sample_parquet(
 ) -> Path:
     """Validate sample table contract and atomically persist as a zstd-compressed Parquet table."""
     validate_sample_table(table)
-    out_path = Path(path).expanduser()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = _sibling_tmp_path(out_path)
-    try:
-        pq.write_table(
-            table,
-            tmp_path,
-            compression="zstd",
-            compression_level=compression_level,
-        )
-        os.replace(tmp_path, out_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return out_path
+    return _write_zstd_parquet_atomic(table, path, compression_level=compression_level)
 
 
 def _decode_stat_str(val: object) -> str | None:

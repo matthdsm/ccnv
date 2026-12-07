@@ -272,6 +272,14 @@ class BranchQCStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class ReferenceGCOutputs:
+    """Paths written by the ``ccnv ref-gc`` GC track pre-parsing stage."""
+
+    gc_track: Path
+    qc_json: Path
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceQCOutputs:
     """Artifacts and verdict produced by reference QC."""
 
@@ -304,6 +312,7 @@ __all__ = [
     "GestationType",
     "PredictionOutputs",
     "PrenatalLoDMetrics",
+    "ReferenceGCOutputs",
     "ReferenceQCOutputs",
     "SCACall",
     "SCAResult",

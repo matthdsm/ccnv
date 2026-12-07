@@ -3,7 +3,7 @@ title: Outputs Overview
 description: Canonical reference for ccnv Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON, and interactive HTML outputs
 ---
 
-This section is the single canonical reference for every file produced by `ccnv` across all four pipeline stages (`extract`, `reference`, `ref-qc`, and `predict`), including [QC Reports & MultiQC](qc-reports.md) and the [Interactive HTML Genome Viewer](visualization.md).
+This section is the single canonical reference for every file produced by `ccnv` across all five pipeline stages (`extract`, `reference`, `ref-gc`, `ref-qc`, and `predict`), including [QC Reports & MultiQC](qc-reports.md) and the [Interactive HTML Genome Viewer](visualization.md).
 
 Commands accept `--prefix` and append canonical suffixes automatically; omit file extensions in `--prefix`.
 
@@ -15,6 +15,8 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 | `extract` | `<prefix>.ccnv.extract_qc.json` | always | MultiQC-compatible stage QC report with read filter counters, fragmentomics, and `"run"` provenance ([QC Reports](qc-reports.md#extract)). |
 | `reference` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `2.0.0` reference Parquet with branch models, PCA loadings, prototypes, and optional prenatal models. |
 | `reference` | `<prefix>.ccnv.reference_qc.json` | `--qc-report` (default) | MultiQC-compatible reference audit report with branch verdicts and `"run"` provenance; disable with `--no-qc-report` ([QC Reports](qc-reports.md#reference--ref-qc)). |
+| `ref-gc` | `<prefix>.gc.ccnv` | always | Zstandard-compressed Schema `2.0.0` pre-parsed GC track Parquet storing additive per-bin GC, valid-base, and 200 bp quantile counts for fast `--gc` loading. |
+| `ref-gc` | `<prefix>.ccnv.ref_gc_qc.json` | always | MultiQC-compatible GC track preparation report with bin counts, mean GC, and `"run"` provenance ([QC Reports](qc-reports.md#ref-gc)). |
 | `ref-qc` | `<prefix>.ccnv.ref_qc.json` | always | MultiQC-compatible standalone reference usability audit (`PASS`, `WARN`, `FAIL`) and `"run"` provenance ([QC Reports](qc-reports.md#reference--ref-qc)). |
 | `predict` | `<prefix>_bins.bed.gz` (+ `.tbi`/`.csi`) | always | Per-bin normalized $\log_2$ ratios, Z-scores, precision weights, reference counts, mask status, and branch. |
 | `predict` | `<prefix>_segments.bed.gz` (+ `.tbi`/`.csi`) | always | Segmented intervals with weighted $\log_2$ ratios, Z-scores, weights, bin counts, calls, and prenatal annotations. |
@@ -33,7 +35,7 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 
 ## Parquet Artifacts (`<prefix>.ccnv`)
 
-Both sample and reference `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables adhering to Schema `2.0.0`, validated before computation without persisting internal filesystem paths or clinical patient identifiers.
+Sample, reference, and pre-parsed GC track `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables adhering to Schema `2.0.0`, validated before computation without persisting internal filesystem paths or clinical patient identifiers.
 
 ### Sample Parquet (`extract`)
 
@@ -68,6 +70,16 @@ Reference tables store 17 columns partitioned by `branch` (`autosomal`, `female_
 | `proto_ids`, `proto_weights` | `fixed_size_list<uint16, 4>`, `fixed_size_list<float16, 4>` | $k=4$ nearest off-chromosome prototype indices and normalized inverse-distance weights. |
 | `mean_distance` | `float32` | Mean weighted distance to assigned prototypes (used by `ref-qc`). |
 | `null_mean`, `bio_dispersion` | `float32` | Empirical Bayes (`squeeze_var`) null log-ratio offset and depth-decomposed biological dispersion. |
+
+### GC Track Parquet (`ref-gc`)
+
+Pre-parsed GC tracks (`<prefix>.gc.ccnv`) store 3 coordinate-free per-bin additive count columns on an implicit grid reconstructed from `ccnv.contig_order`, `ccnv.contig_lengths`, and `ccnv.bin_size` metadata (`ccnv.artifact_kind = "gc_track"`). Because counts are additive, a single track loads directly at its base resolution or coarsens via `reduceat` to any integer-multiple bin size without re-reading the FASTA.
+
+| Column | Arrow Type | Description |
+| :--- | :--- | :--- |
+| `gc_bases` | `uint32` | Number of `G` and `C` bases in the bin. |
+| `valid_bases` | `uint32` | Number of unambiguous (`A`, `C`, `G`, `T`, `U`) bases in the bin (determines high-`N` masking where `N` fraction $\gt 0.5$). |
+| `gc_quantile_counts` | `fixed_size_list<uint32, 8>` | Counts of valid `200 bp` sliding windows falling in each of the 8 GC quantile bands. |
 
 ## BED Deliverables (`predict`)
 

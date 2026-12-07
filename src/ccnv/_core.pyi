@@ -26,6 +26,7 @@ __all__ = [
     "read_fasta_contigs_core",
     "scan_alignment_bins",
     "scan_bigwig_means",
+    "scan_fasta_gc_counts",
     "scan_fasta_gc_quantiles",
     "write_bgzf_indexed",
 ]
@@ -101,6 +102,14 @@ def scan_alignment_bins(
 
 def read_fasta_contigs_core(fasta_path: str) -> list[tuple[str, int]]:
     """Read ordered ``(contig_name, length)`` records from a FASTA index or raw FASTA file."""
+
+def scan_fasta_gc_counts(
+    fasta_path: str,
+    contigs: Sequence[tuple[str, int]],
+    bin_size: int,
+    threads: int = 1,
+) -> tuple[NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32]]:
+    """Scan a FASTA file and return per-bin GC base counts, valid base counts, and 8-quantile window counts."""
 
 def scan_fasta_gc_quantiles(
     fasta_path: str,

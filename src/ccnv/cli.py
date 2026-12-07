@@ -26,6 +26,7 @@ from ccnv.models.config import (
     QCStage,
     ReadFilters,
     ReferenceConfig,
+    ReferenceGCConfig,
     ReferenceQCConfig,
     SexBranch,
 )
@@ -170,7 +171,10 @@ GcOption = Annotated[
         file_okay=True,
         dir_okay=False,
         readable=True,
-        help="GC content track (.bw/.bigWig, .bed/.bed.gz, or .fa/.fasta/.fna)",
+        help=(
+            "GC content track (.gc.ccnv/.ccnv, .bw/.bigWig, .bed/.bed.gz, or "
+            ".fa/.fasta/.fna)"
+        ),
     ),
 ]
 
@@ -468,6 +472,76 @@ def reference(
                 sex_cutoff=sex_cutoff,
                 sex_signal_contig=sex_signal_contig,
                 threads=threads,
+            )
+        )
+
+
+@app.command(name="ref-gc", cls=_VersionCommand)
+def ref_gc(
+    ctx: typer.Context,
+    fasta: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            file_okay=True,
+            dir_okay=False,
+            readable=True,
+            help="Uncompressed reference FASTA (.fa/.fasta/.fna; optional .fai enables parallel scanning)",
+        ),
+    ],
+    prefix: Annotated[
+        Path | None,
+        typer.Option(
+            help=(
+                "Output path prefix; writes PREFIX.gc.ccnv and PREFIX.ccnv.ref_gc_qc.json "
+                "(defaults to FASTA path without suffix)"
+            ),
+        ),
+    ] = None,
+    bin_size: Annotated[
+        int,
+        typer.Option(
+            min=1, help="Base bin size in bases (coarsenable to integer multiples)"
+        ),
+    ] = DEFAULT_BIN_SIZE,
+    all_contigs: Annotated[
+        bool,
+        typer.Option(
+            "--all-contigs",
+            help="Scan every FASTA contig instead of canonical chromosomes only",
+        ),
+    ] = False,
+    threads: Annotated[
+        int,
+        typer.Option(
+            "-t",
+            "--threads",
+            min=1,
+            help="Worker threads for parallel per-contig scanning when a .fai index is present",
+        ),
+    ] = DEFAULT_THREADS,
+    checksum: ChecksumOption = True,
+    loglevel: LogLevelOption = LogLevel.warning,
+) -> None:
+    """Pre-parse a reference FASTA into a fast-loading ccnv GC track Parquet file."""
+
+    resolved_prefix = prefix if prefix is not None else fasta.with_suffix("")
+    with _cli_run_context(
+        ctx,
+        command="ref-gc",
+        prefix=resolved_prefix,
+        loglevel=loglevel,
+    ):
+        from ccnv.ref_gc import run_reference_gc
+
+        run_reference_gc(
+            ReferenceGCConfig(
+                fasta=fasta,
+                prefix=resolved_prefix,
+                bin_size=bin_size,
+                all_contigs=all_contigs,
+                threads=threads,
+                checksum=checksum,
             )
         )
 

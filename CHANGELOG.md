@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Pre-Parsed GC Track Subcommand (`ccnv ref-gc`)**: Pre-parse a FASTA once into a compact `.gc.ccnv` Parquet track with parallel `.fai` scanning, reusable across `reference` and `predict` `--gc` runs at native or integer-multiple bin sizes.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

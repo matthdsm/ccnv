@@ -15,8 +15,10 @@ from ccnv.io.genes import (
 )
 from ccnv.io.parquet import (
     filter_reference_branches,
+    read_gc_track_parquet,
     read_reference_parquet,
     read_sample_buffers,
+    write_gc_track_parquet,
     write_reference_parquet,
     write_sample_parquet,
     write_text_atomic,
@@ -25,6 +27,7 @@ from ccnv.io.samplesheet import (
     load_samplesheet,
 )
 from ccnv.io.tracks import (
+    counts_to_gc_arrays,
     load_cytobands_track,
     load_default_cytobands_track,
     load_gc_track,
@@ -37,6 +40,7 @@ __all__ = [
     "BUNDLED_HG38_GENES_RESOURCE",
     "ScanAlignmentResult",
     "alignment_format",
+    "counts_to_gc_arrays",
     "filter_reference_branches",
     "load_cytobands_track",
     "load_default_cytobands_track",
@@ -47,10 +51,12 @@ __all__ = [
     "load_samplesheet",
     "read_alignment_header",
     "read_fasta_contigs",
+    "read_gc_track_parquet",
     "read_reference_parquet",
     "read_sample_buffers",
     "scan_alignment_bins",
     "validate_alignment_inputs",
+    "write_gc_track_parquet",
     "write_reference_parquet",
     "write_sample_parquet",
     "write_text_atomic",

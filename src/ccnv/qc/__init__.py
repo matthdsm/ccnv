@@ -25,6 +25,7 @@ from ccnv.qc.reference import (
 from ccnv.qc.sample import (
     QC_COUNTERS,
     build_extract_qc_payload,
+    build_ref_gc_qc_payload,
     build_run_metadata,
     build_sample_qc,
     compute_cohort_fingerprint,
@@ -55,6 +56,7 @@ __all__ = [
     "ReferenceQCError",
     "build_extract_qc_payload",
     "build_predict_qc_payload",
+    "build_ref_gc_qc_payload",
     "build_run_metadata",
     "build_sample_qc",
     "compute_branch_qc",
