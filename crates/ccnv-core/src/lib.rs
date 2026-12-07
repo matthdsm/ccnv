@@ -52,17 +52,7 @@ fn append_fai_extension(path: &Path) -> PathBuf {
 
 pub(crate) fn find_fai_path(fasta_path: &Path) -> Option<PathBuf> {
     let direct = append_fai_extension(fasta_path);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let resolved = std::fs::canonicalize(fasta_path).ok()?;
-    if resolved != fasta_path {
-        let canonical = append_fai_extension(&resolved);
-        if canonical.is_file() {
-            return Some(canonical);
-        }
-    }
-    None
+    direct.is_file().then_some(direct)
 }
 
 pub(crate) fn read_fai(fai_path: &Path) -> Result<fasta::fai::Index, String> {
@@ -168,7 +158,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn find_fai_path_prefers_sibling_then_canonical() {
+    fn find_fai_path_uses_adjacent_sibling_only() {
         let base = std::env::temp_dir().join(format!("ccnv_fai_lookup_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let real_dir = base.join("real");
@@ -186,8 +176,8 @@ mod tests {
         assert_eq!(find_fai_path(&link_fa), None);
 
         std::fs::write(&real_fai, b"chr1\t4\t6\t4\t5\n").unwrap();
-        let canonical_real_fai = std::fs::canonicalize(&real_fai).unwrap();
-        assert_eq!(find_fai_path(&link_fa), Some(canonical_real_fai));
+        assert_eq!(find_fai_path(&link_fa), None);
+        assert_eq!(find_fai_path(&real_fa), Some(real_fai));
 
         std::fs::write(&link_fai, b"chr1\t4\t6\t4\t5\n").unwrap();
         assert_eq!(find_fai_path(&link_fa), Some(link_fai));

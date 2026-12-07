@@ -57,13 +57,32 @@ mod tests {
             .unwrap_err();
         assert!(err_mul.contains("overflow"), "unexpected error: {err_mul}");
 
-        let half = (usize::MAX / 2) as isize;
-        let err_add = validate_contig_specs(
-            vec![("chr1".to_owned(), half), ("chr2".to_owned(), half)],
+        let max_single = (usize::MAX / NUM_GC_QUANTILES) as isize;
+        let err_agg_mul = validate_contig_specs(
+            vec![("chr1".to_owned(), max_single), ("chr2".to_owned(), 1)],
             1,
             NUM_GC_QUANTILES,
         )
         .unwrap_err();
-        assert!(err_add.contains("overflow"), "unexpected error: {err_add}");
+        assert!(
+            err_agg_mul.contains("buffer size overflow"),
+            "unexpected error: {err_agg_mul}"
+        );
+
+        let half = (usize::MAX / 2) as isize;
+        let err_agg_add = validate_contig_specs(
+            vec![
+                ("chr1".to_owned(), half),
+                ("chr2".to_owned(), half),
+                ("chr3".to_owned(), 2),
+            ],
+            1,
+            1,
+        )
+        .unwrap_err();
+        assert!(
+            err_agg_add.contains("total bin count overflow"),
+            "unexpected error: {err_agg_add}"
+        );
     }
 }

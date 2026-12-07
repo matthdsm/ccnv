@@ -212,9 +212,11 @@ where
     let mut name_buf: Vec<u8> = Vec::with_capacity(64);
 
     loop {
-        let buf = reader
-            .fill_buf()
-            .map_err(|e| format!("FASTA read error in {}: {e}", path.display()))?;
+        let buf = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("FASTA read error in {}: {e}", path.display())),
+        };
         if buf.is_empty() {
             break;
         }
