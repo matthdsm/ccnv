@@ -22,7 +22,9 @@ from ccnv.features.cohort import (
     estimate_size_factors,
     load_and_assemble_cohort,
     mask_low_coverage_per_contig,
+    subset_cohort,
 )
+from ccnv.features.cohort_qc import CohortScreeningResult, screen_cohort_samples
 from ccnv.features.covariates import (
     covariate_features,
     mask_covariates,
@@ -48,6 +50,7 @@ from ccnv.models import (
     NUM_PROTOTYPES_PER_BIN,
     AnalysisMode,
     BranchFitArrays,
+    CohortQcAction,
     CovariateError,
     InvalidInputError,
     PrenatalModelMetadata,
@@ -156,10 +159,15 @@ def run(config: ReferenceConfig) -> Path:
                 write_json=True,
                 emit_stderr=True,
                 stage="reference",
+                cohort_sample_names=(
+                    [entry.filepath.name for entry in config.entries]
+                    if config.entries
+                    else None
+                ),
                 run=resolve_run_metadata(
                     "reference",
                     config,
-                    exclude=("entries",),
+                    exclude=("entries", "cohort_qc_thresholds"),
                     inputs=inputs_fp,
                     outputs=outputs_fp,
                     started_at=started_at,
@@ -171,12 +179,126 @@ def run(config: ReferenceConfig) -> Path:
     return path
 
 
+def _compute_cohort_usable(
+    cohort: Cohort,
+    *,
+    cohort_gc: NDArray[np.float64] | None,
+    cohort_map: NDArray[np.float64] | None,
+    cohort_n_mask: NDArray[np.bool_] | None,
+    min_mappability: float,
+) -> NDArray[np.bool_]:
+    _, cohort_c_ids = np.unique(
+        np.asarray(cohort.contigs, dtype=str), return_inverse=True
+    )
+    cohort_exp = compute_bin_exposure(cohort.starts, cohort.ends, cohort.bin_size)
+    return mask_covariates(
+        mask_low_coverage_per_contig(
+            cohort.counts, cohort_c_ids.astype(np.int32), cohort_exp
+        ),
+        gc=cohort_gc,
+        mappability=cohort_map,
+        n_mask=cohort_n_mask,
+        min_mappability=min_mappability,
+    )
+
+
+def _apply_cohort_screening(
+    cohort: Cohort,
+    config: ReferenceConfig,
+    *,
+    autosomes: tuple[str, ...],
+    sex_contigs: tuple[str, ...],
+    signal: str | None,
+    cohort_gc: NDArray[np.float64] | None,
+    cohort_map: NDArray[np.float64] | None,
+    cohort_n_mask: NDArray[np.bool_] | None,
+) -> tuple[Cohort, ReferenceConfig, CohortScreeningResult, NDArray[np.bool_]]:
+    """Screen cohort controls, enforce exclude/warn/fail policy, and refresh usability mask."""
+    n_samples = int(cohort.counts.shape[1])
+    scratch_dir = config.prefix.expanduser().parent
+    cohort_usable = _compute_cohort_usable(
+        cohort,
+        cohort_gc=cohort_gc,
+        cohort_map=cohort_map,
+        cohort_n_mask=cohort_n_mask,
+        min_mappability=config.min_mappability,
+    )
+    explicit_sexes: tuple[SexLabel | None, ...] | None = (
+        tuple(
+            "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
+            for e in config.entries
+        )
+        if config.entries and len(config.entries) == n_samples
+        else None
+    )
+    screening = screen_cohort_samples(
+        cohort,
+        usable=cohort_usable,
+        autosomes=autosomes,
+        sex_contigs=sex_contigs,
+        signal_contig=signal,
+        mode=config.mode,
+        action=config.cohort_qc_action,
+        min_sex_group_size=config.min_sex_group_size,
+        sex_cutoff=config.sex_cutoff,
+        explicit_sexes=explicit_sexes,
+        cohort_gc=cohort_gc,
+        thresholds=config.cohort_qc_thresholds,
+        max_batch_memory_mb=config.max_batch_memory_mb,
+        scratch_dir=scratch_dir,
+    )
+    if screening.flagged_count > 0:
+        warn_lines = screening.format_warning_lines()
+        for line in warn_lines:
+            logger.warning("%s", line)
+        if screening.action == CohortQcAction.fail:
+            raise ReferenceError("\n".join(warn_lines))
+        if screening.action == CohortQcAction.exclude:
+            if screening.retained_sample_count < config.min_cohort_size:
+                raise ReferenceError(
+                    f"cohort anomaly screening excluded "
+                    f"{screening.excluded_count}/{screening.input_sample_count} "
+                    f"sample(s), leaving {screening.retained_sample_count} < "
+                    f"min_cohort_size ({config.min_cohort_size}); inspect flagged "
+                    "samples or pass --cohort-qc-action warn"
+                )
+            keep_mask = ~screening.excluded_mask
+            cohort = subset_cohort(
+                cohort,
+                keep_mask,
+                max_batch_memory_mb=config.max_batch_memory_mb,
+                scratch_dir=scratch_dir,
+            )
+            if config.entries and len(config.entries) == screening.input_sample_count:
+                config = replace(
+                    config,
+                    entries=tuple(
+                        e
+                        for e, keep in zip(config.entries, keep_mask, strict=True)
+                        if bool(keep)
+                    ),
+                )
+            cohort_usable = _compute_cohort_usable(
+                cohort,
+                cohort_gc=cohort_gc,
+                cohort_map=cohort_map,
+                cohort_n_mask=cohort_n_mask,
+                min_mappability=config.min_mappability,
+            )
+    return cohort, config, screening, cohort_usable
+
+
 def build_reference_table(
     cohort: Cohort,
     config: ReferenceConfig,
 ) -> pa.Table:
-    """Fit autosomal and optional sex-contig branches into one Schema v2.0.0 table."""
+    """Screen cohort controls and fit autosomal, sex, and optional prenatal branches into one Schema v2.0.0 table."""
     is_flat = config.fasta is not None
+    if is_flat and config.mode == "prenatal":
+        raise ReferenceError(
+            "Flat FASTA references are only supported in --mode germline; "
+            "--mode prenatal requires a cohort --samplesheet."
+        )
     n_samples = int(cohort.counts.shape[1])
     if not is_flat and n_samples < config.min_cohort_size:
         raise ReferenceError(
@@ -212,6 +334,72 @@ def build_reference_table(
     autosomes, sex_contigs = _resolve_contig_roles(cohort, config)
     signal = _resolve_sex_signal(cohort, config)
 
+    screening: CohortScreeningResult | None = None
+    prenatal_meta: PrenatalModelMetadata | None = None
+    prenatal_branch_fits: tuple[BranchFitArrays, ...] = ()
+
+    if is_flat:
+        sexes: tuple[SexLabel, ...] | None = None
+        sex_source = "none"
+        inference: SexInference | None = None
+    else:
+        cohort, config, screening, cohort_usable = _apply_cohort_screening(
+            cohort,
+            config,
+            autosomes=autosomes,
+            sex_contigs=sex_contigs,
+            signal=signal,
+            cohort_gc=cohort_gc,
+            cohort_map=cohort_map,
+            cohort_n_mask=cohort_n_mask,
+        )
+        n_samples = int(cohort.counts.shape[1])
+        if config.mode == "prenatal":
+            if config.prenatal_bin_size < 1:
+                raise ReferenceError("prenatal_bin_size must be a positive integer")
+            if config.prenatal_bin_size < cohort.bin_size:
+                raise ReferenceError(
+                    f"prenatal_bin_size ({config.prenatal_bin_size}) must be >= "
+                    f"cohort bin_size ({cohort.bin_size})"
+                )
+            entries = config.entries or tuple(
+                SamplesheetEntry(filepath=Path(f"sample_{i}.ccnv"))
+                for i in range(n_samples)
+            )
+            try:
+                prenatal_meta, prenatal_branch_fits, sexes_tup = fit_prenatal_models(
+                    cohort,
+                    entries,
+                    prenatal_bin_size=config.prenatal_bin_size,
+                    cohort_gc=cohort_gc,
+                    cohort_mappability=cohort_map,
+                    cohort_n_mask=cohort_n_mask,
+                    min_mappability=config.min_mappability,
+                    autosomes=autosomes,
+                    sex_contigs=sex_contigs,
+                    sex_signal_contig=signal,
+                    seed=config.seed,
+                )
+            except (InvalidInputError, ValueError) as err:
+                raise ReferenceError(str(err)) from err
+            sexes = sexes_tup
+            sex_source = "prenatal_model"
+            quarantined = np.zeros(len(sexes_tup), dtype=np.bool_)
+            if prenatal_meta.quarantined_samples is not None:
+                quarantined[prenatal_meta.quarantined_samples] = True
+            inference = SexInference(
+                labels=sexes,
+                cutoff=float(prenatal_meta.yfrac_threshold),
+                fractions=(),
+                passed=True,
+                reason="prenatal_model",
+                quarantined_mask=quarantined,
+            )
+        else:
+            sexes, sex_source, inference = _resolve_sexes(
+                cohort, config, sex_contigs, signal, cohort_usable
+            )
+
     bin_size = cohort.bin_size
     contig_lengths = dict(cohort.contig_lengths)
     first_filters: dict[str, object] | None = None
@@ -219,70 +407,6 @@ def build_reference_table(
         raw_f = cohort.sample_metadata[0].get("filters")
         if isinstance(raw_f, Mapping):
             first_filters = {str(k): v for k, v in raw_f.items()}
-
-    prenatal_meta: PrenatalModelMetadata | None = None
-    prenatal_branch_fits: tuple[BranchFitArrays, ...] = ()
-
-    if config.mode == "prenatal":
-        if config.prenatal_bin_size < 1:
-            raise ReferenceError("prenatal_bin_size must be a positive integer")
-        if config.prenatal_bin_size < cohort.bin_size:
-            raise ReferenceError(
-                f"prenatal_bin_size ({config.prenatal_bin_size}) must be >= "
-                f"cohort bin_size ({cohort.bin_size})"
-            )
-        entries = config.entries or tuple(
-            SamplesheetEntry(filepath=Path(f"sample_{i}.ccnv"))
-            for i in range(n_samples)
-        )
-        try:
-            prenatal_meta, prenatal_branch_fits, sexes_tup = fit_prenatal_models(
-                cohort,
-                entries,
-                prenatal_bin_size=config.prenatal_bin_size,
-                cohort_gc=cohort_gc,
-                cohort_mappability=cohort_map,
-                cohort_n_mask=cohort_n_mask,
-                min_mappability=config.min_mappability,
-                autosomes=autosomes,
-                sex_contigs=sex_contigs,
-                sex_signal_contig=signal,
-                seed=config.seed,
-            )
-        except (InvalidInputError, ValueError) as err:
-            raise ReferenceError(str(err)) from err
-        sexes: tuple[SexLabel, ...] | None = sexes_tup
-        sex_source = "prenatal_model"
-        quarantined = np.zeros(len(sexes_tup), dtype=np.bool_)
-        if prenatal_meta.quarantined_samples is not None:
-            quarantined[prenatal_meta.quarantined_samples] = True
-        inference: SexInference | None = SexInference(
-            labels=sexes,
-            cutoff=float(prenatal_meta.yfrac_threshold),
-            fractions=(),
-            passed=True,
-            reason="prenatal_model",
-            quarantined_mask=quarantined,
-        )
-    elif is_flat:
-        sexes, sex_source, inference = None, "none", None
-    else:
-        _, cohort_c_ids = np.unique(
-            np.asarray(cohort.contigs, dtype=str), return_inverse=True
-        )
-        cohort_exp = compute_bin_exposure(cohort.starts, cohort.ends, cohort.bin_size)
-        cohort_usable = mask_covariates(
-            mask_low_coverage_per_contig(
-                cohort.counts, cohort_c_ids.astype(np.int32), cohort_exp
-            ),
-            gc=cohort_gc,
-            mappability=cohort_map,
-            n_mask=cohort_n_mask,
-            min_mappability=config.min_mappability,
-        )
-        sexes, sex_source, inference = _resolve_sexes(
-            cohort, config, sex_contigs, signal, cohort_usable
-        )
 
     if (
         config.mode == "prenatal"
@@ -378,6 +502,7 @@ def build_reference_table(
         min_mappability=config.min_mappability,
         branch_pca_ranks=branch_pca_ranks,
         filters=first_filters,
+        cohort_qc=(screening.to_parquet_summary() if screening is not None else None),
         prenatal=prenatal_meta if config.mode == "prenatal" else None,
     )
     return assemble_reference_table(

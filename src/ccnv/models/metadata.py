@@ -763,6 +763,7 @@ class ReferenceMetadata:
     min_mappability: float = DEFAULT_MIN_MAPPABILITY
     branch_pca_ranks: dict[str, int] | None = None
     filters: dict[str, object] | None = None
+    cohort_qc: dict[str, object] | None = None
     schema_version: str = SCHEMA_VERSION
     coordinate_system: str = COORDINATE_SYSTEM
     prenatal: PrenatalModelMetadata | None = None
@@ -805,7 +806,7 @@ class ReferenceMetadata:
             if f.name in _REF_TOP_KEYS:
                 continue
             val = getattr(self, f.name)
-            if f.name == "prenatal_bin_size" and val is None:
+            if f.name in ("prenatal_bin_size", "cohort_qc") and val is None:
                 continue
             if f.name == "mode":
                 model[f.name] = str(val)
@@ -897,6 +898,7 @@ class ReferenceMetadata:
                 ),
                 branch_pca_ranks=branch_pca_ranks,
                 filters=_opt_nullable_obj_dict(model, "filters"),
+                cohort_qc=_opt_nullable_obj_dict(model, "cohort_qc"),
                 schema_version=schema_version,
                 coordinate_system=coordinate_system,
                 prenatal=prenatal_meta,

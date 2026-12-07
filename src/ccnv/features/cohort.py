@@ -62,6 +62,7 @@ __all__ = [
     "load_and_assemble_cohort",
     "mask_low_coverage_per_contig",
     "rebin_cohort",
+    "subset_cohort",
     "validate_cohort",
 ]
 
@@ -848,6 +849,75 @@ def rebin_cohort(cohort: Cohort, target_bin_size: int) -> Cohort:
         target_bin_size,
         cohort.paths,
         cohort.sample_metadata,
+    )
+
+
+def subset_cohort(
+    cohort: Cohort,
+    keep_mask: NDArray[np.bool_],
+    *,
+    max_batch_memory_mb: int = 256,
+    scratch_dir: Path | None = None,
+) -> Cohort:
+    """Return a Cohort restricted to samples where keep_mask is True."""
+    n_bins, n_samples = cohort.counts.shape
+    mask = np.asarray(keep_mask, dtype=np.bool_)
+    if mask.shape != (n_samples,):
+        raise InvalidInputError("keep_mask length must match cohort sample count")
+    keep_idx = np.flatnonzero(mask)
+    if keep_idx.size == 0:
+        raise ReferenceError("cannot subset cohort to zero samples")
+    if keep_idx.size == n_samples:
+        return cohort
+
+    sub_counts = alloc_cohort_counts(
+        n_bins,
+        int(keep_idx.size),
+        max_batch_memory_mb,
+        scratch_dir=scratch_dir,
+    )
+    for r0 in range(0, n_bins, 32_768):
+        r1 = min(n_bins, r0 + 32_768)
+        sub_counts[r0:r1] = np.asarray(cohort.counts[r0:r1, keep_idx], dtype=np.float32)
+
+    sub_paths = tuple(cohort.paths[int(i)] for i in keep_idx)
+    sub_meta = (
+        tuple(cohort.sample_metadata[int(i)] for i in keep_idx)
+        if len(cohort.sample_metadata) == n_samples
+        else cohort.sample_metadata
+    )
+    sub_tables = (
+        tuple(cohort.in_memory_tables[int(i)] for i in keep_idx)
+        if len(cohort.in_memory_tables) == n_samples
+        else cohort.in_memory_tables
+    )
+
+    ref_frag_len = cohort.ref_frag_len
+    ref_ep_rate = cohort.ref_ep_rate
+    if len(sub_tables) == keep_idx.size and (
+        ref_frag_len is not None or ref_ep_rate is not None
+    ):
+        sum_count = np.zeros(n_bins, dtype=np.float64)
+        sum_paired = np.zeros(n_bins, dtype=np.float64)
+        sum_flen = np.zeros(n_bins, dtype=np.float64)
+        sum_ep = np.zeros(n_bins, dtype=np.float64)
+        for bufs in sub_tables:
+            sum_count += bufs.count
+            sum_paired += bufs.paired_count
+            sum_flen += bufs.frag_len_sum
+            sum_ep += bufs.endpoint_count
+        ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
+            sum_count, sum_paired, sum_flen, sum_ep, is_paired=True
+        )
+
+    return replace(
+        cohort,
+        counts=sub_counts,
+        paths=sub_paths,
+        sample_metadata=sub_meta,
+        in_memory_tables=sub_tables,
+        ref_frag_len=ref_frag_len,
+        ref_ep_rate=ref_ep_rate,
     )
 
 

@@ -19,7 +19,7 @@ The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circul
 flowchart TB
     CLI["ccnv.cli (Typer commands)"] --> ORCH["Stage Orchestrators (extract, reference, ref_gc, ref_qc, predict)"]
     PKG["ccnv.__init__ (lazy aliases)"] --> ORCH
-    ORCH --> FEAT["ccnv.features (binning, cohort, normalization, sex, prenatal, fragmentomics)"]
+    ORCH --> FEAT["ccnv.features (binning, cohort, cohort_qc, normalization, sex, prenatal, fragmentomics)"]
     ORCH --> QC["ccnv.qc (sample, reference, predict)"]
     ORCH --> REP["ccnv.report (bed, vcf, iscn, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, segmentation, prenatal_math, fragmentomics)"]
@@ -135,6 +135,8 @@ flowchart LR
     R_REF --> B_REF["reference.build_reference_table"]
     B_REF --> TR_LOAD["tracks.load_gc_track / tracks.load_mappability_track"]
     B_REF --> R_CR["_resolve_contig_roles"]
+    B_REF --> CQC["cohort_qc.screen_cohort_samples"]
+    B_REF --> CH_SUB["cohort.subset_cohort"]
     B_REF --> R_SEX["_resolve_sexes"]
     R_SEX --> SEX_INF["sex.infer_sample_sexes / sex.infer_germline_sex_2d"]
     B_REF --> PR_FIT["prenatal.fit_prenatal_models"]

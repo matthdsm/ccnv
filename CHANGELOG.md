@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Pre-Reference Cohort Anomaly Screening (`--cohort-qc-action`)**: Automatically screens `ccnv reference` control cohorts for low-depth/empty-contig, GC-detrended autosomal aneuploidy, sex-chromosome, and high-dispersion outliers before fitting, defaulting to `exclude` with `warn`/`fail` policies.
 - **Pre-Parsed GC Track Subcommand (`ccnv ref-gc`)**: Pre-parse a FASTA once into a compact `.gc.ccnv` Parquet track with parallel `.fai` scanning, reusable across `reference` and `predict` `--gc` runs at native or integer-multiple bin sizes.
 
 ## [1.3.0] - 2026-12-03

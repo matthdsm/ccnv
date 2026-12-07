@@ -122,6 +122,56 @@ class SexBranch(StrEnum):
     male = "male"
 
 
+class CohortQcAction(StrEnum):
+    """Policy for handling anomalous control samples detected before reference fitting."""
+
+    exclude = "exclude"
+    warn = "warn"
+    fail = "fail"
+
+
+@dataclass(frozen=True, slots=True)
+class CohortQcThresholds:
+    """Configurable thresholds for pre-reference cohort anomaly screening."""
+
+    min_relative_depth: float = 0.10
+    min_contig_median_reads: float = 10.0
+    min_autosomal_dev: float | None = None
+    autosomal_z_threshold: float | None = None
+    prenatal_chrx_dev: float = 0.15
+    prenatal_chrx_z_threshold: float = 4.5
+    dispersion_min_ratio: float = 1.5
+    dispersion_z_threshold: float = 4.5
+    dispersion_min_mad: float = 0.05
+
+    def __post_init__(self) -> None:
+        """Validate numeric screening thresholds."""
+        if not math.isfinite(self.min_relative_depth) or not (
+            0.0 <= self.min_relative_depth < 1.0
+        ):
+            raise ValueError("min_relative_depth must be finite in [0, 1)")
+        if (
+            not math.isfinite(self.dispersion_min_ratio)
+            or self.dispersion_min_ratio <= 1.0
+        ):
+            raise ValueError("dispersion_min_ratio must be finite and > 1")
+        for name, val in (
+            ("min_contig_median_reads", self.min_contig_median_reads),
+            ("dispersion_min_mad", self.dispersion_min_mad),
+        ):
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"{name} must be finite and >= 0")
+        for name, opt_val in (
+            ("min_autosomal_dev", self.min_autosomal_dev),
+            ("autosomal_z_threshold", self.autosomal_z_threshold),
+            ("prenatal_chrx_dev", self.prenatal_chrx_dev),
+            ("prenatal_chrx_z_threshold", self.prenatal_chrx_z_threshold),
+            ("dispersion_z_threshold", self.dispersion_z_threshold),
+        ):
+            if opt_val is not None and (not math.isfinite(opt_val) or opt_val <= 0.0):
+                raise ValueError(f"{name} must be finite and > 0")
+
+
 QCStage = Literal["extract", "reference", "ref-gc", "ref-qc", "predict"]
 
 _QC_STAGE_SUFFIX: Final[dict[QCStage, str]] = {
@@ -273,6 +323,10 @@ class ReferenceConfig:
     prenatal_bin_size: int = 100000
     seed: int = 42
     checksum: bool = True
+    cohort_qc_action: CohortQcAction | Literal["exclude", "warn", "fail"] = (
+        CohortQcAction.exclude
+    )
+    cohort_qc_thresholds: CohortQcThresholds | None = None
 
     def __post_init__(self) -> None:
         """Validate reference configuration invariants."""
@@ -294,6 +348,17 @@ class ReferenceConfig:
                 f"mode must be 'germline' or 'prenatal', got {self.mode!r}"
             )
         _require_bool(self.checksum, "checksum")
+        if self.cohort_qc_action not in ("exclude", "warn", "fail"):
+            raise ValueError(
+                "cohort_qc_action must be 'exclude', 'warn', or 'fail', "
+                f"got {self.cohort_qc_action!r}"
+            )
+        if self.cohort_qc_thresholds is not None and not isinstance(
+            self.cohort_qc_thresholds, CohortQcThresholds
+        ):
+            raise TypeError(
+                "cohort_qc_thresholds must be a CohortQcThresholds instance or None"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +461,8 @@ __all__ = [
     "DEFAULT_MIN_MAPPABILITY",
     "DEFAULT_THREADS",
     "AnalysisMode",
+    "CohortQcAction",
+    "CohortQcThresholds",
     "ExtractConfig",
     "PredictConfig",
     "QCStage",

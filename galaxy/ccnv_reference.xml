@@ -75,6 +75,7 @@
         --max-batch-memory-mb '$advanced.max_batch_memory_mb'
         --min-cohort-size '$advanced.min_cohort_size'
         --min-sex-group-size '$advanced.min_sex_group_size'
+        --cohort-qc-action '$advanced.cohort_qc_action'
         $advanced.qc_report
     );
     @COVARIATE_ARGS@
@@ -171,6 +172,11 @@
             <param argument="--max-batch-memory-mb" type="integer" value="256" min="1" label="Max batch memory (MiB)" help="Memory cap before cohort matrices spill to temporary memory-mapped arrays."/>
             <param argument="--min-cohort-size" type="integer" value="10" min="1" label="Minimum cohort size" help="Minimum samples required to fit the autosomal branch."/>
             <param argument="--min-sex-group-size" type="integer" value="5" min="1" label="Minimum sex group size" help="Minimum samples per sex required to fit a sex-specific branch."/>
+            <param argument="--cohort-qc-action" type="select" label="Anomalous control sample policy" help="Action applied when pre-reference cohort screening flags low-depth, autosomal-aneuploid, sex-aneuploid, or high-dispersion control samples.">
+                <option value="exclude" selected="true">Exclude flagged samples before fitting (default)</option>
+                <option value="warn">Warn and retain flagged samples</option>
+                <option value="fail">Fail fast before fitting</option>
+            </param>
             <param argument="--qc-report" type="boolean" truevalue="--qc-report" falsevalue="--no-qc-report" checked="true" label="Generate reference QC JSON report"/>
         </section>
         <expand macro="checksum_param"/>

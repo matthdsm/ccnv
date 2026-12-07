@@ -11,7 +11,7 @@ flowchart TD
         B --> C["ccnv.models.schemas: SAMPLE_SCHEMA Parquet (.ccnv)"]
     end
     subgraph ReferenceModeling["Cohort & Reference Modeling"]
-        C --> D["ccnv.features.cohort: load_and_assemble_cohort & estimate_size_factors"]
+        C --> D["ccnv.features.cohort & cohort_qc: load_and_assemble_cohort & screen_cohort_samples"]
         D --> E["ccnv.stats.regression: fit_poisson_covariate_trends"]
         E --> F["ccnv.stats.pca: fit_whitened_pca (Whitened SVHT PCA)"]
         F --> G["ccnv.stats.neighbors: fit_prototype_graph (M <= 2,048)"]
@@ -57,7 +57,7 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 
 ### Subpackages & Contracts
 
-- `features`: [features/README.md](./features/README.md) - Binning, dynamic rebinning, 1 Mb super-block DESeq2 cohort normalization, covariate masking, sex inference, fragmentomics feature transforms, and prenatal inference workflows.
+- `features`: [features/README.md](./features/README.md) - Binning, dynamic rebinning, pre-reference cohort anomaly screening, 1 Mb super-block DESeq2 cohort normalization, covariate masking, sex inference, fragmentomics feature transforms, and prenatal inference workflows.
 - `io`: [io/README.md](./io/README.md) - High-performance tile streaming via `ccnv._core`, external track ingestion (FASTA, BigWig, BED/WIG/TSV, custom and bundled GRCh38 cytobands), samplesheet validation, and versioned Parquet I/O.
 - `models`: [models/README.md](./models/README.md) - Domain types, configuration containers, result dataclasses, zero-copy `SampleBuffers` and `BranchFitArrays`, Arrow `2.0.0` schemas, metadata models, validation routines, and exceptions.
 - `qc`: [qc/README.md](./qc/README.md) - Sample read accounting, reference usability auditing (`PASS`/`WARN`/`FAIL`), and atomic JSON QC payload writers.
