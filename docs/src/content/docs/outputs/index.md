@@ -55,7 +55,7 @@ JSON-encoded Parquet schema metadata records `ccnv.artifact_kind` (`"sample"`), 
 
 ### Reference Parquet (`reference`)
 
-Reference tables store 17 columns partitioned by `branch` (`autosomal`, `female_sex`, `male_sex`, plus `prenatal_autosomal` at `100 kb` and `prenatal_ffy` at `5 kb` `chrY` in `--mode prenatal`), alongside scalar prenatal hyperparameters under `ccnv.prenatal` metadata.
+Reference tables store 17 columns partitioned by `branch` (`autosomal`, `female_sex`, `male_sex`, plus `prenatal_autosomal` at `100 kb` and `prenatal_ffy` at `5 kb` `chrY` in `--mode prenatal`), alongside model hyperparameters in `ccnv.model` (including optional anonymous `cohort_qc` screening summaries for cohort builds) and scalar prenatal hyperparameters under `ccnv.prenatal` metadata.
 
 | Column | Arrow Type | Description |
 | :--- | :--- | :--- |

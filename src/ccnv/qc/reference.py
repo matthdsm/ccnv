@@ -40,6 +40,7 @@ CHRY_MIN_USABLE_PCT_WARN: Final[float] = 50.0
 CHRY_MIN_USABLE_PCT_FAIL: Final[float] = 20.0
 CHRY_MEAN_DIST_WARN: Final[float] = 5.0
 CHRY_MEAN_DIST_FAIL: Final[float] = 100.0
+COHORT_EXCLUDED_PCT_WARN: Final[float] = 20.0
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ __all__ = [
     "CHRY_MIN_UNMASKED_PCT_FAIL",
     "CHRY_MIN_USABLE_PCT_FAIL",
     "CHRY_MIN_USABLE_PCT_WARN",
+    "COHORT_EXCLUDED_PCT_WARN",
     "DEFAULT_MIN_REF_BINS",
     "OUTLIER_N_SIGMA",
     "SEVERITY_TO_VERDICT",
@@ -431,6 +433,76 @@ def write_reference_qc_json(path: Path | str, data: Mapping[str, object]) -> Pat
     return target
 
 
+def _evaluate_cohort_screening(
+    cohort_qc: Mapping[str, object] | None,
+    cohort_sample_names: Sequence[str] | None,
+) -> tuple[dict[str, object] | None, int, str | None]:
+    """Hydrate optional operator-facing basenames and evaluate cohort screening severity."""
+    if cohort_qc is None:
+        return None, 0, None
+    screening_data: dict[str, object] = dict(cohort_qc)
+    s_action = str(screening_data.get("action", ""))
+    s_flagged = _metric_int(screening_data, "flagged_count")
+    s_excluded = _metric_int(screening_data, "excluded_count")
+    s_input = _metric_int(screening_data, "input_sample_count")
+    if cohort_sample_names is not None:
+        raw_idx = screening_data.get("flagged_indices", [])
+        raw_reasons = screening_data.get("flagged_reasons", {})
+        raw_metrics = screening_data.get("flagged_metrics", {})
+        reasons_map = raw_reasons if isinstance(raw_reasons, Mapping) else {}
+        metrics_map = raw_metrics if isinstance(raw_metrics, Mapping) else {}
+        indices = (
+            raw_idx
+            if isinstance(raw_idx, Sequence) and not isinstance(raw_idx, (str, bytes))
+            else ()
+        )
+        flagged_list: list[dict[str, object]] = []
+        for item in indices:
+            if not isinstance(item, int) or isinstance(item, bool):
+                continue
+            idx_key = str(item)
+            name = (
+                str(cohort_sample_names[item])
+                if 0 <= item < len(cohort_sample_names)
+                else f"sample_{item}"
+            )
+            item_reasons = reasons_map.get(idx_key)
+            item_metrics = metrics_map.get(idx_key)
+            flagged_list.append(
+                {
+                    "index": item,
+                    "sample": name,
+                    "reasons": list(item_reasons)
+                    if isinstance(item_reasons, Sequence)
+                    and not isinstance(item_reasons, (str, bytes))
+                    else [],
+                    "metrics": dict(item_metrics)
+                    if isinstance(item_metrics, Mapping)
+                    else {},
+                    "excluded": s_action == "exclude",
+                }
+            )
+        screening_data["flagged_samples"] = flagged_list
+    if s_action == "warn" and s_flagged > 0:
+        msg = (
+            f"[cohort] screening flagged {s_flagged} anomalous sample(s) "
+            "(retained under --cohort-qc-action warn)"
+        )
+        return screening_data, 1, msg
+    if (
+        s_action == "exclude"
+        and s_input > 0
+        and (100.0 * s_excluded / s_input) > COHORT_EXCLUDED_PCT_WARN
+    ):
+        excl_pct = 100.0 * s_excluded / s_input
+        msg = (
+            f"[cohort] screening excluded {s_excluded}/{s_input} samples "
+            f"({excl_pct:.1f}%)"
+        )
+        return screening_data, 1, msg
+    return screening_data, 0, None
+
+
 def run_reference_qc_on_table(
     table: pa.Table,
     prefix: Path | str | None = None,
@@ -439,6 +511,7 @@ def run_reference_qc_on_table(
     write_json: bool = True,
     emit_stderr: bool = True,
     stage: Literal["reference", "ref-qc"] = "reference",
+    cohort_sample_names: Sequence[str] | None = None,
     run: Mapping[str, object] | None = None,
 ) -> ReferenceQCOutputs:
     """Analyze an in-memory or loaded reference table, evaluate verdict, and write JSON."""
@@ -516,6 +589,14 @@ def run_reference_qc_on_table(
             "flat FASTA reference lacks empirical cohort noise models and sex branches"
         )
 
+    screening_data, screen_sev, screen_msg = _evaluate_cohort_screening(
+        ref_meta.cohort_qc, cohort_sample_names
+    )
+    if screen_sev > 0:
+        severities.append(screen_sev)
+    if screen_msg is not None:
+        messages.append(screen_msg)
+
     worst = max(severities) if severities else 0
     overall_verdict = SEVERITY_TO_VERDICT[worst]
     logger.debug(
@@ -590,6 +671,7 @@ def run_reference_qc_on_table(
                 else None
             ),
             "sex_inference": ref_meta.sex_inference,
+            **({"screening": screening_data} if screening_data is not None else {}),
         },
         "branches": branches_qc,
     }

@@ -543,10 +543,28 @@ class TestSuperblockDepthAndSex(unittest.TestCase):
             ),
         )
         meta = ReferenceMetadata.from_table(ref_tbl)
-        self.assertIsNotNone(meta.sex_inference)
-        if meta.sex_inference is None:
-            self.fail("expected non-None meta.sex_inference")
-        self.assertEqual(meta.sex_inference.get("quarantined_indices"), [18, 19])
+        self.assertEqual(meta.sample_count, 18)
+        self.assertIsNotNone(meta.cohort_qc)
+        if meta.cohort_qc is None:
+            self.fail("expected non-None meta.cohort_qc")
+        self.assertEqual(meta.cohort_qc.get("flagged_indices"), [18, 19])
+
+        ref_warn = build_reference_table(
+            cohort,
+            ReferenceConfig(
+                entries=entries,
+                prefix=Path("ref_all_m_warn"),
+                pca_components=2,
+                min_cohort_size=5,
+                min_sex_group_size=5,
+                cohort_qc_action="warn",
+            ),
+        )
+        meta_warn = ReferenceMetadata.from_table(ref_warn)
+        self.assertIsNotNone(meta_warn.sex_inference)
+        if meta_warn.sex_inference is None:
+            self.fail("expected non-None meta_warn.sex_inference")
+        self.assertEqual(meta_warn.sex_inference.get("quarantined_indices"), [18, 19])
 
     def test_single_sex_all_female_labeled_quarantines_xo_and_ignores_chry_xtr(
         self,
@@ -582,10 +600,28 @@ class TestSuperblockDepthAndSex(unittest.TestCase):
             ),
         )
         meta = ReferenceMetadata.from_table(ref_tbl)
-        self.assertIsNotNone(meta.sex_inference)
-        if meta.sex_inference is None:
-            self.fail("expected non-None meta.sex_inference")
-        self.assertEqual(meta.sex_inference.get("quarantined_indices"), [19])
+        self.assertEqual(meta.sample_count, 19)
+        self.assertIsNotNone(meta.cohort_qc)
+        if meta.cohort_qc is None:
+            self.fail("expected non-None meta.cohort_qc")
+        self.assertEqual(meta.cohort_qc.get("flagged_indices"), [19])
+
+        ref_warn = build_reference_table(
+            cohort,
+            ReferenceConfig(
+                entries=entries,
+                prefix=Path("ref_all_f_warn"),
+                pca_components=2,
+                min_cohort_size=5,
+                min_sex_group_size=5,
+                cohort_qc_action="warn",
+            ),
+        )
+        meta_warn = ReferenceMetadata.from_table(ref_warn)
+        self.assertIsNotNone(meta_warn.sex_inference)
+        if meta_warn.sex_inference is None:
+            self.fail("expected non-None meta_warn.sex_inference")
+        self.assertEqual(meta_warn.sex_inference.get("quarantined_indices"), [19])
 
     def test_mixed_labeled_cohort_quarantines_sex_label_swaps(self) -> None:
         karyotypes = (
@@ -620,10 +656,28 @@ class TestSuperblockDepthAndSex(unittest.TestCase):
             ),
         )
         meta = ReferenceMetadata.from_table(ref_tbl)
-        self.assertIsNotNone(meta.sex_inference)
-        if meta.sex_inference is None:
-            self.fail("expected non-None meta.sex_inference")
-        self.assertEqual(meta.sex_inference.get("quarantined_indices"), [20, 21])
+        self.assertEqual(meta.sample_count, 20)
+        self.assertIsNotNone(meta.cohort_qc)
+        if meta.cohort_qc is None:
+            self.fail("expected non-None meta.cohort_qc")
+        self.assertEqual(meta.cohort_qc.get("flagged_indices"), [20, 21])
+
+        ref_warn = build_reference_table(
+            cohort,
+            ReferenceConfig(
+                entries=entries,
+                prefix=Path("ref_swapped_warn"),
+                pca_components=2,
+                min_cohort_size=5,
+                min_sex_group_size=5,
+                cohort_qc_action="warn",
+            ),
+        )
+        meta_warn = ReferenceMetadata.from_table(ref_warn)
+        self.assertIsNotNone(meta_warn.sex_inference)
+        if meta_warn.sex_inference is None:
+            self.fail("expected non-None meta_warn.sex_inference")
+        self.assertEqual(meta_warn.sex_inference.get("quarantined_indices"), [20, 21])
 
     def test_infer_germline_sex_2d_streams_memmap_counts_chunked(self) -> None:
         karyotypes = (

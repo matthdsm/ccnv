@@ -18,7 +18,14 @@ from ccnv.features.cohort import (
     load_and_assemble_cohort,
     mask_low_coverage_per_contig,
     rebin_cohort,
+    subset_cohort,
     validate_cohort,
+)
+from ccnv.features.cohort_qc import (
+    CohortScreeningResult,
+    FlaggedSample,
+    resolve_cohort_qc_thresholds,
+    screen_cohort_samples,
 )
 from ccnv.features.covariates import (
     covariate_features,
@@ -89,6 +96,8 @@ __all__ = [
     "BranchNormalizationResult",
     "Cohort",
     "CohortFragmentomicsFit",
+    "CohortScreeningResult",
+    "FlaggedSample",
     "PrenatalLoDMetrics",
     "SexInference",
     "SexLabel",
@@ -140,12 +149,15 @@ __all__ = [
     "rebin_track_1d",
     "resolve_5k_covariates",
     "resolve_chry_anchor_ff",
+    "resolve_cohort_qc_thresholds",
     "resolve_contig_masks",
     "resolve_ffy_bin_size",
     "resolve_fisher_moment_weights",
     "resolve_fragmentomics_compatibility",
     "sample_grid",
+    "screen_cohort_samples",
     "shrink_kish_kappa",
+    "subset_cohort",
     "validate_cohort",
     "validate_min_mappability",
 ]

@@ -2,13 +2,14 @@
 
 ## Overview
 
-The `ccnv.features` package implements in-memory feature extraction, genomic binning and rebinning, cohort validation and 1 Mb super-block DESeq2 depth normalization, covariate masking and feature standardization, cohort and single-sample sex classification, cell-free DNA fragmentomic transformations, and non-invasive prenatal (NIPT) reference and inference workflows (`FFY`, `FFA`, `FFX`, `FF_size`, 4D erfc ray-marginalized SCA, reference-side 24-band Fisher read weighting, Student-$`t_4`$ IRLS active FF fusion, Fisher-weighted `effective_ff`, male-fetus 5 kb `chrY` MSY normalization, and 5-state self-referenced origin engine).
+The `ccnv.features` package implements in-memory feature extraction, genomic binning and rebinning, cohort validation, pre-reference 4-check cohort anomaly screening, 1 Mb super-block DESeq2 depth normalization, covariate masking and feature standardization, cohort and single-sample sex classification, cell-free DNA fragmentomic transformations, and non-invasive prenatal (NIPT) reference and inference workflows (`FFY`, `FFA`, `FFX`, `FF_size`, 4D erfc ray-marginalized SCA, reference-side 24-band Fisher read weighting, Student-$`t_4`$ IRLS active FF fusion, Fisher-weighted `effective_ff`, male-fetus 5 kb `chrY` MSY normalization, and 5-state self-referenced origin engine).
 
 ## Interface
 
 - [`binning.py:bin_intervals`](./binning.py), [`build_coordinate_grid`](./binning.py), [`compute_bin_exposure`](./binning.py), [`align_grid_indices`](./binning.py), [`align_sample_to_grid_indices`](./binning.py), [`rebin_counts`](./binning.py), & [`rebin_counts_matrix`](./binning.py): Generate 0-based half-open interval partitions, fractional bin exposures, $`O(N)`$ coordinate grid index mappings, and mass-conserving 1D/2D cumulative knot rebinning.
 - [`rebinning.py:rebin_sample_buffers`](./rebinning.py): Rebins `SampleBuffers` in memory, using a vectorized NumPy `np.add.reduceat` fast path across all 7 channels on contained integer multiples and count-only cumulative knot interpolation on non-nested grids.
-- [`cohort.py:Cohort`](./cohort.py), [`alloc_cohort_counts`](./cohort.py), [`load_and_assemble_cohort`](./cohort.py), [`validate_cohort`](./cohort.py), & [`rebin_cohort`](./cohort.py): Stream and validate synchronized Fortran-contiguous `float32` cohort matrices (spilling to `np.memmap` above `max_batch_memory_mb`).
+- [`cohort.py:Cohort`](./cohort.py), [`alloc_cohort_counts`](./cohort.py), [`load_and_assemble_cohort`](./cohort.py), [`validate_cohort`](./cohort.py), [`rebin_cohort`](./cohort.py), & [`subset_cohort`](./cohort.py): Stream, validate, rebin, and subset synchronized Fortran-contiguous `float32` cohort matrices (spilling to `np.memmap` above `max_batch_memory_mb`).
+- [`cohort_qc.py:FlaggedSample`](./cohort_qc.py), [`CohortScreeningResult`](./cohort_qc.py), [`resolve_cohort_qc_thresholds`](./cohort_qc.py), & [`screen_cohort_samples`](./cohort_qc.py): Screen germline and prenatal control cohorts across four checks (cohort-relative low depth and empty autosomes, GC-detrended whole-chromosome autosomal imbalance, unified sex-chromosome anomaly quarantine, and streaming GC-detrended adjacent-bin dispersion noise) with anonymous Parquet summaries (`to_parquet_summary`) and operator-facing warnings (`format_warning_lines`).
 - [`cohort.py:cohort_from_fasta`](./cohort.py): Builds a 0-sample coordinate grid from a contig-length `Mapping[str, int]` for flat FASTA reference models.
 - [`cohort.py:build_fisher_weighted_cohort`](./cohort.py): Applies reference-side 24-band Fisher read weights ($`w^{\ast}_{0.08}`$) and pooled per-bin compound-Poisson variance dispersion factors across cohort sample `frag_bands` for prenatal CNV reference branches.
 - [`cohort.py:estimate_size_factors`](./cohort.py) & [`mask_low_coverage_per_contig`](./cohort.py): Compute DESeq2 median-of-ratios library size factors over 1 Mb super-blocks and flag usable bins per contig exceeding 5% of positive median contig coverage.
@@ -24,7 +25,8 @@ The `ccnv.features` package implements in-memory feature extraction, genomic bin
 
 - [`binning.py:rebin_counts`](./binning.py) & [`rebin_counts_matrix`](./binning.py): Source and target partitions must share identical positive contig lengths and strictly increasing non-overlapping intervals arranged in contiguous per-contig runs; output counts are non-negative and conserve total read mass.
 - [`rebinning.py:rebin_sample_buffers`](./rebinning.py): Rejects upsampling to a finer target bin size (`BinCompatibilityError`); non-nested coarsening redistributes `count` only while zeroing fragmentomic channels and clearing `ccnv.fragmentomics` metadata.
-- [`cohort.py:validate_cohort`](./cohort.py): Rejects mixed paired-end and single-end cohorts (`ReferenceError`) as well as mismatched contig layouts or bin coordinates.
+- [`cohort.py:validate_cohort`](./cohort.py) & [`subset_cohort`](./cohort.py): Reject mixed paired-end and single-end cohorts (`ReferenceError`), mismatched contig layouts or bin coordinates, and zero-sample subsets; recompute fragmentomic cohort covariates when in-memory tables are subsetted.
+- [`cohort_qc.py:screen_cohort_samples`](./cohort_qc.py): Excludes Check 1 low-depth failures from baseline medians/MADs for Checks 2–4, merges sparse GC strata monotonically to $`\ge 10`$ bins, and emits strictly path- and filename-free Parquet metadata via `CohortScreeningResult.to_parquet_summary()`.
 - [`sex.py:infer_germline_sex_2d`](./sex.py) & [`infer_single_sample_sex`](./sex.py): Exclude PAR1/PAR2/XTR pseudoautosomal intervals before evaluating non-PAR `chrX`/`chrY` dosage and quarantine $`4.5\sigma`$ MAD ellipse sex-chromosome aneuploid outliers from reference branch training.
 - [`covariates.py:validate_min_mappability`](./covariates.py): Minimum mappability threshold must be a finite float in $`[0.0, 1.0]`$.
 - [`normalization.py:normalize_sample_branch`](./normalization.py): Requires positive unmasked reference bins aligned onto the sample grid (`PredictError`) and shrinks per-bin compound-Poisson variance dispersion factors toward the branch median at low effective read counts.
@@ -33,7 +35,7 @@ The `ccnv.features` package implements in-memory feature extraction, genomic bin
 
 ## Side Effects
 
-- [`cohort.py:load_and_assemble_cohort`](./cohort.py) & [`build_fisher_weighted_cohort`](./cohort.py): Read sample Parquet files across worker threads and spill large cohort matrices to temporary `np.memmap` files when exceeding `max_batch_memory_mb`.
+- [`cohort.py:load_and_assemble_cohort`](./cohort.py), [`subset_cohort`](./cohort.py), & [`build_fisher_weighted_cohort`](./cohort.py): Read sample Parquet files across worker threads and spill large cohort matrices to temporary `np.memmap` files in `scratch_dir` when exceeding `max_batch_memory_mb`.
 
 ## Verification
 

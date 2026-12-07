@@ -194,10 +194,10 @@ def _command_cases(
         "autosomal_contig=chr1,chr2;sex_contig=chrX,chrY;sex_signal_contig=chrY;sex_cutoff=0.005"
     )
     adv_min = _ad(
-        "pca_components=;max_batch_memory_mb=256;min_cohort_size=10;min_sex_group_size=5;qc_report=--qc-report"
+        "pca_components=;max_batch_memory_mb=256;min_cohort_size=10;min_sex_group_size=5;cohort_qc_action=exclude;qc_report=--qc-report"
     )
     adv_max = _ad(
-        "pca_components=8;max_batch_memory_mb=512;min_cohort_size=12;min_sex_group_size=4;qc_report=--no-qc-report"
+        "pca_components=8;max_batch_memory_mb=512;min_cohort_size=12;min_sex_group_size=4;cohort_qc_action=warn;qc_report=--no-qc-report"
     )
     call_min = _ad(
         "penalty=1.0;z_threshold=3.0;ratio_threshold=;min_reference_bins=3;mask_repeats=3;max_blacklist_gap=2000000"

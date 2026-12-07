@@ -181,7 +181,7 @@ Written to `<prefix>.ccnv.ref_gc_qc.json`. Summarizes pre-parsed GC track bin co
 
 ## `reference` & `ref-qc`
 
-Written to `<prefix>.ccnv.reference_qc.json` (during `ccnv reference`, unless `--no-qc-report` is set) and `<prefix>.ccnv.ref_qc.json` (during `ccnv ref-qc`). Both share the same schema covering overall usability verdict (`PASS`, `WARN`, `FAIL`), cohort sex inference diagnostics, per-branch prototype distance summaries, and an optional `"prenatal"` block for `--mode prenatal` references.
+Written to `<prefix>.ccnv.reference_qc.json` (during `ccnv reference`, unless `--no-qc-report` is set) and `<prefix>.ccnv.ref_qc.json` (during `ccnv ref-qc`). Both share the same schema covering overall usability verdict (`PASS`, `WARN`, `FAIL`), cohort sex inference diagnostics, an optional pre-reference anomaly screening block (`cohort.screening`, omitted for flat `--fasta` references and older reference files without `ccnv.model.cohort_qc` metadata; includes basename-hydrated `flagged_samples` during `ccnv reference` and anonymous `flagged_indices` only during standalone `ccnv ref-qc`), per-branch prototype distance summaries, and an optional `"prenatal"` block for `--mode prenatal` references.
 
 For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"` is `{}`; for `ccnv reference`, `"run.inputs"` records `samplesheet` and aggregate `cohort` (or `fasta`) plus optional `gc`/`mappability` tracks, and `"run.outputs"` records `reference_parquet`.
 
@@ -217,6 +217,32 @@ For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"
       "fractions": ["<float>"],
       "reason": "<string>",
       "quarantined_indices": ["<int>"]
+    },
+    "screening": {
+      "action": "<exclude | warn | fail>",
+      "input_sample_count": "<int>",
+      "retained_sample_count": "<int>",
+      "flagged_count": "<int>",
+      "excluded_count": "<int>",
+      "flagged_indices": ["<int>"],
+      "reason_counts": {
+        "<reason>": "<int>"
+      },
+      "flagged_reasons": {
+        "<index>": ["<string>"]
+      },
+      "flagged_metrics": {
+        "<index>": "<object>"
+      },
+      "flagged_samples": [
+        {
+          "index": "<int>",
+          "sample": "<string>",
+          "reasons": ["<string>"],
+          "metrics": "<object>",
+          "excluded": "<bool>"
+        }
+      ]
     }
   },
   "branches": {

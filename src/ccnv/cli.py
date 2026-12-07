@@ -21,6 +21,7 @@ from ccnv.models.config import (
     DEFAULT_MIN_MAPPABILITY,
     DEFAULT_THREADS,
     AnalysisMode,
+    CohortQcAction,
     ExtractConfig,
     PredictConfig,
     QCStage,
@@ -417,6 +418,16 @@ def reference(
             help="Generate reference quality control report",
         ),
     ] = True,
+    cohort_qc_action: Annotated[
+        CohortQcAction,
+        typer.Option(
+            "--cohort-qc-action",
+            help=(
+                "Policy for anomalous control samples flagged before reference "
+                "fitting (exclude, warn, or fail)"
+            ),
+        ),
+    ] = CohortQcAction.exclude,
     mappability: MappabilityOption = None,
     gc: GcOption = None,
     min_mappability: MinMappabilityOption = DEFAULT_MIN_MAPPABILITY,
@@ -455,6 +466,7 @@ def reference(
                 ),
                 bin_size=bin_size,
                 checksum=checksum,
+                cohort_qc_action=cohort_qc_action,
                 fasta=fasta,
                 gc=gc,
                 mappability=mappability,

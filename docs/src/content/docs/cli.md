@@ -69,6 +69,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--gc` | unset (or FASTA in flat mode) | GC content track (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). Automatically derived from the input FASTA in flat reference mode when omitted. |
 | `--min-mappability` | `0.5` | Minimum bin mappability in `[0, 1]` required to keep a bin unmasked when `--mappability` is provided. |
 | `--qc-report / --no-qc-report` | `--qc-report` | Write the reference QC JSON report and print a QC summary to `stderr`. |
+| `--cohort-qc-action` | `exclude` | Policy for anomalous control samples flagged before reference fitting (`exclude`, `warn`, or `fail`). |
 | `-t`, `--threads` | CPU count | CPU budget for parallel sample loading and reference modeling. |
 | `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
