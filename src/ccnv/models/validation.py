@@ -24,11 +24,15 @@ from ccnv.models.schemas import (
     BRANCH_PRENATAL_AUTOSOMAL,
     GC_TRACK_SCHEMA,
     KNOWN_REFERENCE_BRANCHES,
+    NUM_GC_QUANTILES,
     SAMPLE_SCHEMA,
     build_reference_schema,
     canonical_dictionary_array,
+    fixed_size_list_to_numpy,
     gc_track_bin_widths,
 )
+
+_GC_SLIDING_WINDOW_BP: Final[int] = 200
 
 _COMMON_METADATA: Final[frozenset[str]] = frozenset(
     {
@@ -211,8 +215,19 @@ def validate_gc_track_table(table: pa.Table) -> GcTrackMetadata:
     )
     if bool(np.any(gc_bases > valid_bases)):
         raise SchemaError("GC track contains bins where gc_bases > valid_bases")
-    if bool(np.any(valid_bases > gc_track_bin_widths(gc_meta))):
+    bin_widths = gc_track_bin_widths(gc_meta)
+    if bool(np.any(valid_bases > bin_widths)):
         raise SchemaError("GC track contains bins where valid_bases > bin width")
+    gc_q_counts = fixed_size_list_to_numpy(
+        table.column("gc_quantile_counts"), NUM_GC_QUANTILES, np.uint32
+    )
+    max_windows = np.maximum(
+        bin_widths.astype(np.int64) - (_GC_SLIDING_WINDOW_BP - 1), 1
+    ).astype(np.uint64)
+    if bool(np.any(gc_q_counts.sum(axis=1, dtype=np.uint64) > max_windows)):
+        raise SchemaError(
+            "GC track contains bins where gc_quantile_counts total exceeds bin window count"
+        )
     return gc_meta
 
 

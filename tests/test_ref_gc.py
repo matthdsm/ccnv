@@ -543,6 +543,60 @@ class TestRefGcTrack(unittest.TestCase):
         with self.assertRaises(SchemaError):
             validate_gc_track_table(bad_width)
 
+        # gc_quantile_counts total must not exceed max bin-local 200 bp windows
+        # (301 for 500 bp bin, 51 for 250 bp partial bin), summing in uint64.
+        def _q_table(
+            q_flat: list[int],
+            *,
+            gb: list[int],
+            vb: list[int],
+            tbl_schema: pa.Schema,
+        ) -> pa.Table:
+            return pa.table(
+                {
+                    "gc_bases": pa.array(gb, type=pa.uint32()),
+                    "valid_bases": pa.array(vb, type=pa.uint32()),
+                    "gc_quantile_counts": pa.FixedSizeListArray.from_arrays(
+                        pa.array(q_flat, type=pa.uint32()), NUM_GC_QUANTILES
+                    ),
+                },
+                schema=tbl_schema,
+            )
+
+        zeros = [0] * NUM_GC_QUANTILES
+        for bad_q in (
+            [302, *zeros[1:], *zeros],
+            [*zeros, 52, *zeros[1:]],
+            [MAX_SCHEMA_COORD, *zeros[1:], *zeros],
+            [2_000_000_000, 2_000_000_000, 2_000_000_000, *zeros[3:], *zeros],
+        ):
+            with self.assertRaises(SchemaError):
+                validate_gc_track_table(
+                    _q_table(bad_q, gb=[200, 100], vb=[500, 250], tbl_schema=schema)
+                )
+
+        # Exact max bin-local window counts (301, 51) and short (<200 bp) bin max (1) pass.
+        validate_gc_track_table(
+            _q_table(
+                [301, *zeros[1:], 51, *zeros[1:]],
+                gb=[200, 100],
+                vb=[500, 250],
+                tbl_schema=schema,
+            )
+        )
+        short_schema = GC_TRACK_SCHEMA.with_metadata(
+            GcTrackMetadata(
+                bin_size=500, contig_lengths={"chr1": 100}, contig_order=("chr1",)
+            ).build_arrow_metadata()
+        )
+        validate_gc_track_table(
+            _q_table([1, *zeros[1:]], gb=[50], vb=[100], tbl_schema=short_schema)
+        )
+        with self.assertRaises(SchemaError):
+            validate_gc_track_table(
+                _q_table([2, *zeros[1:]], gb=[50], vb=[100], tbl_schema=short_schema)
+            )
+
         # Wrong row count rejected by both table validator and standalone QC builder.
         with self.assertRaises(SchemaError):
             validate_gc_track_table(valid_table.slice(0, 1))

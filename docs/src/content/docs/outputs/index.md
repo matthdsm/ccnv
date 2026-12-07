@@ -73,7 +73,7 @@ Reference tables store 17 columns partitioned by `branch` (`autosomal`, `female_
 
 ### GC Track Parquet (`ref-gc`)
 
-Pre-parsed GC tracks (`<prefix>.gc.ccnv`) store 3 coordinate-free per-bin additive count columns on an implicit grid reconstructed from `ccnv.contig_order`, `ccnv.contig_lengths`, and `ccnv.bin_size` metadata (`ccnv.artifact_kind = "gc_track"`). Because counts are additive, a single track loads directly at its base resolution or coarsens via `reduceat` to any integer-multiple bin size without re-reading the FASTA.
+Pre-parsed GC tracks (`<prefix>.gc.ccnv`) store 3 coordinate-free per-bin additive count columns on an implicit grid reconstructed from `ccnv.contig_order`, `ccnv.contig_lengths`, and `ccnv.bin_size` metadata (`ccnv.artifact_kind = "gc_track"`). Because counts are additive, a single track loads directly at its base resolution (matching direct FASTA scanning bit-for-bit) or coarsens via `reduceat` to any integer-multiple bin size with exact mean GC and N-mask without re-reading the FASTA (coarsened 200 bp quantile histograms aggregate bin-local windows and omit windows crossing interior source-bin boundaries; generate a track at the target `--bin-size` if exact coarse-grid cross-boundary quantiles are required).
 
 | Column | Arrow Type | Description |
 | :--- | :--- | :--- |
