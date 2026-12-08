@@ -11,6 +11,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Pre-Reference Cohort Anomaly Screening (`--cohort-qc-action`)**: Automatically screens `ccnv reference` control cohorts for low-depth/empty-contig, GC-detrended autosomal aneuploidy, sex-chromosome, and high-dispersion outliers before fitting, defaulting to `exclude` with `warn`/`fail` policies.
 - **Pre-Parsed GC Track Subcommand (`ccnv ref-gc`)**: Pre-parse a FASTA once into a compact `.gc.ccnv` Parquet track with parallel `.fai` scanning, reusable across `reference` and `predict` `--gc` runs at native or integer-multiple bin sizes.
 
+### Changed
+
+- **Leaner Runtime Dependencies & Galaxy `ref-gc` Wrapper**: Replaced `polars` with `pyarrow` and streaming NumPy/Python I/O for BED/VCF reports and BED GC tracks, and added a Galaxy ToolShed wrapper for `ccnv ref-gc`.
+
+### Fixed
+
+- **GRCh38 `chrY` Sex Screening & Germline Predict Guards**: Prevented false male quarantine on masked GRCh38 `chrY` cohorts during sex inference, warned on unresolved single-sample sex, and rejected Fisher-weighted prenatal references in germline `predict` mode.
+- **Prenatal `chrX`, Twin & Segment Calling Accuracy**: Decoupled covariate `chrX` baselines from biological offsets, stabilized unlabeled `FFA`/`FF_size` training and `MM` twin `chrX` origin calls, and fixed zero-expectation homdel Bayes factors and unindexed FASTA `ref-gc` scans.
+- **BED/VCF Escaping, RefSeq GFF3 Parsing & Release Hardening**: Escaped special characters and extreme floats in BED/VCF/ISCN outputs, fixed RefSeq GFF3 gene parsing and `ref-qc` verdicts, and hardened Rust BGZF/PELT bounds, non-root Docker builds, and CI release checks.
+
+### Performance
+
+- **1,000-Sample Reference Scaling & Fast HTML Panning**: Streamed cohort loading, memmap prototype calibration, and parallel covariate/ensemble fitting for large references, and accelerated `<prefix>_plot.html` gene-track panning with binary search and `requestAnimationFrame` coalescing.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

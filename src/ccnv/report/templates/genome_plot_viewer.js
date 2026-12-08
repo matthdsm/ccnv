@@ -31,24 +31,17 @@ if (totalLen <= 0) totalLen = 1;
 
 const DEFAULT_Y_MIN = -2.5;
 const DEFAULT_Y_MAX = 2.5;
-let activeYMin = DEFAULT_Y_MIN;
-let activeYMax = DEFAULT_Y_MAX;
+let activeYMin = DEFAULT_Y_MIN, activeYMax = DEFAULT_Y_MAX;
 const clampY = v => Math.max(activeYMin, Math.min(activeYMax, v));
 
 const binX = new Float64Array(N);
-for (let i = 0; i < N; i++) {
-  binX[i] = offsets[binC[i]] + 0.5 * (binS[i] + binE[i]);
-}
+for (let i = 0; i < N; i++) binX[i] = offsets[binC[i]] + 0.5 * (binS[i] + binE[i]);
 
 const escHtml = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const formatBinHover = i => `${escHtml(D.contigs[binC[i]])}:${fmtInt(binS[i])}-${fmtInt(binE[i])} (${fmtSpanMb(binS[i], binE[i])})<br>Log2R: ${binR[i].toFixed(3)} | Z: ${binZ[i].toFixed(2)}`;
 
-const coordInput = document.getElementById("coord-input");
-const zInput = document.getElementById("z-input");
-const rInput = document.getElementById("r-input");
-const yMinInput = document.getElementById("ymin-input");
-const yMaxInput = document.getElementById("ymax-input");
-const yResetBtn = document.getElementById("y-reset-btn");
+const coordInput = document.getElementById("coord-input"), zInput = document.getElementById("z-input"), rInput = document.getElementById("r-input");
+const yMinInput = document.getElementById("ymin-input"), yMaxInput = document.getElementById("ymax-input"), yResetBtn = document.getElementById("y-reset-btn");
 if (zInput) zInput.value = D.z_thresh;
 if (rInput) rInput.value = D.r_thresh;
 if (yMinInput) yMinInput.value = DEFAULT_Y_MIN;
@@ -354,22 +347,16 @@ if (hasGenes) {
   };
 }
 
-const plotEl = document.getElementById("plot");
-const tooltipEl = document.getElementById("bin-tooltip");
-const errEl = document.getElementById("search-err");
+const plotEl = document.getElementById("plot"), tooltipEl = document.getElementById("bin-tooltip"), errEl = document.getElementById("search-err");
 const config = { responsive: true, scrollZoom: true, displaylogo: false };
 
-let plotMounted = false;
-let tooltipSource = null;
+let plotMounted = false, tooltipSource = null;
 const tooltip = {
   show(src, html, x, y) {
     if (!tooltipEl) return;
     tooltipSource = src;
     tooltipEl.innerHTML = html;
-    if (Number.isFinite(x) && Number.isFinite(y)) {
-      tooltipEl.style.left = `${x + 12}px`;
-      tooltipEl.style.top = `${y + 12}px`;
-    }
+    if (Number.isFinite(x) && Number.isFinite(y)) { tooltipEl.style.left = `${x + 12}px`; tooltipEl.style.top = `${y + 12}px`; }
     tooltipEl.style.display = "block";
   },
   hide(src = null) {
@@ -380,39 +367,49 @@ const tooltip = {
 };
 const debounce = (fn, ms) => {
   let timer = null;
-  return () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => { timer = null; fn(); }, ms);
-  };
+  return () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(() => { timer = null; fn(); }, ms); };
 };
 
 const currentXRange = () => plotEl?._fullLayout?.xaxis?.range || plotEl?.layout?.xaxis?.range || layout.xaxis.range || [0, totalLen];
+let pendingGeneLabelRaf = null, pendingGeneLabelRange = null;
+const cancelPendingGeneSync = () => {
+  if (pendingGeneLabelRaf !== null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(pendingGeneLabelRaf);
+    pendingGeneLabelRaf = null;
+  }
+  pendingGeneLabelRange = null;
+};
 const syncGenes = r => {
+  cancelPendingGeneSync();
   if (hasGenes && plotMounted && geneLabelTraceIdx >= 0) syncGeneLabelsForRange(plotEl, r, geneLabelTraceIdx);
 };
+const scheduleGeneSync = r => {
+  if (!hasGenes || !plotMounted || geneLabelTraceIdx < 0) return;
+  if (typeof requestAnimationFrame !== "function") { syncGeneLabelsForRange(plotEl, r, geneLabelTraceIdx); return; }
+  pendingGeneLabelRange = [Number(r[0]), Number(r[1])];
+  if (pendingGeneLabelRaf === null) {
+    pendingGeneLabelRaf = requestAnimationFrame(() => {
+      pendingGeneLabelRaf = null;
+      const nextRange = pendingGeneLabelRange;
+      pendingGeneLabelRange = null;
+      if (nextRange) syncGenes(nextRange);
+    });
+  }
+};
 const syncCoordInput = (xRange, force = false) => {
-  if (!coordInput) return;
-  if (!force && document.activeElement === coordInput) return;
-  coordInput.value = formatViewportCoord(xRange);
+  if (coordInput && (force || document.activeElement !== coordInput)) coordInput.value = formatViewportCoord(xRange);
 };
 const applyAxisSpecToLayout = spec => {
-  layout.xaxis.tickvals = spec.tickvals;
-  layout.xaxis.ticktext = spec.ticktext;
-  layout.xaxis.tickangle = spec.tickangle;
-  layout.xaxis.title = { text: spec.title, standoff: 10 };
+  Object.assign(layout.xaxis, { tickvals: spec.tickvals, ticktext: spec.ticktext, tickangle: spec.tickangle, title: { text: spec.title, standoff: 10 } });
   lastAxisSig = spec.sig;
 };
 const xaxisSpecPatch = spec => ({
-  "xaxis.tickvals": spec.tickvals,
-  "xaxis.ticktext": spec.ticktext,
-  "xaxis.tickangle": spec.tickangle,
-  "xaxis.title.text": spec.title
+  "xaxis.tickvals": spec.tickvals, "xaxis.ticktext": spec.ticktext, "xaxis.tickangle": spec.tickangle, "xaxis.title.text": spec.title
 });
-const relayoutPlot = upd => {
-  Promise.resolve(Plotly.relayout(plotEl, upd)).catch(reportInitError);
-};
+const relayoutPlot = upd => { Promise.resolve(Plotly.relayout(plotEl, upd)).catch(reportInitError); };
 const applyViewport = (x0, x1, forceInput = true) => {
   if (!plotMounted || typeof Plotly === "undefined") return;
+  cancelPendingGeneSync();
   if (errEl) errEl.textContent = "";
   const spec = computeXAxisSpec([x0, x1]);
   layout.xaxis.range = [x0, x1];
@@ -422,6 +419,7 @@ const applyViewport = (x0, x1, forceInput = true) => {
   syncGenes([x0, x1]);
 };
 const resizePlot = () => {
+  cancelPendingGeneSync();
   if (typeof Plotly !== "undefined" && Plotly.Plots && typeof Plotly.Plots.resize === "function") {
     Promise.resolve(Plotly.Plots.resize(plotEl)).then(() => syncGenes(currentXRange())).catch(reportInitError);
   }
@@ -457,7 +455,7 @@ const attachPlotHandlers = () => {
     if (!rng || !Number.isFinite(rng[0]) || !Number.isFinite(rng[1])) return;
     layout.xaxis.range = rng;
     syncCoordInput(rng, false);
-    syncGenes(rng);
+    scheduleGeneSync(rng);
     const spec = computeXAxisSpec(rng);
     if (spec.sig !== lastAxisSig) {
       applyAxisSpecToLayout(spec);
@@ -481,6 +479,7 @@ const reportInitError = err => {
 
 const reactPlot = (zT, rT) => {
   if (!plotMounted) return;
+  cancelPendingGeneSync();
   const curRange = currentXRange();
   layout.xaxis.range = curRange;
   applyAxisSpecToLayout(computeXAxisSpec(curRange));

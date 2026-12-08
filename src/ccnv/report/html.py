@@ -178,7 +178,9 @@ def decimate_bins_m4(
         return st, en, np.cumsum(change) - 1
 
     sz = z_arr[order]
-    outlier_local = np.flatnonzero(np.isfinite(sz) & (np.abs(sz) >= z_preserve))
+    outlier_local = np.flatnonzero(
+        (np.isfinite(sz) & (np.abs(sz) >= z_preserve)) | np.isinf(sz)
+    )
     outlier_reserve = min(int(outlier_local.size), max_points // 2)
     m4_budget = max(4, max_points - outlier_reserve)
     n_buckets = max(1, m4_budget // 4)
@@ -346,7 +348,9 @@ def render_genome_plot(
         bin_s_list.append(s_valid.astype("<u4"))
         bin_e_list.append(e_valid.astype("<u4"))
         bin_r_list.append(result.ratios[valid_idx].astype("<f4"))
-        z_clean = np.nan_to_num(result.zscores[valid_idx], nan=0.0).astype("<f4")
+        z_clean = np.nan_to_num(
+            result.zscores[valid_idx], nan=0.0, posinf=1e6, neginf=-1e6
+        ).astype("<f4")
         bin_z_list.append(z_clean)
 
     if bin_c_list:

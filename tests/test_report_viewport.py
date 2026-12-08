@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import tempfile
 import unittest
+from importlib.resources import files
 from pathlib import Path
 
-from helpers import make_bin_result, run_viewer_in_node
+from helpers import make_bin_result, require_node_binary, run_viewer_in_node
 
 from ccnv.models import Cytoband
 from ccnv.models.results import SegmentResult
 from ccnv.report.html import render_genome_plot
+from ccnv.report.iscn import resolve_cytoband_bounds
 
 
 class TestHtmlReportViewport(unittest.TestCase):
@@ -430,6 +434,114 @@ class TestHtmlReportViewport(unittest.TestCase):
             ],
         )
         self.assertIn("chr1outer", str(ov_out["tooltipHtml"]))
+
+    def test_find_cyto_span_range_rejects_bare_chr_prefix(self) -> None:
+        contig_lengths = {"chr1": 10_000_000, "chr2": 10_000_000}
+        bins = (
+            make_bin_result(
+                "autosomal", ("chr1", "chr2"), [0, 0], [10_000_000, 10_000_000]
+            ),
+        )
+        cytobands = (
+            Cytoband("chr1", 0, 5_000_000, "p36.3", "gneg"),
+            Cytoband("chr1", 5_000_000, 10_000_000, "q21.1", "gpos50"),
+            Cytoband("chr2", 0, 10_000_000, "p11.2", "gneg"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "bare_chr_search.html"
+            render_genome_plot(html_path, bins, (), contig_lengths, cytobands=cytobands)
+            html = html_path.read_text(encoding="utf-8")
+
+        for query in ("chr", "CHR", "Chr", "chr:", "chr-"):
+            out = run_viewer_in_node(self, html, search=query)
+            self.assertEqual(out["errText"], "Region not found", msg=query)
+            self.assertEqual(out["relayouts"], [], msg=query)
+
+        valid_out = run_viewer_in_node(self, html, search="chr1p36.3")
+        self.assertEqual(valid_out["errText"], "")
+        self.assertEqual(valid_out["relayouts"][0]["xaxis.range"], [0, 5_000_000])
+
+    def test_resolve_cyto_info_matches_python_tie_breaking_on_shared_end(self) -> None:
+        node_bin = require_node_binary(self)
+        viewport_js = (
+            files("ccnv.report")
+            .joinpath("templates", "viewport_controls.js")
+            .read_text(encoding="utf-8")
+        )
+        band_sets = (
+            (
+                Cytoband("chr1", 0, 10_000_000, "q21", "gneg"),
+                Cytoband("chr1", 0, 4_000_000, "q21.1", "gneg"),
+                Cytoband("chr1", 5_000_000, 10_000_000, "q21.3", "gpos50"),
+                Cytoband("chr1", 6_000_000, 8_000_000, "q21.2", "gpos25"),
+            ),
+            (
+                Cytoband("chr1", 5_000_000, 10_000_000, "q21.3", "gpos50"),
+                Cytoband("chr1", 0, 10_000_000, "q21", "gneg"),
+                Cytoband("chr1", 0, 4_000_000, "q21.1", "gneg"),
+            ),
+        )
+        probe = (
+            viewport_js
+            + """
+const cases = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const out = cases.map(({ bands, s, e }) => {
+  const arr = bands.map(([bs, be, name]) => {
+    const stripped = stripBandPrefix(name, "1");
+    return { ci: 0, s: bs, e: be, name, stripped, shortLow: stripped.toLowerCase() };
+  });
+  return resolveCytoInfo(new Map([[0, arr]]), ["1"], 0, s, e);
+});
+process.stdout.write(JSON.stringify(out));
+"""
+        )
+        js_cases = [
+            {
+                "bands": [[b.start, b.end, b.name] for b in bset],
+                "s": 0,
+                "e": 10_000_000,
+            }
+            for bset in band_sets
+        ]
+        proc = subprocess.run(
+            [node_bin, "-e", probe],
+            input=json.dumps(js_cases),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        js_results = json.loads(proc.stdout)
+        for bset, js_res in zip(band_sets, js_results, strict=True):
+            py_bounds = resolve_cytoband_bounds("chr1", 0, 10_000_000, {"chr1": bset})
+            self.assertEqual(py_bounds, ("q21.1", "q21.3"))
+            self.assertEqual((js_res["first"], js_res["last"]), py_bounds)
+            self.assertEqual(js_res["span"], "1q21.1-q21.3")
+
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [10_000_000], 0.8, 5.0),)
+        segs = (SegmentResult("chr1", 0, 10_000_000, 0.8, 5.0, 1.0, 20, "gain"),)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "cyto_tiebreak.html"
+            render_genome_plot(
+                html_path,
+                bins,
+                segs,
+                {"chr1": 10_000_000},
+                cytobands=band_sets[0],
+                genome_build="GRCh38",
+                z_threshold=3.0,
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        out = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "set_z", "value": "2.5"},
+                {"kind": "click_id", "id": "ab-export-btn"},
+            ],
+        )
+        self.assertIn("1q21.1-q21.3", str(out["tbodyHtml"]))
+        self.assertIn("seq[GRCh38] 1q21.1q21.3(1_10000000)x2~3", str(out["tsvText"]))
 
 
 if __name__ == "__main__":

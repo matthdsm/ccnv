@@ -28,12 +28,13 @@ const stripBandPrefix = (bandName, chrom) => {
 
 const resolveCytoInfo = (cytoByContig, contigChroms, ci, s, e) => {
   const bands = cytoByContig.get(ci);
-  if (!bands || bands.length === 0) return { span: "\u2014", first: "", last: "" };
+  if (!bands || bands.length === 0 || !(e > s)) return { span: "\u2014", first: "", last: "" };
   let first = null, last = null;
   for (let i = 0; i < bands.length; i++) {
     const b = bands[i];
-    if (b.s >= e) break;
-    if (b.e > s && b.stripped) { if (first === null) first = b; last = b; }
+    if (b.s >= e || b.e <= s || !b.stripped) continue;
+    if (first === null || b.s < first.s || (b.s === first.s && b.e < first.e)) first = b;
+    if (last === null || b.e > last.e || (b.e === last.e && b.s > last.s)) last = b;
   }
   if (!first) return { span: "\u2014", first: "", last: "" };
   const pFirst = `${contigChroms[ci]}${first.stripped}`;
@@ -219,6 +220,7 @@ const initViewportControls = ({
   const findCytoSpanRange = qRaw => {
     const normColon = qRaw.replace(/^([^:\s]+):\s*(?=[pq])/i, "$1");
     const qLow = stripChr(normColon);
+    if (!qLow) return null;
     for (let ci = 0; ci < D.contigs.length; ci++) {
       const bands = cytoByContig.get(ci);
       if (!bands) continue;
