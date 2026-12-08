@@ -424,7 +424,7 @@ def _evaluate_integer_cn_bf(
         fetal_lam = max(lam_eff - bg_clean, 0.0)
         for k in alt_states:
             mu_k = max(
-                0.001,
+                1e-12 * lam_eff,
                 max(bg_clean, 0.01 * lam_eff)
                 if k == 0
                 else bg_clean + (float(k) / float(baseline_ploidy)) * fetal_lam,
@@ -434,13 +434,13 @@ def _evaluate_integer_cn_bf(
                 ll_diff = term_c - (mu_k - lam_eff)
             else:
                 r_nb = 1.0 / nb_alpha
+                log_r_ratio = math.log1p((lam_eff - mu_k) / (mu_k + r_nb))
                 term_c = (
-                    c_eff
-                    * math.log((mu_k * (lam_eff + r_nb)) / (lam_eff * (mu_k + r_nb)))
+                    c_eff * (math.log(mu_k / lam_eff) + log_r_ratio)
                     if c_eff > 0.0
                     else 0.0
                 )
-                ll_diff = term_c + r_nb * math.log((lam_eff + r_nb) / (mu_k + r_nb))
+                ll_diff = term_c + r_nb * log_r_ratio
             if ll_diff > best_raw_diff:
                 best_raw_diff = ll_diff
                 best_alt_k = k

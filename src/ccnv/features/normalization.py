@@ -750,8 +750,9 @@ def normalize_sample_branch(
         pos_d = d_v[np.isfinite(d_v) & (d_v > 0.0)]
         if pos_d.size > 0:
             d_med = float(np.median(pos_d))
+            d_safe = np.where(np.isfinite(d_v) & (d_v > 0.0), d_v, d_med)
             weights_v = weights_v * np.clip(
-                d_med / np.maximum(d_v, d_med / 20.0), 0.05, 20.0
+                d_med / np.maximum(d_safe, d_med), 0.05, 1.0
             )
     weights[valid_global] = weights_v
 

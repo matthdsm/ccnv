@@ -829,6 +829,85 @@ class TestNormalization(unittest.TestCase):
                 ends=np.array([15_000, 5_000, 25_000, 35_000], dtype=np.int64),
             )
 
+    def test_flat_fasta_distance_weighting_does_not_inflate_null_false_positives(
+        self,
+    ) -> None:
+        rng = np.random.default_rng(1701)
+        bins_per_c = 300
+        n_bins = 2 * bins_per_c
+        bin_size = 5_000
+        contigs = ("chr1",) * bins_per_c + ("chr2",) * bins_per_c
+        starts = np.tile(np.arange(bins_per_c, dtype=np.int64) * bin_size, 2)
+        ends = starts + bin_size
+        exposure = compute_bin_exposure(starts, ends, bin_size)
+
+        gc = rng.uniform(0.38, 0.52, size=n_bins).astype(np.float32)
+        mappability = np.where(
+            np.arange(n_bins) % 2 == 0,
+            1.0,
+            rng.uniform(0.65, 0.95, size=n_bins),
+        ).astype(np.float32)
+        mean_dist = np.where(np.arange(n_bins) % 10 < 4, 0.004, 0.32).astype(np.float32)
+        mean_dist[5] = np.float32(np.nan)
+
+        pids = np.tile(np.array([0, 1, 2, 3], dtype=np.uint16), (n_bins, 1))
+        pids[:bins_per_c] += np.uint16(4)
+        pweights = np.full((n_bins, 4), 0.25, dtype=np.float16)
+        counts = rng.poisson(30.0, size=n_bins).astype(np.float64)
+
+        flat_model = BranchModel(
+            branch=BRANCH_AUTOSOMAL,
+            contigs=contigs,
+            starts=starts,
+            ends=ends,
+            counts=counts,
+            masked=np.zeros(n_bins, dtype=np.bool_),
+            pca_mean=np.ones(n_bins, dtype=np.float64),
+            pca_loadings=np.empty((0, n_bins), dtype=np.float32),
+            proto_ids=pids,
+            proto_weights=pweights,
+            mean_distance=mean_dist,
+            null_mean=np.zeros(n_bins, dtype=np.float64),
+            bio_dispersion=np.zeros(n_bins, dtype=np.float64),
+            gc=gc,
+            mappability=mappability,
+            bin_size=bin_size,
+            is_flat=True,
+        )
+        norm_flat = normalize_sample_branch(counts, exposure, flat_model)
+        norm_unweighted = normalize_sample_branch(
+            counts, exposure, replace(flat_model, is_flat=False)
+        )
+
+        self.assertTrue(bool(np.all(norm_flat.usable)))
+        self.assertTrue(bool(np.all(np.isfinite(norm_flat.weights[norm_flat.usable]))))
+        self.assertTrue(
+            bool(
+                np.all(
+                    norm_flat.weights[norm_flat.usable]
+                    <= norm_unweighted.weights[norm_flat.usable] * (1.0 + 1e-9)
+                )
+            )
+        )
+
+        seg_inputs: dict[str, ContigSegmentationInput] = {}
+        for cname, sl in (
+            ("chr1", slice(0, bins_per_c)),
+            ("chr2", slice(bins_per_c, n_bins)),
+        ):
+            seg_inputs[cname] = ContigSegmentationInput(
+                starts=starts[sl],
+                ends=ends[sl],
+                ratios=norm_flat.ratios[sl],
+                weights=norm_flat.weights[sl],
+                contig_length=bins_per_c * bin_size,
+                zscores=norm_flat.zscores[sl],
+                counts=norm_flat.counts[sl],
+                expected=norm_flat.expected_counts[sl],
+            )
+        segs = segment_and_score_genome(seg_inputs, mode="germline", z_threshold=3.0)
+        self.assertEqual([s for s in segs if s.call is not None], [])
+
 
 if __name__ == "__main__":
     unittest.main()
