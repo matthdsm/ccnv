@@ -25,6 +25,12 @@ from ccnv._core import FRAG_BAND_EDGES
 from ccnv.features.normalization import BranchModel
 from ccnv.io.parquet import write_reference_parquet, write_sample_parquet
 from ccnv.models.exceptions import InvalidInputError
+from ccnv.stats.segmentation import (
+    DEFAULT_MAX_BLACKLIST_GAP,
+    _reduce_segment_means,
+    _segment_bin_spans,
+    _validate_inputs,
+)
 
 
 def _u32_or_zero(vals: Sequence[int] | np.ndarray | None, n: int) -> NDArray[np.uint32]:
@@ -719,6 +725,75 @@ def make_bin_result(
     )
 
 
+def segment_contig(
+    *,
+    contig: str,
+    starts: ArrayLike,
+    ends: ArrayLike,
+    ratios: ArrayLike,
+    weights: ArrayLike,
+    contig_length: int,
+    penalty: float | None = None,
+    sensitivity: float = 1.0,
+    kappa_local: float = 1.0,
+    min_size: int = 2,
+    jump: int = 1,
+    max_blacklist_gap: int = DEFAULT_MAX_BLACKLIST_GAP,
+) -> tuple[M.SegmentResult, ...]:
+    """Segment one contig using weighted L2 PELT with usable-bin compaction."""
+    start_array, end_array, ratio_array, weight_array = _validate_inputs(
+        contig=contig,
+        starts=starts,
+        ends=ends,
+        ratios=ratios,
+        weights=weights,
+        contig_length=contig_length,
+        penalty=penalty,
+        sensitivity=sensitivity,
+        kappa_local=kappa_local,
+        min_size=min_size,
+        jump=jump,
+        max_blacklist_gap=max_blacklist_gap,
+    )
+    usable = np.isfinite(ratio_array) & np.isfinite(weight_array) & (weight_array > 0.0)
+    s_bins, e_bins = _segment_bin_spans(
+        start_array,
+        end_array,
+        ratio_array,
+        weight_array,
+        usable,
+        penalty=penalty,
+        sensitivity=sensitivity,
+        kappa_local=kappa_local,
+        min_size=min_size,
+        jump=jump,
+        max_blacklist_gap=max_blacklist_gap,
+    )
+    if s_bins.size == 0:
+        return ()
+
+    _, seg_w, seg_u, seg_means = _reduce_segment_means(
+        ratio_array, weight_array, usable, s_bins, e_bins
+    )
+
+    return tuple(
+        M.SegmentResult(
+            contig=contig,
+            start=int(start_array[s_i]),
+            end=int(end_array[e_i - 1]),
+            ratio=float(mean_i),
+            zscore=0.0,
+            weight=float(w_i),
+            bin_count=int(u_i),
+            call=None,
+        )
+        for s_i, e_i, mean_i, w_i, u_i in zip(
+            s_bins, e_bins, seg_means, seg_w, seg_u, strict=True
+        )
+        if u_i > 0
+    )
+
+
 __all__ = [
     "HtmlViewerCollector",
     "WeightedL2Cost",
@@ -734,6 +809,7 @@ __all__ = [
     "metadata_for",
     "require_node_binary",
     "run_viewer_in_node",
+    "segment_contig",
     "write_synthetic_reference",
     "write_synthetic_sample",
     "write_test_bam",

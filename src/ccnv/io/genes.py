@@ -29,14 +29,12 @@ from ccnv.models import (
 )
 
 __all__ = [
-    "BUNDLED_HG38_GENES_PROVENANCE_RESOURCE",
     "BUNDLED_HG38_GENES_RESOURCE",
     "load_default_genes_track",
     "load_genes_track",
 ]
 
 BUNDLED_HG38_GENES_RESOURCE: Final[str] = "genes_hg38.tsv.gz"
-BUNDLED_HG38_GENES_PROVENANCE_RESOURCE: Final[str] = "genes_hg38_provenance.json"
 
 _GTF_GFF_SUFFIXES: Final[frozenset[str]] = frozenset({".gtf", ".gff", ".gff3"})
 _GENE_FEATURES: Final[frozenset[str]] = frozenset(

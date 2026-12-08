@@ -15,7 +15,7 @@ import published_fixtures as pf
 import pyarrow.parquet as pq
 import pysam
 import yaml
-from helpers import make_sample_table, write_synthetic_sample
+from helpers import make_sample_table, segment_contig, write_synthetic_sample
 from numpy.typing import NDArray
 from typer.testing import CliRunner
 
@@ -44,7 +44,6 @@ from ccnv.models.schemas import SampleMetadata, decode_metadata, reconstruct_sam
 from ccnv.predict import run as predict
 from ccnv.reference import run as reference
 from ccnv.report import BINS_BED_HEADER, CALLS_BED_HEADER, SEGMENTS_BED_HEADER
-from ccnv.stats.segmentation import segment_contig
 
 CONTIGS = (("chr2", 1_200), ("chr10", 1_150), ("linkage-X", 1_080), ("plasmid-Y", 930))
 CONTRACT_BIN_SIZE = 100

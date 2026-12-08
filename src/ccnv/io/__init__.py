@@ -8,7 +8,6 @@ from ccnv.io.alignments import (
     validate_alignment_inputs,
 )
 from ccnv.io.genes import (
-    BUNDLED_HG38_GENES_PROVENANCE_RESOURCE,
     BUNDLED_HG38_GENES_RESOURCE,
     load_default_genes_track,
     load_genes_track,
@@ -37,7 +36,6 @@ from ccnv.io.tracks import (
 )
 
 __all__ = [
-    "BUNDLED_HG38_GENES_PROVENANCE_RESOURCE",
     "BUNDLED_HG38_GENES_RESOURCE",
     "ScanAlignmentResult",
     "alignment_format",

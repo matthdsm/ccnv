@@ -28,7 +28,7 @@ from ccnv.models.exceptions import (
 
 
 def _preload_aarch64_gomp() -> None:
-    """Reserve libgomp static TLS on linux-aarch64 before Arrow or Polars load."""
+    """Reserve libgomp static TLS on linux-aarch64 before Arrow loads."""
     if sys.platform != "linux" or os.uname().machine != "aarch64":
         return
     loaded = False

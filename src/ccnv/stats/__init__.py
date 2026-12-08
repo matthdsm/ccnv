@@ -73,7 +73,6 @@ from ccnv.stats.segmentation import (
     estimate_dyadic_inflation,
     interpolate_dyadic_inflation,
     segment_and_score_genome,
-    segment_contig,
 )
 from ccnv.stats.superblocks import (
     estimate_superblock_scales,
@@ -141,7 +140,6 @@ __all__ = [
     "project_huber_pca_wave",
     "reconstruct_whitened_pca_expected",
     "segment_and_score_genome",
-    "segment_contig",
     "squeeze_var",
     "standardize_column",
 ]

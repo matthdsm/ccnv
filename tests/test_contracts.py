@@ -69,14 +69,28 @@ class TestPackagingContracts(unittest.TestCase):
             self.assertIn(pattern, dockerfile)
 
         proj_deps = pyproject["project"]["dependencies"]
+        opt_dev_deps = pyproject["project"]["optional-dependencies"]["dev"]
         pixi_deps = pyproject["tool"]["pixi"]["dependencies"]
-        linux64_deps = pyproject["tool"]["pixi"]["target"]["linux-64"]["dependencies"]
+        dev_deps = pyproject["tool"]["pixi"]["feature"]["dev"]["dependencies"]
+        linux64_deps = (
+            pyproject["tool"]["pixi"]
+            .get("target", {})
+            .get("linux-64", {})
+            .get("dependencies", {})
+        )
         self.assertFalse(any(dep.startswith("jsonschema") for dep in proj_deps))
         self.assertNotIn("jsonschema", pixi_deps)
-        self.assertNotIn("polars-runtime-compat", proj_deps)
-        self.assertIn("polars-runtime-compat; platform_machine == 'x86_64'", proj_deps)
-        self.assertNotIn("polars-runtime-compat", pixi_deps)
-        self.assertIn("polars-runtime-compat", linux64_deps)
+        for forbidden_dep in (
+            "polars",
+            "polars-runtime-compat",
+            "samtools",
+            "python-build",
+        ):
+            self.assertFalse(any(dep.startswith(forbidden_dep) for dep in proj_deps))
+            self.assertFalse(any(dep.startswith(forbidden_dep) for dep in opt_dev_deps))
+            self.assertNotIn(forbidden_dep, pixi_deps)
+            self.assertNotIn(forbidden_dep, dev_deps)
+            self.assertNotIn(forbidden_dep, linux64_deps)
         root_tasks = set(pyproject["tool"]["pixi"]["tasks"])
         docs_tasks = set(pyproject["tool"]["pixi"]["feature"]["docs"]["tasks"])
         self.assertEqual(root_tasks & docs_tasks, set())
@@ -492,8 +506,8 @@ class TestRepositoryCodebaseContracts(unittest.TestCase):
                         "pysam" in mod
                         or "pyBigWig" in mod
                         or "pybigwig" in mod.lower()
-                        or mod == "ruptures"
-                        or mod.startswith("ruptures.")
+                        or mod in {"ruptures", "polars"}
+                        or mod.startswith(("ruptures.", "polars."))
                     ):
                         forbidden_imports.append((rel_path, node.lineno, mod))
                 elif isinstance(node, ast.Import):
@@ -503,7 +517,8 @@ class TestRepositoryCodebaseContracts(unittest.TestCase):
                             "pyBigWig",
                             "pybigwig",
                             "ruptures",
-                        } or alias.name.startswith("ruptures."):
+                            "polars",
+                        } or alias.name.startswith(("ruptures.", "polars.")):
                             forbidden_imports.append(
                                 (rel_path, node.lineno, alias.name)
                             )
@@ -511,7 +526,7 @@ class TestRepositoryCodebaseContracts(unittest.TestCase):
         self.assertEqual(
             forbidden_imports,
             [],
-            f"Found forbidden pysam/pyBigWig/ruptures imports in src/ccnv/: {forbidden_imports}",
+            f"Found forbidden pysam/pyBigWig/ruptures/polars imports in src/ccnv/: {forbidden_imports}",
         )
 
     def test_test_suite_organization_invariants(self) -> None:
@@ -549,12 +564,22 @@ class TestRepositoryCodebaseContracts(unittest.TestCase):
                     for alias in node.names:
                         if alias.name == "typing":
                             typing_aliases.add(alias.asname or "typing")
-                elif isinstance(node, ast.ImportFrom) and node.module == "typing":
-                    for alias in node.names:
-                        if alias.name == "Any":
-                            any_violations.append((rel_path, node.lineno))
-                        elif alias.name == "cast":
-                            cast_violations.append((rel_path, node.lineno))
+                        elif alias.name == "polars" or alias.name.startswith("polars."):
+                            self.fail(
+                                f"Found forbidden polars import in {rel_path}:{node.lineno}"
+                            )
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if mod == "polars" or mod.startswith("polars."):
+                        self.fail(
+                            f"Found forbidden polars import in {rel_path}:{node.lineno}"
+                        )
+                    if node.module == "typing":
+                        for alias in node.names:
+                            if alias.name == "Any":
+                                any_violations.append((rel_path, node.lineno))
+                            elif alias.name == "cast":
+                                cast_violations.append((rel_path, node.lineno))
 
             for node in ast.walk(tree):
                 if (
@@ -657,7 +682,6 @@ class TestStatsPackageExports(unittest.TestCase):
             "project_huber_pca_wave",
             "reconstruct_whitened_pca_expected",
             "segment_and_score_genome",
-            "segment_contig",
             "squeeze_var",
             "standardize_column",
         ]
@@ -666,8 +690,10 @@ class TestStatsPackageExports(unittest.TestCase):
             self.assertTrue(hasattr(stats, symbol), f"Symbol {symbol} missing in stats")
         self.assertFalse(hasattr(stats, "WeightedL2Cost"))
         self.assertFalse(hasattr(stats, "encode_kmer_4"))
+        self.assertFalse(hasattr(stats, "segment_contig"))
         self.assertTrue(hasattr(helpers, "WeightedL2Cost"))
         self.assertTrue(hasattr(helpers, "encode_kmer_4"))
+        self.assertTrue(hasattr(helpers, "segment_contig"))
 
     def test_exported_constants_match_v2_spec(self) -> None:
         expected_frag_edges = (

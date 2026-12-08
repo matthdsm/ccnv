@@ -6,7 +6,7 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
-import polars as pl
+import pyarrow.compute as pc
 
 from ccnv.models import (
     AnalysisMode,
@@ -19,9 +19,11 @@ from ccnv.models import (
     natural_sort_key,
 )
 from ccnv.report._common import (
-    bin_chunk_to_dataframe,
-    segments_to_dataframe,
-    sort_segments_dataframe,
+    bin_chunk_to_table,
+    max_table_end,
+    resolve_segments_table,
+    segments_to_table,
+    sort_segments_table,
     validate_contig_name,
 )
 from ccnv.report.bed import (
@@ -74,21 +76,23 @@ __all__ = [
     "BinResults",
     "PredictionOutputs",
     "annotate_segments_iscn",
-    "bin_chunk_to_dataframe",
+    "bin_chunk_to_table",
     "build_vcf_header",
     "decimate_bins_m4",
     "encode_b64",
     "format_iscn_notation",
     "infer_contig_ploidies",
     "infer_segment_ploidies",
+    "max_table_end",
     "natural_sort_key",
     "render_genome_plot",
     "resolve_cytoband_bounds",
-    "segments_to_dataframe",
+    "resolve_segments_table",
+    "segments_to_table",
     "sort_bin_result",
     "sort_bin_results",
     "sort_segments",
-    "sort_segments_dataframe",
+    "sort_segments_table",
     "write_bins_bed_streaming",
     "write_bins_vcf",
     "write_outputs",
@@ -148,8 +152,11 @@ def write_outputs(
     plot_path = Path(f"{prefix}_plot.html") if plot else None
     total_bins = sum(b.starts.size for b in bins)
 
-    seg_df = segments_to_dataframe(segments, is_prenatal=is_prenatal)
-    calls_df = seg_df.filter(pl.col("call").is_not_null())
+    seg_tbl = segments_to_table(segments, is_prenatal=is_prenatal)
+    call_col = seg_tbl.column("call")
+    calls_tbl = (
+        seg_tbl.filter(pc.is_valid(call_col)) if call_col.null_count > 0 else seg_tbl
+    )
 
     logger.debug(
         "writing prediction outputs to prefix %s "
@@ -157,7 +164,7 @@ def write_outputs(
         prefix,
         total_bins,
         len(segments),
-        calls_df.height,
+        calls_tbl.num_rows,
         mode,
         threads,
     )
@@ -170,7 +177,7 @@ def write_outputs(
         is_prenatal=is_prenatal,
         contig_lengths=contig_lengths,
         threads=threads,
-        segments_df=seg_df,
+        segments_table=seg_tbl,
     )
     write_segments_bed_streaming(
         calls_bed,
@@ -178,7 +185,7 @@ def write_outputs(
         is_prenatal=is_prenatal,
         contig_lengths=contig_lengths,
         threads=threads,
-        segments_df=calls_df,
+        segments_table=calls_tbl,
     )
 
     bins_vcf_path: Path | None = None
@@ -227,7 +234,7 @@ def write_outputs(
             is_prenatal=is_prenatal,
             contig_lengths=contig_lengths,
             threads=threads,
-            segments_df=seg_df,
+            segments_table=seg_tbl,
         )
         write_segments_vcf(
             calls_vcf_path,
@@ -238,7 +245,7 @@ def write_outputs(
             is_prenatal=is_prenatal,
             contig_lengths=contig_lengths,
             threads=threads,
-            segments_df=calls_df,
+            segments_table=calls_tbl,
         )
 
     logger.debug(

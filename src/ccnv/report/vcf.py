@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from itertools import repeat
 from pathlib import Path
 from typing import Final, Literal
 
-import polars as pl
+import pyarrow as pa
 
 from ccnv.models import (
     BinResult,
@@ -17,12 +19,12 @@ from ccnv.models import (
 )
 from ccnv.report._common import (
     STREAM_CHUNK_ROWS,
-    bin_chunk_to_dataframe,
+    bin_chunk_to_table,
     iter_contig_bin_chunks,
     max_bin_end,
-    max_df_end,
-    resolve_segments_dataframe,
-    sort_segments_dataframe,
+    max_table_end,
+    resolve_segments_table,
+    sort_segments_table,
     validate_contig_name,
     validate_threads,
     write_bgzf_atomic,
@@ -66,20 +68,13 @@ def escape_vcf_info_str(val: str) -> str:
     return escaped
 
 
-def _escape_vcf_info_expr(col_name: str) -> pl.Expr:
-    expr = pl.col(col_name)
-    for raw, encoded in _VCF_INFO_ESCAPES:
-        expr = expr.str.replace_all(raw, encoded, literal=True)
-    return expr
-
-
-def _fmt_vcf_float_expr(col_name: str) -> pl.Expr:
-    col = pl.col(col_name)
-    return (
-        pl.when(col.is_not_null() & col.is_finite())
-        .then(col.round(6).cast(pl.String))
-        .otherwise(pl.lit("."))
-    )
+def _fmt_vcf_float(v: float | None, decimals: int = 6) -> str:
+    """Format a finite float in fixed-point notation without scientific notation or '-0'."""
+    if v is None or not math.isfinite(v):
+        return "."
+    v_norm = 0.0 if abs(v) < 0.5 * (10.0**-decimals) else v
+    s = f"{v_norm:.{decimals}f}".rstrip("0")
+    return f"{s}0" if s.endswith(".") else s
 
 
 def _extract_header_contigs(header_lines: Sequence[str]) -> tuple[list[str], int]:
@@ -277,66 +272,47 @@ def write_bins_vcf(
     )
 
     def _body_chunks() -> Iterator[bytes]:
+        fmt_str = "LOG2R:ZSCORE:WEIGHT:REF_SIZE"
         for chunk in iter_contig_bin_chunks(
             results, contig_names, chunk_rows=VCF_CHUNK_ROWS
         ):
-            if isinstance(chunk.branch, str):
-                escaped_branch = escape_vcf_info_str(chunk.branch)
-                info_expr = pl.concat_str(
-                    [
-                        pl.lit("END="),
-                        pl.col("end").cast(pl.String),
-                        pl.lit(f";SVTYPE=CNV;BRANCH={escaped_branch}"),
-                    ]
+            tbl = bin_chunk_to_table(chunk)
+            c_str = chunk.contig
+            starts = tbl.column("start").to_pylist()
+            ends = tbl.column("end").to_pylist()
+            ratios = tbl.column("ratio").to_pylist()
+            zscores = tbl.column("zscore").to_pylist()
+            weights = tbl.column("weight").to_pylist()
+            ref_sizes = tbl.column("reference_size").to_pylist()
+            masked_vals = tbl.column("masked").to_pylist()
+            branches: Iterable[str] = (
+                repeat(escape_vcf_info_str(chunk.branch), tbl.num_rows)
+                if isinstance(chunk.branch, str)
+                else (
+                    escape_vcf_info_str(str(b))
+                    for b in tbl.column("branch").to_pylist()
                 )
-            else:
-                info_expr = pl.concat_str(
-                    [
-                        pl.lit("END="),
-                        pl.col("end").cast(pl.String),
-                        pl.lit(";SVTYPE=CNV;BRANCH="),
-                        _escape_vcf_info_expr("branch"),
-                    ]
+            )
+            lines = [
+                f"{c_str}\t{int(s) + 1}\t{c_str}:{s}-{e}\tN\t<CNV>\t.\t"
+                f"{'MASKED' if m else 'PASS'}\t"
+                f"END={e};SVTYPE=CNV;BRANCH={b}\t"
+                f"{fmt_str}\t"
+                f"{_fmt_vcf_float(r)}:{_fmt_vcf_float(z)}:{_fmt_vcf_float(w)}:{rs}\n"
+                for s, e, r, z, w, rs, m, b in zip(
+                    starts,
+                    ends,
+                    ratios,
+                    zscores,
+                    weights,
+                    ref_sizes,
+                    masked_vals,
+                    branches,
+                    strict=True,
                 )
-            df = bin_chunk_to_dataframe(chunk).select(
-                pl.lit(chunk.contig, dtype=pl.String).alias("chrom"),
-                (pl.col("start") + 1).alias("pos"),
-                pl.concat_str(
-                    [
-                        pl.lit(f"{chunk.contig}:"),
-                        pl.col("start").cast(pl.String),
-                        pl.lit("-"),
-                        pl.col("end").cast(pl.String),
-                    ]
-                ).alias("id"),
-                pl.lit("N", dtype=pl.String).alias("ref"),
-                pl.lit("<CNV>", dtype=pl.String).alias("alt"),
-                pl.lit(None, dtype=pl.String).alias("qual"),
-                pl.when(pl.col("masked"))
-                .then(pl.lit("MASKED"))
-                .otherwise(pl.lit("PASS"))
-                .alias("filter"),
-                info_expr.alias("info"),
-                pl.lit("LOG2R:ZSCORE:WEIGHT:REF_SIZE", dtype=pl.String).alias("format"),
-                pl.concat_str(
-                    [
-                        _fmt_vcf_float_expr("ratio"),
-                        _fmt_vcf_float_expr("zscore"),
-                        _fmt_vcf_float_expr("weight"),
-                        pl.col("reference_size").cast(pl.String),
-                    ],
-                    separator=":",
-                ).alias("sample"),
-            )
-            csv_str = df.write_csv(
-                None,
-                separator="\t",
-                include_header=False,
-                float_precision=6,
-                null_value=".",
-                quote_style="never",
-            )
-            yield csv_str.encode("utf-8")
+            ]
+            if lines:
+                yield "".join(lines).encode("utf-8")
 
     return write_vcf_streaming(
         gz_path,
@@ -346,6 +322,96 @@ def write_bins_vcf(
         max_len,
         threads=threads,
     )
+
+
+def _format_segment_vcf_batch(
+    batch: pa.Table,
+    *,
+    is_prenatal: bool,
+    include_iscn: bool,
+) -> bytes:
+    contigs = batch.column("contig").to_pylist()
+    starts = batch.column("start").to_pylist()
+    ends = batch.column("end").to_pylist()
+    ratios = batch.column("ratio").to_pylist()
+    zscores = batch.column("zscore").to_pylist()
+    weights = batch.column("weight").to_pylist()
+    bin_counts = batch.column("bin_count").to_pylist()
+    calls = batch.column("call").to_pylist()
+    n = batch.num_rows
+    iscns = (
+        batch.column("iscn").to_pylist()
+        if include_iscn and "iscn" in batch.column_names
+        else [None] * n
+    )
+    if is_prenatal:
+        exp_ratios = batch.column("expected_ratio").to_pylist()
+        imp_ffs = batch.column("implied_ff").to_pylist()
+        discs = batch.column("discordant").to_pylist()
+        disc_reasons = batch.column("discordance_reason").to_pylist()
+        frag_srs = batch.column("frag_short_ratio").to_pylist()
+        frag_llrs = batch.column("frag_llr_size").to_pylist()
+        origins = batch.column("origin_call").to_pylist()
+        mosaic_fracs = batch.column("mosaic_fraction").to_pylist()
+        fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS:EXP_LOG2R:IMPLIED_FF"
+    else:
+        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = (
+            mosaic_fracs
+        ) = [None] * n
+        fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS"
+
+    lines: list[str] = []
+    for idx in range(n):
+        call = calls[idx]
+        if call == "gain":
+            svtype, alt, flt = "DUP", "<DUP>", "PASS"
+        elif call == "loss":
+            svtype, alt, flt = "DEL", "<DEL>", "PASS"
+        else:
+            svtype, alt, flt = "CNV", "<CNV>", "."
+
+        info_tokens: list[str] = [f"END={ends[idx]}", f"SVTYPE={svtype}", "IMPRECISE"]
+        iscn_val = iscns[idx]
+        if include_iscn and isinstance(iscn_val, str) and iscn_val:
+            info_tokens.append(f"ISCN={escape_vcf_info_str(iscn_val)}")
+        if is_prenatal:
+            if discs[idx]:
+                info_tokens.append("DISCORDANT")
+                dr = disc_reasons[idx]
+                if isinstance(dr, str) and dr:
+                    info_tokens.append(f"DISC_REASON={escape_vcf_info_str(dr)}")
+            fsr = frag_srs[idx]
+            if fsr is not None and math.isfinite(fsr):
+                info_tokens.append(f"FRAG_SHORT_R={_fmt_vcf_float(fsr, 6)}")
+            fllr = frag_llrs[idx]
+            if fllr is not None and math.isfinite(fllr):
+                info_tokens.append(f"FRAG_LLR={_fmt_vcf_float(fllr, 6)}")
+            orig = origins[idx]
+            if isinstance(orig, str) and orig:
+                info_tokens.append(f"ORIGIN={escape_vcf_info_str(orig)}")
+            mfrac = mosaic_fracs[idx]
+            if mfrac is not None and math.isfinite(mfrac):
+                info_tokens.append(f"MOSAIC_FRAC={_fmt_vcf_float(mfrac, 4)}")
+
+        bc = bin_counts[idx]
+        bc_str = "." if bc is None else str(bc)
+        if is_prenatal:
+            sample_str = (
+                f"{_fmt_vcf_float(ratios[idx])}:{_fmt_vcf_float(zscores[idx])}:"
+                f"{_fmt_vcf_float(weights[idx])}:{bc_str}:"
+                f"{_fmt_vcf_float(exp_ratios[idx])}:{_fmt_vcf_float(imp_ffs[idx])}"
+            )
+        else:
+            sample_str = (
+                f"{_fmt_vcf_float(ratios[idx])}:{_fmt_vcf_float(zscores[idx])}:"
+                f"{_fmt_vcf_float(weights[idx])}:{bc_str}"
+            )
+
+        lines.append(
+            f"{contigs[idx]}\t{int(starts[idx]) + 1}\t.\tN\t{alt}\t.\t{flt}\t"
+            f"{';'.join(info_tokens)}\t{fmt_str}\t{sample_str}\n"
+        )
+    return "".join(lines).encode("utf-8")
 
 
 def write_segments_vcf(
@@ -358,176 +424,48 @@ def write_segments_vcf(
     is_prenatal: bool = False,
     contig_lengths: Mapping[str, int] | None = None,
     threads: int = 1,
-    segments_df: pl.DataFrame | None = None,
+    segments_table: pa.Table | None = None,
 ) -> Path:
     """Write segment-level calls and metrics to a compressed, indexed VCFv4.2."""
     if not sample_name:
         raise ValueError("sample_name must be non-empty")
     for seg in results:
         validate_contig_name(seg.contig)
-    if segments_df is not None and "contig" in segments_df.columns:
-        for raw_c in (
-            segments_df.get_column("contig").unique(maintain_order=True).to_list()
-        ):
+    if segments_table is not None and "contig" in segments_table.column_names:
+        for raw_c in dict.fromkeys(segments_table.column("contig").to_pylist()):
             validate_contig_name(raw_c if isinstance(raw_c, str) else "")
 
-    df_in = resolve_segments_dataframe(
+    tbl_in = resolve_segments_table(
         results,
-        segments_df,
+        segments_table,
         calls_only=calls_only,
         is_prenatal=is_prenatal,
         sort_natural=False,
     )
 
-    record_max = max_df_end(df_in)
+    record_max = max_table_end(tbl_in)
     contig_names, max_len = _merge_vcf_contig_bounds(
         header,
-        df_in.get_column("contig").unique(maintain_order=True).to_list(),
+        dict.fromkeys(str(c) for c in tbl_in.column("contig").to_pylist()),
         record_max,
         contig_lengths,
     )
-    sorted_df = sort_segments_dataframe(df_in, contig_names)
-
-    svtype_expr = (
-        pl.when(pl.col("call") == "gain")
-        .then(pl.lit("DUP"))
-        .when(pl.col("call") == "loss")
-        .then(pl.lit("DEL"))
-        .otherwise(pl.lit("CNV"))
+    sorted_tbl = sort_segments_table(tbl_in, contig_names)
+    include_iscn = (
+        calls_only
+        and any(line.startswith("##INFO=<ID=ISCN,") for line in header)
+        and "iscn" in sorted_tbl.column_names
     )
-    info_parts: list[pl.Expr] = [
-        pl.lit("END="),
-        pl.col("end").cast(pl.String),
-        pl.lit(";SVTYPE="),
-        svtype_expr,
-        pl.lit(";IMPRECISE"),
-    ]
-    header_declares_iscn = any(line.startswith("##INFO=<ID=ISCN,") for line in header)
-    if calls_only and header_declares_iscn and "iscn" in sorted_df.columns:
-        info_parts.append(
-            pl.when(pl.col("iscn").is_not_null() & (pl.col("iscn") != ""))
-            .then(pl.concat_str([pl.lit(";ISCN="), _escape_vcf_info_expr("iscn")]))
-            .otherwise(pl.lit(""))
-        )
-    if is_prenatal:
-        info_parts.extend(
-            [
-                pl.when(pl.col("discordant"))
-                .then(pl.lit(";DISCORDANT"))
-                .otherwise(pl.lit("")),
-                pl.when(
-                    pl.col("discordant")
-                    & pl.col("discordance_reason").is_not_null()
-                    & (pl.col("discordance_reason") != "")
-                )
-                .then(
-                    pl.concat_str(
-                        [
-                            pl.lit(";DISC_REASON="),
-                            _escape_vcf_info_expr("discordance_reason"),
-                        ]
-                    )
-                )
-                .otherwise(pl.lit("")),
-                pl.when(
-                    pl.col("frag_short_ratio").is_not_null()
-                    & pl.col("frag_short_ratio").is_finite()
-                )
-                .then(
-                    pl.concat_str(
-                        [
-                            pl.lit(";FRAG_SHORT_R="),
-                            pl.col("frag_short_ratio").round(6).cast(pl.String),
-                        ]
-                    )
-                )
-                .otherwise(pl.lit("")),
-                pl.when(
-                    pl.col("frag_llr_size").is_not_null()
-                    & pl.col("frag_llr_size").is_finite()
-                )
-                .then(
-                    pl.concat_str(
-                        [
-                            pl.lit(";FRAG_LLR="),
-                            pl.col("frag_llr_size").round(6).cast(pl.String),
-                        ]
-                    )
-                )
-                .otherwise(pl.lit("")),
-                pl.when(
-                    pl.col("origin_call").is_not_null() & (pl.col("origin_call") != "")
-                )
-                .then(
-                    pl.concat_str(
-                        [pl.lit(";ORIGIN="), _escape_vcf_info_expr("origin_call")]
-                    )
-                )
-                .otherwise(pl.lit("")),
-                pl.when(
-                    pl.col("mosaic_fraction").is_not_null()
-                    & pl.col("mosaic_fraction").is_finite()
-                )
-                .then(
-                    pl.concat_str(
-                        [
-                            pl.lit(";MOSAIC_FRAC="),
-                            pl.col("mosaic_fraction").round(4).cast(pl.String),
-                        ]
-                    )
-                )
-                .otherwise(pl.lit("")),
-            ]
-        )
-        fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS:EXP_LOG2R:IMPLIED_FF"
-        sample_parts = [
-            _fmt_vcf_float_expr("ratio"),
-            _fmt_vcf_float_expr("zscore"),
-            _fmt_vcf_float_expr("weight"),
-            pl.col("bin_count").cast(pl.String),
-            _fmt_vcf_float_expr("expected_ratio"),
-            _fmt_vcf_float_expr("implied_ff"),
-        ]
-    else:
-        fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS"
-        sample_parts = [
-            _fmt_vcf_float_expr("ratio"),
-            _fmt_vcf_float_expr("zscore"),
-            _fmt_vcf_float_expr("weight"),
-            pl.col("bin_count").cast(pl.String),
-        ]
 
     def _body_chunks() -> Iterator[bytes]:
-        for offset in range(0, sorted_df.height, VCF_CHUNK_ROWS):
-            batch_df = sorted_df.slice(offset, VCF_CHUNK_ROWS).select(
-                pl.col("contig").alias("chrom"),
-                (pl.col("start") + 1).alias("pos"),
-                pl.lit(None, dtype=pl.String).alias("id"),
-                pl.lit("N", dtype=pl.String).alias("ref"),
-                pl.when(pl.col("call") == "gain")
-                .then(pl.lit("<DUP>"))
-                .when(pl.col("call") == "loss")
-                .then(pl.lit("<DEL>"))
-                .otherwise(pl.lit("<CNV>"))
-                .alias("alt"),
-                pl.lit(None, dtype=pl.String).alias("qual"),
-                pl.when(pl.col("call").is_in(["gain", "loss"]))
-                .then(pl.lit("PASS"))
-                .otherwise(pl.lit(None, dtype=pl.String))
-                .alias("filter"),
-                pl.concat_str(info_parts).alias("info"),
-                pl.lit(fmt_str, dtype=pl.String).alias("format"),
-                pl.concat_str(sample_parts, separator=":").alias("sample"),
-            )
-            csv_str = batch_df.write_csv(
-                None,
-                separator="\t",
-                include_header=False,
-                float_precision=6,
-                null_value=".",
-                quote_style="never",
-            )
-            yield csv_str.encode("utf-8")
+        for offset in range(0, sorted_tbl.num_rows, VCF_CHUNK_ROWS):
+            batch = sorted_tbl.slice(offset, VCF_CHUNK_ROWS)
+            if batch.num_rows > 0:
+                yield _format_segment_vcf_batch(
+                    batch,
+                    is_prenatal=is_prenatal,
+                    include_iscn=include_iscn,
+                )
 
     return write_vcf_streaming(
         gz_path,

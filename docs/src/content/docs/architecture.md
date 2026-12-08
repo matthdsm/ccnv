@@ -204,10 +204,10 @@ flowchart LR
     PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
     R_PRD --> S_C["predict.segment_and_call"]
     S_C --> R_PCR["_common.partition_contig_runs"]
+    R_PCR --> DOM_RUN["domain.iter_contig_runs / domain.contig_run_slices"]
     S_C --> SEG_GEN["segmentation.segment_and_score_genome"]
     SEG_GEN --> SEG_PRE["_segment_and_prescore_contig"]
     SEG_PRE --> SEG_BP["_find_breakpoints"]
-    SEG_CTG["segmentation.segment_contig"] --> SEG_BP
     SEG_BP --> C_PELT["_core.pelt_weighted_l2"]
     R_PRD --> PO_ANN["prenatal_origin.annotate_sample_prenatal_segments"]
     PO_ANN --> PO_LOD["prenatal_origin.annotate_prenatal_origin_and_lod"]

@@ -338,7 +338,7 @@ class TestReferenceSampleExpansion(unittest.TestCase):
         script = (
             "import json, sys; "
             "import ccnv, ccnv.cli; "
-            "heavy = ('numpy', 'pyarrow', 'polars', 'scipy', 'sklearn', 'ccnv._core'); "
+            "heavy = ('numpy', 'pyarrow', 'scipy', 'sklearn', 'ccnv._core'); "
             "print(json.dumps([m for m in heavy if m in sys.modules]))"
         )
         proc = subprocess.run(

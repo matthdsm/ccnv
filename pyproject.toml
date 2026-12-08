@@ -25,8 +25,6 @@ classifiers = [
 dependencies = [
     "jinja2",
     "numpy>=2.5,<3",
-    "polars>=2,<3",
-    "polars-runtime-compat; platform_machine == 'x86_64'",
     "pyarrow>=26,<27",
     "pyyaml>=6.0",
     "scikit-learn>=1.9,<2",
@@ -83,7 +81,6 @@ platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
 
 [tool.pixi.dependencies]
 numpy = ">=2.5,<3"
-polars = ">=2,<3"
 pyarrow = ">=26,<27"
 python = ">=3.12,<4"
 scikit-learn = ">=1.9,<2"
@@ -98,9 +95,6 @@ maturin = ">=1.8,<2.0"
 [tool.pixi.target.linux.dependencies]
 binutils = "*"
 
-[tool.pixi.target.linux-64.dependencies]
-polars-runtime-compat = "*"
-
 [tool.pixi.pypi-dependencies]
 ccnv = { path = ".", editable = true }
 
@@ -110,9 +104,7 @@ pybigwig = "*"
 pysam = "*"
 pytest = "*"
 ruff = "*"
-samtools = "*"
 pip = ">=26.2.1"
-python-build = ">=1.5.0,<2"
 
 [tool.pixi.feature.dev.pypi-dependencies]
 ccnv = { path = ".", editable = true, extras = ["dev"] }

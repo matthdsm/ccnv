@@ -82,7 +82,7 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 - [`features/cohort.py:validate_cohort`](./features/cohort.py): Cohort samples must share identical contig order, contig lengths, bin intervals, and homogeneous sequencing pairing (all paired-end or all single-end).
 - [`features/covariates.py:validate_min_mappability`](./features/covariates.py): Minimum mappability must be a finite float in $`[0.0, 1.0]`$.
 - [`stats/neighbors.py:fit_prototype_graph`](./stats/neighbors.py): Builds global signal-space Prototype Graph clusters ($`M \le 2{,}048`$), while [`evaluate_loco_prototype_baseline`](./stats/neighbors.py) and [`compute_loco_prototype_support`](./stats/neighbors.py) enforce leave-one-contig-out (LOCO) donor exclusion so same-contig donor bins are never used.
-- [`stats/segmentation.py:segment_contig`](./stats/segmentation.py): Bins must be sorted and non-overlapping ($`\text{start}_{i+1} \ge \text{end}_i`$) with finite positive penalty and $`\text{jump} \ge 1`$.
+- [`stats/segmentation.py:segment_and_score_genome`](./stats/segmentation.py): Bins must be sorted and non-overlapping ($`\text{start}_{i+1} \ge \text{end}_i`$) with finite positive penalty and $`\text{jump} \ge 1`$.
 - [`features/normalization.py:normalize_branch`](./features/normalization.py): Requires at least `min_reference_bins` surviving prototype references per bin.
 
 ## Side Effects
