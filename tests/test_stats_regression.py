@@ -593,6 +593,40 @@ class TestCovariateRegression(unittest.TestCase):
         fit = fit_logit_linear_ensemble(x_mat, y_partial, standardize=True, seed=0)
         self.assertGreater(float(np.linalg.norm(fit.weights)), 0.05)
 
+    def test_fit_logit_linear_ensemble_compute_oof_false_matches_weights_with_1x_fit(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        import ccnv.stats.regression as reg_mod
+
+        rng = np.random.default_rng(404)
+        x_mat = rng.normal(size=(15, 4))
+        y_target = np.clip(0.14 + 0.05 * x_mat[:, 0] - 0.03 * x_mat[:, 1], 0.03, 0.35)
+
+        with patch.object(
+            reg_mod,
+            "_fit_convex_logit_pair",
+            wraps=reg_mod._fit_convex_logit_pair,
+        ) as spy_pair:
+            fit_with_oof = fit_logit_linear_ensemble(
+                x_mat, y_target, standardize=True, seed=17, compute_oof=True
+            )
+            self.assertEqual(spy_pair.call_count, 6)
+            self.assertGreater(fit_with_oof.oof_rmse, 0.0)
+
+            spy_pair.reset_mock()
+            fit_no_oof = fit_logit_linear_ensemble(
+                x_mat, y_target, standardize=True, seed=17, compute_oof=False
+            )
+            self.assertEqual(spy_pair.call_count, 1)
+            self.assertEqual(fit_no_oof.oof_rmse, 0.0)
+
+        np.testing.assert_array_equal(fit_no_oof.weights, fit_with_oof.weights)
+        self.assertEqual(fit_no_oof.intercept, fit_with_oof.intercept)
+        np.testing.assert_array_equal(fit_no_oof.feat_mean, fit_with_oof.feat_mean)
+        np.testing.assert_array_equal(fit_no_oof.feat_std, fit_with_oof.feat_std)
+
 
 if __name__ == "__main__":
     unittest.main()

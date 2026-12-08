@@ -354,6 +354,7 @@ def _fit_auto_ffa_stage(
         x_u_100k,
     )
     log2_ratios_100k = full_log2_100k[:, auto_m_100k]
+    del full_log2_100k
 
     n_auto_100k = int(np.count_nonzero(auto_m_100k))
     clean_rows = (
@@ -364,6 +365,7 @@ def _fit_auto_ffa_stage(
         auto_masked[:] = False
 
     raw_ratios = np.where(np.isfinite(log2_ratios_100k), log2_ratios_100k, np.nan)
+    del log2_ratios_100k
     with np.errstate(all="ignore"):
         mean_features = np.nan_to_num(
             np.nanmean(raw_ratios[clean_rows], axis=0), nan=0.0
@@ -371,45 +373,63 @@ def _fit_auto_ffa_stage(
     x_autosomal = np.where(
         np.isnan(raw_ratios), mean_features[np.newaxis, :], raw_ratios
     )
+    del raw_ratios
 
     unmasked_cols = ~auto_masked
     n_unmasked = int(np.count_nonzero(unmasked_cols))
-    n_feat = min(50, max(1, n_samples - 1), max(1, n_unmasked))
     x_sub = x_autosomal[:, unmasked_cols]
-    has_pca_var = n_unmasked > 0 and float(np.var(x_sub)) >= 1e-12
+    del x_autosomal
+    pca_rows = (
+        clean_rows
+        if int(np.count_nonzero(clean_rows)) >= 2
+        else np.ones(n_samples, dtype=np.bool_)
+    )
+    x_pca = x_sub[pca_rows]
+    n_feat = min(50, max(1, int(np.count_nonzero(pca_rows)) - 1), max(1, n_unmasked))
+    has_pca_var = n_unmasked > 0 and float(np.var(x_pca)) >= 1e-12
     pca_center = np.zeros(n_auto_100k, dtype=np.float64)
     scores = np.zeros((n_samples, n_feat), dtype=np.float64)
     pca_rotation = np.zeros((n_auto_100k, n_feat), dtype=np.float64)
     if has_pca_var:
-        scores, sub_center, sub_rot = pca_irlba_numpy(
-            x_sub, n_components=n_feat, seed=seed
-        )
+        _, sub_center, sub_rot = pca_irlba_numpy(x_pca, n_components=n_feat, seed=seed)
+        scores = (x_sub - sub_center) @ sub_rot
         pca_center[unmasked_cols] = sub_center
         pca_rotation = np.zeros((n_auto_100k, sub_rot.shape[1]), dtype=np.float64)
         pca_rotation[unmasked_cols, :] = sub_rot
     elif n_unmasked > 0:
-        pca_center[unmasked_cols] = np.mean(x_sub, axis=0)
+        pca_center[unmasked_cols] = np.mean(x_pca, axis=0)
 
     ffa_valid = (~quarantined) & np.isfinite(ff_targets)
     if int(np.count_nonzero(ffa_valid)) >= 3:
         v_idx = np.flatnonzero(ffa_valid)
+        y_cv = np.clip(ff_targets[v_idx], 0.005, 0.85)
+        run_outer_cv = has_pca_var and float(np.ptp(y_cv)) >= 1e-4
         ens_fit = fit_logit_linear_ensemble(
-            scores[v_idx], ff_targets[v_idx], l1_ratios=(0.1, 0.5), seed=seed
+            scores[v_idx],
+            ff_targets[v_idx],
+            l1_ratios=(0.1, 0.5),
+            seed=seed,
+            compute_oof=not run_outer_cv,
         )
         w_ens, b_ens, sigma_ffa = ens_fit.weights, ens_fit.intercept, ens_fit.oof_rmse
-        y_cv = np.clip(ff_targets[v_idx], 0.005, 0.85)
-        if has_pca_var and float(np.ptp(y_cv)) >= 1e-4:
+        if run_outer_cv:
             oof_p = np.empty(v_idx.size, dtype=np.float64)
             kf = KFold(n_splits=min(5, v_idx.size), shuffle=True, random_state=seed)
             for tr_r, va_r in kf.split(v_idx):
                 tr_a, va_a = v_idx[tr_r], v_idx[va_r]
-                p_m = np.ones(n_samples, dtype=np.bool_)
+                p_m = pca_rows.copy()
                 p_m[va_a] = False
+                if not np.any(p_m):
+                    p_m[tr_a] = True
                 f_k = min(n_feat, max(1, int(np.count_nonzero(p_m)) - 1), n_unmasked)
                 _, fc, fr = pca_irlba_numpy(x_sub[p_m], n_components=f_k, seed=seed)
                 s_tr, s_va = (x_sub[tr_a] - fc) @ fr, (x_sub[va_a] - fc) @ fr
                 ffit = fit_logit_linear_ensemble(
-                    s_tr, ff_targets[tr_a], l1_ratios=(0.1, 0.5), seed=seed
+                    s_tr,
+                    ff_targets[tr_a],
+                    l1_ratios=(0.1, 0.5),
+                    seed=seed,
+                    compute_oof=False,
                 )
                 oof_p[va_r] = scipy.special.expit(s_va @ ffit.weights + ffit.intercept)
             sigma_ffa = max(float(np.sqrt(np.mean(np.square(oof_p - y_cv)))), 0.005)

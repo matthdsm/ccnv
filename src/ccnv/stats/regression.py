@@ -232,6 +232,7 @@ def fit_logit_linear_ensemble(
     enet_alphas: ArrayLike | None = None,
     seed: int = 42,
     max_iter: int = 3000,
+    compute_oof: bool = True,
 ) -> LogitEnsembleFit:
     """Fit a K-fold OOF convex logit-link RidgeCV + ElasticNetCV ensemble."""
     x_arr = np.asarray(X, dtype=np.float64)
@@ -301,6 +302,14 @@ def fit_logit_linear_ensemble(
         seed=seed,
         max_iter=max_iter,
     )
+    if not compute_oof:
+        return LogitEnsembleFit(
+            weights=weights,
+            intercept=intercept,
+            feat_mean=feat_mean,
+            feat_std=feat_std,
+            oof_rmse=0.0,
+        )
 
     cv_outer = min(5, n_valid)
     oof_u = np.empty(n_valid, dtype=np.float64)

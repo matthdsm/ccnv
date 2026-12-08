@@ -112,35 +112,36 @@ def resolve_contig_masks(
     if not contigs:
         empty = np.empty(0, dtype=np.bool_)
         return empty, empty, empty
-    raw_c = np.asarray(contigs, dtype=object)
-    norm_c = np.array([normalize_chr(str(c)) for c in contigs], dtype=object)
+    uniq_c, inv = np.unique(np.asarray(contigs, dtype=object), return_inverse=True)
+    norm_u = np.array([normalize_chr(str(c)) for c in uniq_c], dtype=object)
 
     def _matches(names: Sequence[str]) -> NDArray[np.bool_]:
         norm_names = [normalize_chr(c) for c in names]
-        return np.isin(raw_c, list(set(names))) | np.isin(norm_c, norm_names)
+        return np.isin(uniq_c, list(set(names))) | np.isin(norm_u, norm_names)
 
-    chry = (
+    chry_u = (
         _matches((sex_signal_contig,))
         if sex_signal_contig is not None
-        else (norm_c == "Y")
+        else (norm_u == "Y")
     )
-    in_sex = (
-        _matches(sex_contigs) & ~chry
+    in_sex_u = (
+        _matches(sex_contigs) & ~chry_u
         if sex_contigs is not None
-        else (norm_c == "X") & ~chry
+        else (norm_u == "X") & ~chry_u
     )
-    chrx = (
-        (in_sex & (norm_c == "X"))
-        if (sex_contigs is not None and np.any(in_sex & (norm_c == "X")))
-        else in_sex
+    chrx_u = (
+        (in_sex_u & (norm_u == "X"))
+        if (sex_contigs is not None and np.any(in_sex_u & (norm_u == "X")))
+        else in_sex_u
     )
-    auto_all = (
+    auto_all_u = (
         _matches(autosomes)
         if autosomes is not None
-        else np.array([is_autosome_name(str(nc)) for nc in norm_c], dtype=np.bool_)
-    ) & ~(chry | chrx)
-    filtered = auto_all & ~np.isin(norm_c, list(_EXCLUDED_PRENATAL_AUTOSOMES))
-    return (filtered if np.any(filtered) else auto_all), chrx, chry
+        else np.array([is_autosome_name(str(nc)) for nc in norm_u], dtype=np.bool_)
+    ) & ~(chry_u | chrx_u)
+    filtered_u = auto_all_u & ~np.isin(norm_u, list(_EXCLUDED_PRENATAL_AUTOSOMES))
+    auto_u = filtered_u if np.any(filtered_u) else auto_all_u
+    return auto_u[inv], chrx_u[inv], chry_u[inv]
 
 
 def prepare_covariate_multipliers(
@@ -786,8 +787,15 @@ def _build_cohort_5k_msy_exposure(
     contigs_5k, starts_5k, ends_5k, bin_size_5k = grid_5k
     cohort_gc, cohort_mappability, eff_n_mask = tracks
     n_samples = int(counts_5k.shape[1])
-    _, c_ids_5k = np.unique([normalize_chr(c) for c in contigs_5k], return_inverse=True)
+    uniq_raw, raw_inv = np.unique(
+        np.asarray(contigs_5k, dtype=object), return_inverse=True
+    )
+    _, norm_inv = np.unique(
+        [normalize_chr(str(c)) for c in uniq_raw], return_inverse=True
+    )
+    c_ids_5k = np.asarray(norm_inv[raw_inv], dtype=np.intp)
     c_ids_i32 = c_ids_5k.astype(np.int32)
+    n_contigs_5k = int(c_ids_5k.max()) + 1 if c_ids_5k.size > 0 else 0
     exp_5k = compute_bin_exposure(starts_5k, ends_5k, bin_size_5k)
     if eff_n_mask is None and cohort_gc is not None:
         raw_gc_arr = np.asarray(cohort_gc, dtype=np.float64)
@@ -796,6 +804,7 @@ def _build_cohort_5k_msy_exposure(
     gc_5k, map_5k = prepare_covariate_multipliers(
         cohort_gc, cohort_mappability, eff_n_mask, min_mappability, len(contigs_5k)
     )
+    gc_5k_clipped = np.maximum(gc_5k, 1e-3)
     r_auto_5k = np.zeros(n_samples, dtype=np.float64)
     sample_gc_betas = np.ones(n_samples, dtype=np.float64)
     for idx in range(n_samples):
@@ -803,12 +812,19 @@ def _build_cohort_5k_msy_exposure(
         beta_i = fit_sample_gc_exponent(col_i, exp_5k, map_5k, gc_5k, auto_mask_5k)
         sample_gc_betas[idx] = beta_i
         gc_i = (
-            np.power(np.maximum(gc_5k, 1e-3), beta_i).astype(np.float32)
+            np.power(gc_5k_clipped, beta_i).astype(np.float32)
             if beta_i != 1.0
             else gc_5k
         )
         r_auto_5k[idx] = compute_autosomal_density(
-            col_i, c_ids_i32, exp_5k, map_5k, gc_i, auto_mask_5k
+            col_i,
+            c_ids_i32,
+            exp_5k,
+            map_5k,
+            gc_i,
+            auto_mask_5k,
+            contig_inv=c_ids_5k,
+            n_contigs=n_contigs_5k,
         )
     msy_counts = counts_5k[chry_mask_5k, :].astype(np.float64)
     map_y = map_5k[chry_mask_5k]
