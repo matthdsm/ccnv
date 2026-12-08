@@ -163,6 +163,7 @@ def infer_segment_ploidies(
                 break
     result_ploidies: list[int] = []
     for seg in segments:
+        is_y = normalize_chr(seg.contig) == "Y"
         is_maternal_or_sca = (seg.origin_call or "").startswith(
             "MATERNAL_"
         ) or seg.discordance_reason == "SCA_DISCORDANT"
@@ -180,10 +181,10 @@ def infer_segment_ploidies(
                 r_seg_clamped - r_x_loss_base
             ) > max(1e-4, 0.25 * abs(1.0 - r_x_loss_base))
             is_concordant_xy_whole_x = not is_focal_x_dev
-        if is_maternal_or_sca or is_concordant_xy_whole_x:
+        if (is_maternal_or_sca and not is_y) or is_concordant_xy_whole_x:
             result_ploidies.append(2)
         else:
-            result_ploidies.append(contig_ploidy.get(seg.contig, 2))
+            result_ploidies.append(contig_ploidy.get(seg.contig, 1 if is_y else 2))
     return tuple(result_ploidies)
 
 
@@ -274,13 +275,19 @@ def annotate_segments_iscn(
         if segment_ploidies is not None:
             base_ploidy = int(segment_ploidies[idx])
         else:
+            is_y = normalize_chr(seg.contig) == "Y"
             is_maternal_or_sca = (seg.origin_call or "").startswith(
                 "MATERNAL_"
             ) or seg.discordance_reason == "SCA_DISCORDANT"
+            default_ploidy = 1 if is_y else 2
             base_ploidy = (
                 2
-                if is_maternal_or_sca
-                else (contig_ploidy.get(seg.contig, 2) if contig_ploidy else 2)
+                if (is_maternal_or_sca and not is_y)
+                else (
+                    contig_ploidy.get(seg.contig, default_ploidy)
+                    if contig_ploidy
+                    else default_ploidy
+                )
             )
         iscn = format_iscn_notation(
             seg.contig,

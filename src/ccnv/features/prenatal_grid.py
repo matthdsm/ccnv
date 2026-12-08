@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 import pyarrow as pa
@@ -19,12 +19,10 @@ from ccnv.features.binning import (
     compute_bin_exposure,
     rebin_counts,
 )
-from ccnv.features.covariates import mask_covariates
+from ccnv.features.covariates import table_col_np
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
-    BRANCH_FEMALE_SEX,
-    NUM_GC_QUANTILES,
     FetalFractionResult,
     PredictError,
     PrenatalModelMetadata,
@@ -47,13 +45,12 @@ from ccnv.stats.neighbors import (
 from ccnv.stats.pca import project_huber_pca_wave
 from ccnv.stats.prenatal_math import (
     compute_autosomal_density,
+    effective_ffa_sigma,
     fuse_active_fetal_fraction_student_t4,
 )
-from ccnv.stats.regression import (
-    build_exogenous_covariate_basis,
-    fit_poisson_covariate_trends,
-)
-from ccnv.stats.superblocks import estimate_superblock_scales
+
+if TYPE_CHECKING:
+    from ccnv.features.prenatal_chrx import compute_covariate_chrx_ratio
 
 __all__ = [
     "PreparedMSYSample",
@@ -83,32 +80,16 @@ _TrackOverrides = tuple[
     NDArray[np.floating] | None,
     NDArray[np.bool_] | None,
 ]
-_CHRX_COV_COLS: Final[frozenset[str]] = frozenset(
-    {
-        "contig",
-        "start",
-        "end",
-        "masked",
-        "gc",
-        "mappability",
-        "gc_quantiles",
-        "ref_frag_len",
-        "ref_ep_rate",
-        "pca_mean",
-    }
-)
 
 
 def col_f64(table: pa.Table, name: str) -> NDArray[np.float64]:
     """Extract a PyArrow table column as a float64 NumPy array."""
-    return np.asarray(
-        table.column(name).to_numpy(zero_copy_only=False), dtype=np.float64
-    )
+    return table_col_np(table, name, np.float64)
 
 
 def col_i64(table: pa.Table, name: str) -> NDArray[np.int64]:
     """Extract a PyArrow table column as an int64 NumPy array."""
-    return np.asarray(table.column(name).to_numpy(zero_copy_only=False), dtype=np.int64)
+    return table_col_np(table, name, np.int64)
 
 
 def sample_grid(
@@ -131,35 +112,36 @@ def resolve_contig_masks(
     if not contigs:
         empty = np.empty(0, dtype=np.bool_)
         return empty, empty, empty
-    raw_c = np.asarray(contigs, dtype=object)
-    norm_c = np.array([normalize_chr(str(c)) for c in contigs], dtype=object)
+    uniq_c, inv = np.unique(np.asarray(contigs, dtype=object), return_inverse=True)
+    norm_u = np.array([normalize_chr(str(c)) for c in uniq_c], dtype=object)
 
     def _matches(names: Sequence[str]) -> NDArray[np.bool_]:
         norm_names = [normalize_chr(c) for c in names]
-        return np.isin(raw_c, list(set(names))) | np.isin(norm_c, norm_names)
+        return np.isin(uniq_c, list(set(names))) | np.isin(norm_u, norm_names)
 
-    chry = (
+    chry_u = (
         _matches((sex_signal_contig,))
         if sex_signal_contig is not None
-        else (norm_c == "Y")
+        else (norm_u == "Y")
     )
-    in_sex = (
-        _matches(sex_contigs) & ~chry
+    in_sex_u = (
+        _matches(sex_contigs) & ~chry_u
         if sex_contigs is not None
-        else (norm_c == "X") & ~chry
+        else (norm_u == "X") & ~chry_u
     )
-    chrx = (
-        (in_sex & (norm_c == "X"))
-        if (sex_contigs is not None and np.any(in_sex & (norm_c == "X")))
-        else in_sex
+    chrx_u = (
+        (in_sex_u & (norm_u == "X"))
+        if (sex_contigs is not None and np.any(in_sex_u & (norm_u == "X")))
+        else in_sex_u
     )
-    auto_all = (
+    auto_all_u = (
         _matches(autosomes)
         if autosomes is not None
-        else np.array([is_autosome_name(str(nc)) for nc in norm_c], dtype=np.bool_)
-    ) & ~(chry | chrx)
-    filtered = auto_all & ~np.isin(norm_c, list(_EXCLUDED_PRENATAL_AUTOSOMES))
-    return (filtered if np.any(filtered) else auto_all), chrx, chry
+        else np.array([is_autosome_name(str(nc)) for nc in norm_u], dtype=np.bool_)
+    ) & ~(chry_u | chrx_u)
+    filtered_u = auto_all_u & ~np.isin(norm_u, list(_EXCLUDED_PRENATAL_AUTOSOMES))
+    auto_u = filtered_u if np.any(filtered_u) else auto_all_u
+    return auto_u[inv], chrx_u[inv], chry_u[inv]
 
 
 def prepare_covariate_multipliers(
@@ -244,6 +226,7 @@ def compute_100k_profiles(
     bin_size: int,
     auto_mask: NDArray[np.bool_],
     chrx_mask: NDArray[np.bool_],
+    chrx_usable_mask: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Compute coarse per-bin log2 ratio profiles and chrX dosage ratios."""
     n_bins, n_samples = counts_matrix.shape
@@ -258,13 +241,26 @@ def compute_100k_profiles(
     full_log2 = np.full((n_samples, n_bins), np.nan, dtype=np.float64)
     chrx_ratios = np.ones(n_samples, dtype=np.float64)
 
+    eff_chrx = np.asarray(chrx_mask, dtype=np.bool_).copy()
+    if chrx_usable_mask is not None:
+        u_mask = np.asarray(chrx_usable_mask, dtype=np.bool_)
+        if u_mask.shape != (n_bins,):
+            raise PredictError(f"chrx_usable_mask length {u_mask.size} != {n_bins}")
+        eff_chrx &= u_mask
+    elif n_samples >= 2 and np.any(eff_chrx):
+        x_idx = np.flatnonzero(eff_chrx)
+        zero_x = np.all(
+            np.asarray(counts_matrix[x_idx], dtype=np.float64) == 0.0, axis=1
+        )
+        eff_chrx[x_idx[zero_x]] = False
+
     for i in range(n_samples):
         col = np.asarray(counts_matrix[:, i], dtype=np.float64)
         r_i = compute_autosomal_density(col, c_ids_i32, exp, ones, ones, auto_mask)
         denom = r_i * exp.astype(np.float64)
         pos = (denom > 0.0) & (col > 0.0)
         full_log2[i, pos] = np.log2(col[pos] / denom[pos])
-        x_elig = chrx_mask & (denom > 0.0) & np.isfinite(col) & (col >= 0.0)
+        x_elig = eff_chrx & (denom > 0.0) & np.isfinite(col) & (col >= 0.0)
         if np.any(x_elig):
             lam_x = denom[x_elig]
             log2_x = np.log2((col[x_elig] + 0.5) / (lam_x + 0.5)) - (
@@ -274,115 +270,12 @@ def compute_100k_profiles(
     return full_log2, chrx_ratios
 
 
-def compute_covariate_chrx_ratio(
-    sample: SampleBuffers,
-    reference_table: pa.Table,
-    pm: PrenatalModelMetadata,
-    *,
-    overrides: _TrackOverrides = (None, None, None),
-    min_mappability: float = 0.5,
-) -> float | None:
-    """Compute autosomal-anchored Poisson covariate-normalized chrX ratio mapped to reference scale."""
-    if not _CHRX_COV_COLS.issubset(reference_table.column_names):
-        return None
-    b_col = reference_table.column("branch")
-    auto_tbl = reference_table.filter(pc.equal(b_col, BRANCH_AUTOSOMAL))
-    fem_tbl = reference_table.filter(pc.equal(b_col, BRANCH_FEMALE_SEX))
-    if auto_tbl.num_rows == 0 or fem_tbl.num_rows == 0:
-        return None
-    comb = pa.concat_tables([auto_tbl, fem_tbl])
-    ref_c = list(decode_dictionary_contigs(comb.column("contig")))
-    ref_s, ref_e = col_i64(comb, "start"), col_i64(comb, "end")
-    ref_gc, ref_map = col_f64(comb, "gc"), col_f64(comb, "mappability")
-    ref_flen, ref_ep = col_f64(comb, "ref_frag_len"), col_f64(comb, "ref_ep_rate")
-    ref_pca_mean = col_f64(comb, "pca_mean")
-    gc_q_a = auto_tbl.column("gc_quantiles").combine_chunks()
-    gc_q_f = fem_tbl.column("gc_quantiles").combine_chunks()
-    ref_gc_q = (
-        fixed_size_list_to_numpy(
-            comb.column("gc_quantiles").combine_chunks(), NUM_GC_QUANTILES, np.float32
-        )
-        if (
-            gc_q_a.null_count < auto_tbl.num_rows
-            and gc_q_f.null_count < fem_tbl.num_rows
-        )
-        else None
-    )
-    ref_masked = np.asarray(comb.column("masked").to_numpy(zero_copy_only=False), bool)
-    ref_bin = resolve_ffy_bin_size(reference_table, ref_s, ref_e, sample.meta.bin_size)
-    bufs_ref = (
-        sample
-        if sample.meta.bin_size == ref_bin
-        else rebin_sample_buffers(sample, ref_bin)
-    )
-    idx = align_sample_to_grid_indices(
-        bufs_ref.meta, ref_c, ref_s, ref_e, allow_alias=True
-    )
-    hit = idx >= 0
-    gc_ovr, map_ovr, nmask_ovr = (
-        rebin_track_1d(ov, sample.meta, bufs_ref.meta) for ov in overrides
-    )
-    if gc_ovr is not None:
-        ref_gc = ref_gc.copy()
-        ref_gc[hit] = gc_ovr[idx[hit]].astype(np.float64)
-        ref_gc_q = None
-    if map_ovr is not None:
-        ref_map = ref_map.copy()
-        ref_map[hit] = map_ovr[idx[hit]].astype(np.float64)
-    if nmask_ovr is not None:
-        ref_masked = ref_masked.copy()
-        ref_masked[hit] |= nmask_ovr[idx[hit]] >= 0.5
-    if not np.any(np.isfinite(ref_gc) & (ref_gc > 0.0)):
-        return None
-    norm_c = [normalize_chr(c) for c in ref_c]
-    is_x = np.array([c == "X" for c in norm_c], dtype=np.bool_)
-    is_auto = ~is_x & ~np.isin(norm_c, list(_EXCLUDED_PRENATAL_AUTOSOMES))
-    cov_usable = mask_covariates(
-        ~ref_masked, gc=ref_gc, mappability=ref_map, min_mappability=min_mappability
-    )
-    cts = np.zeros(len(ref_c), dtype=np.float64)
-    cts[hit] = np.asarray(bufs_ref.count, dtype=np.float64)[idx[hit]]
-    active_cov = cov_usable & hit & np.isfinite(cts) & (cts >= 0.0)
-    fit_mask = active_cov & is_auto
-    if (
-        int(np.count_nonzero(fit_mask)) < 4
-        or int(np.count_nonzero(active_cov & is_x)) < 2
-    ):
-        return None
-    exp = compute_bin_exposure(ref_s, ref_e, ref_bin)
-    eff_exp = exp.astype(np.float64) * np.where(ref_pca_mean > 0.0, ref_pca_mean, 1.0)
-    design_u = build_exogenous_covariate_basis(
-        active_cov,
-        bin_size=ref_bin,
-        gc=ref_gc,
-        gc_quantiles=ref_gc_q,
-        mappability=ref_map,
-        ref_frag_len=ref_flen,
-        ref_ep_rate=ref_ep,
-    )
-    _, c_ids = np.unique(norm_c, return_inverse=True)
-    t_mu = fit_poisson_covariate_trends(
-        cts,
-        np.array([1.0], dtype=np.float64),
-        eff_exp,
-        active_cov,
-        design_u,
-        fit_mask=fit_mask,
-    )[:, 0].astype(np.float64)
-    s_test = float(
-        estimate_superblock_scales(
-            cts, c_ids, usable=fit_mask, bin_size=ref_bin, reference=t_mu
-        )[0]
-    )
-    e0 = s_test * t_mu
-    u_x = active_cov & is_x & (e0 > 0.0) & (cts > 0.0)
-    u_a = fit_mask & (e0 > 0.0) & (cts > 0.0)
-    if not np.any(u_x) or not np.any(u_a):
-        return None
-    rx_cov = float(np.median(cts[u_x] / e0[u_x]) / np.median(cts[u_a] / e0[u_a]))
-    return float(
-        pm.female_chrx_ratio_mean + (rx_cov - 1.0) * (-2.0 * float(pm.alpha_1))
-    )
+def __getattr__(name: str) -> object:
+    if name == "compute_covariate_chrx_ratio":
+        from ccnv.features.prenatal_chrx import compute_covariate_chrx_ratio
+
+        return compute_covariate_chrx_ratio
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def extract_ref_contig_roles(
@@ -717,7 +610,10 @@ def resolve_chry_anchor_ff(
     else:
         off_ests = [float(prenatal_result.ffa), float(prenatal_result.ffx)]
         off_ses = [
-            max(float(pm.ffa_std), 0.01),
+            max(
+                effective_ffa_sigma(float(pm.ffa_std), pm.olm_weights, has_alt_ff=True),
+                0.01,
+            ),
             max(2.0 * float(pm.female_chrx_ratio_std), 0.015),
         ]
         if prenatal_result.ff_size is not None and math.isfinite(
@@ -891,8 +787,15 @@ def _build_cohort_5k_msy_exposure(
     contigs_5k, starts_5k, ends_5k, bin_size_5k = grid_5k
     cohort_gc, cohort_mappability, eff_n_mask = tracks
     n_samples = int(counts_5k.shape[1])
-    _, c_ids_5k = np.unique([normalize_chr(c) for c in contigs_5k], return_inverse=True)
+    uniq_raw, raw_inv = np.unique(
+        np.asarray(contigs_5k, dtype=object), return_inverse=True
+    )
+    _, norm_inv = np.unique(
+        [normalize_chr(str(c)) for c in uniq_raw], return_inverse=True
+    )
+    c_ids_5k = np.asarray(norm_inv[raw_inv], dtype=np.intp)
     c_ids_i32 = c_ids_5k.astype(np.int32)
+    n_contigs_5k = int(c_ids_5k.max()) + 1 if c_ids_5k.size > 0 else 0
     exp_5k = compute_bin_exposure(starts_5k, ends_5k, bin_size_5k)
     if eff_n_mask is None and cohort_gc is not None:
         raw_gc_arr = np.asarray(cohort_gc, dtype=np.float64)
@@ -901,6 +804,7 @@ def _build_cohort_5k_msy_exposure(
     gc_5k, map_5k = prepare_covariate_multipliers(
         cohort_gc, cohort_mappability, eff_n_mask, min_mappability, len(contigs_5k)
     )
+    gc_5k_clipped = np.maximum(gc_5k, 1e-3)
     r_auto_5k = np.zeros(n_samples, dtype=np.float64)
     sample_gc_betas = np.ones(n_samples, dtype=np.float64)
     for idx in range(n_samples):
@@ -908,12 +812,19 @@ def _build_cohort_5k_msy_exposure(
         beta_i = fit_sample_gc_exponent(col_i, exp_5k, map_5k, gc_5k, auto_mask_5k)
         sample_gc_betas[idx] = beta_i
         gc_i = (
-            np.power(np.maximum(gc_5k, 1e-3), beta_i).astype(np.float32)
+            np.power(gc_5k_clipped, beta_i).astype(np.float32)
             if beta_i != 1.0
             else gc_5k
         )
         r_auto_5k[idx] = compute_autosomal_density(
-            col_i, c_ids_i32, exp_5k, map_5k, gc_i, auto_mask_5k
+            col_i,
+            c_ids_i32,
+            exp_5k,
+            map_5k,
+            gc_i,
+            auto_mask_5k,
+            contig_inv=c_ids_5k,
+            n_contigs=n_contigs_5k,
         )
     msy_counts = counts_5k[chry_mask_5k, :].astype(np.float64)
     map_y = map_5k[chry_mask_5k]

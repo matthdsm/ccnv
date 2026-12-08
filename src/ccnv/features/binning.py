@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from ccnv.models.domain import ContigLookup
+from ccnv.models.domain import ContigLookup, contig_run_slices
 from ccnv.models.exceptions import InvalidInputError, PredictError
 from ccnv.models.metadata import SampleMetadata
 from ccnv.models.schemas import reconstruct_sample_grid
@@ -21,21 +21,6 @@ __all__ = [
     "rebin_counts",
     "rebin_counts_matrix",
 ]
-
-
-def _contig_run_slices(
-    contigs: Sequence[str] | NDArray[np.str_],
-) -> dict[str, list[tuple[int, int]]]:
-    arr = np.asarray(contigs, dtype=object)
-    if arr.size == 0:
-        return {}
-    changes = np.flatnonzero(arr[1:] != arr[:-1]) + 1
-    s_idx = np.concatenate(([0], changes))
-    e_idx = np.concatenate((changes, [arr.size]))
-    runs: dict[str, list[tuple[int, int]]] = {}
-    for s, e in zip(s_idx, e_idx, strict=True):
-        runs.setdefault(str(arr[int(s)]), []).append((int(s), int(e)))
-    return runs
 
 
 def _align_contig_runs(
@@ -123,7 +108,7 @@ def align_grid_indices(
     if d_s.size == 0:
         return np.empty(0, dtype=np.int64)
     return _align_contig_runs(
-        _contig_run_slices(src_contigs),
+        contig_run_slices(src_contigs),
         s_s,
         s_e,
         dst_contigs,
@@ -230,14 +215,17 @@ def build_coordinate_grid(
 def rebin_counts(
     source_starts: NDArray[np.int64],
     source_ends: NDArray[np.int64],
-    source_counts: NDArray[np.floating],
+    source_counts: NDArray[np.floating] | NDArray[np.integer],
     target_starts: NDArray[np.int64],
     target_ends: NDArray[np.int64],
+    round_cumulative: bool = False,
 ) -> NDArray[np.float64]:
     """Redistribute 1D binned counts from source intervals to target intervals.
 
     Both intervals must partition the same contig length [0, L].
     Coarsening sums nested bins; refining splits counts uniformly by overlap length.
+    When ``round_cumulative`` is True, cumulative interpolated knots are rounded
+    before differencing so integer read totals are conserved exactly.
     """
     if target_starts.size == 0:
         return np.empty(0, dtype=np.float64)
@@ -248,17 +236,21 @@ def rebin_counts(
             f"contig length mismatch: source ends at {source_ends[-1]}, "
             f"target ends at {target_ends[-1]}"
         )
+    src_arr = np.asarray(source_counts)
     if (
         source_starts.size == target_starts.size
         and np.array_equal(source_starts, target_starts)
         and np.array_equal(source_ends, target_ends)
+        and (not round_cumulative or np.issubdtype(src_arr.dtype, np.integer))
     ):
-        return np.asarray(source_counts, dtype=np.float64).copy()
+        return np.asarray(src_arr, dtype=np.float64).copy()
 
     source_knots = np.concatenate(([source_starts[0]], source_ends))
-    source_cum = np.concatenate(([0.0], np.cumsum(source_counts, dtype=np.float64)))
+    source_cum = np.concatenate(([0.0], np.cumsum(src_arr, dtype=np.float64)))
     target_knots = np.concatenate(([target_starts[0]], target_ends))
     target_cum = np.interp(target_knots, source_knots, source_cum)
+    if round_cumulative:
+        target_cum = np.rint(target_cum)
     target_counts = np.diff(target_cum)
     return np.maximum(target_counts, 0.0)
 
@@ -281,7 +273,7 @@ def rebin_counts_matrix(
     if target_bin_size <= 0:
         raise InvalidInputError("target_bin_size must be a positive integer")
     n_samples = counts.shape[1]
-    runs_by_contig = _contig_run_slices(contigs)
+    runs_by_contig = contig_run_slices(contigs)
     contig_slices: dict[str, tuple[int, int]] = {}
     for c_name, runs in runs_by_contig.items():
         if len(runs) > 1:

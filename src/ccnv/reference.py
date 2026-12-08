@@ -31,6 +31,7 @@ from ccnv.features.covariates import (
     validate_min_mappability,
 )
 from ccnv.features.prenatal import fit_prenatal_models
+from ccnv.features.prenatal_chrx import calibrate_female_chrx_cov_mean
 from ccnv.features.sex import (
     SexInference,
     SexLabel,
@@ -61,6 +62,7 @@ from ccnv.models import (
     SamplesheetEntry,
     SchemaError,
     assemble_reference_table,
+    close_memmap,
     normalize_chr,
     parquet_path,
 )
@@ -269,6 +271,7 @@ def _apply_cohort_screening(
                 max_batch_memory_mb=config.max_batch_memory_mb,
                 scratch_dir=scratch_dir,
                 threads=config.threads,
+                recompute_frag_covariates=(config.mode != "prenatal"),
             )
             if config.entries and len(config.entries) == screening.input_sample_count:
                 config = replace(
@@ -423,6 +426,19 @@ def build_reference_table(
         )
     else:
         cnv_cohort = cohort
+    cohort_grid = (cohort.contigs, cohort.starts, cohort.ends)
+    female_pooled: NDArray[np.float64] | None = None
+    if config.mode == "prenatal" and prenatal_meta is not None and sexes is not None:
+        qm = inference.quarantined_mask if inference is not None else None
+        f_cols = [
+            i
+            for i, s in enumerate(sexes)
+            if s == "female" and (qm is None or not qm[i])
+        ]
+        if f_cols:
+            female_pooled = np.zeros(cohort.counts.shape[0], dtype=np.float64)
+            for idx in f_cols:
+                female_pooled += cohort.counts[:, idx]
     del cohort
 
     frag_corrected = (cnv_cohort.ref_frag_len is not None) or (
@@ -454,6 +470,17 @@ def build_reference_table(
                     "(prenatal mode requires both autosomal and chrY/MSY contigs)"
                 )
             branch_fits.append(fit)
+        if prenatal_meta is not None:
+            by_name = {bf.branch: bf for bf in branch_fits}
+            cov_mean = calibrate_female_chrx_cov_mean(
+                female_pooled,
+                *cohort_grid,
+                bin_size,
+                by_name.get(BRANCH_AUTOSOMAL),
+                by_name.get(BRANCH_FEMALE_SEX),
+                min_mappability=config.min_mappability,
+            )
+            prenatal_meta = replace(prenatal_meta, female_chrx_cov_mean=cov_mean)
 
     p_max = max((b.pca_rank for b in branch_fits), default=0)
     built_branches = tuple(b.branch for b in branch_fits)
@@ -870,46 +897,54 @@ def _fit_branch(
             usable,
             design_u,
             threads=config.threads,
-        )
-        expected *= sf[np.newaxis, :].astype(np.float32)
-
-        pca_res = fit_whitened_pca(
-            counts,
-            expected,
-            usable,
-            max_components=config.pca_components,
-            threads=config.threads,
-        )
-        branch_pca_mean = pca_res.mean_rate
-        pca_loadings = pca_res.loadings
-        profiles = build_whitened_subspace_features(
-            pca_res.loadings,
-            pca_res.singular_values,
-            pca_res.mp_sigma,
-            covariate_mat=cov_mat,
-            fallback_rate=pca_res.mean_rate[usable],
-        )
-        pids_u, pweights_u, mdist_u = fit_prototype_graph(
-            profiles,
-            max_prototypes=2048,
-            top_r=NUM_PROTOTYPES_PER_BIN,
-            threads=config.threads,
-        )
-        recon_expected = reconstruct_whitened_pca_expected(
-            expected, usable, pca_res, out=expected
-        )
-        branch_null_mean, branch_bio_disp = calibrate_prototype_dispersion(
-            counts,
-            recon_expected,
-            c_codes,
-            usable,
-            pids_u,
-            pweights_u,
-            pca_rank=int(pca_loadings.shape[0]),
-            kappa_frag=branch_kappa,
             max_batch_memory_mb=config.max_batch_memory_mb,
             scratch_dir=scratch_dir,
         )
+        try:
+            expected *= sf[np.newaxis, :].astype(np.float32)
+
+            pca_res = fit_whitened_pca(
+                counts,
+                expected,
+                usable,
+                max_components=config.pca_components,
+                threads=config.threads,
+            )
+            branch_pca_mean = pca_res.mean_rate
+            pca_loadings = pca_res.loadings
+            profiles = build_whitened_subspace_features(
+                pca_res.loadings,
+                pca_res.singular_values,
+                pca_res.mp_sigma,
+                covariate_mat=cov_mat,
+                fallback_rate=pca_res.mean_rate[usable],
+            )
+            pids_u, pweights_u, mdist_u = fit_prototype_graph(
+                profiles,
+                max_prototypes=2048,
+                top_r=NUM_PROTOTYPES_PER_BIN,
+                threads=config.threads,
+            )
+            recon_expected = reconstruct_whitened_pca_expected(
+                expected, usable, pca_res, out=expected
+            )
+            branch_null_mean, branch_bio_disp = calibrate_prototype_dispersion(
+                counts,
+                recon_expected,
+                c_codes,
+                usable,
+                pids_u,
+                pweights_u,
+                pca_rank=int(pca_loadings.shape[0]),
+                kappa_frag=branch_kappa,
+                max_batch_memory_mb=config.max_batch_memory_mb,
+                scratch_dir=scratch_dir,
+                threads=config.threads,
+            )
+        finally:
+            close_memmap(expected)
+            if counts is not cohort.counts:
+                close_memmap(counts)
 
     raw_rank = int(pca_loadings.shape[0])
     full_ld: NDArray[np.float32] | None = None

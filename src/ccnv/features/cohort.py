@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
-import os
-import tempfile
-import weakref
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -27,8 +24,10 @@ from ccnv.features.binning import (
 from ccnv.features.fragmentomics import has_paired_fragmentomics
 from ccnv.features.rebinning import (
     _coarsen_moment_channels,
+    _saturate_u32,
     rebin_sample_buffers,
 )
+from ccnv.io.parquet import read_pruned_cohort_sample
 from ccnv.models import (
     NUM_FRAG_BANDS,
     BinCompatibilityError,
@@ -38,11 +37,12 @@ from ccnv.models import (
     SampleMetadata,
     SamplesheetEntry,
     SchemaError,
+    alloc_f32_matrix,
     decode_metadata,
     fixed_size_list_to_numpy,
     reconstruct_sample_grid,
 )
-from ccnv.stats import estimate_superblock_scales
+from ccnv.stats import compute_band_weighted_sums, estimate_superblock_scales
 
 logger = logging.getLogger(__name__)
 _MASK_FRACTION: Final[float] = 0.05
@@ -92,7 +92,7 @@ class _StreamedSample:
     raw_meta: dict[str, object]
     sample_meta: SampleMetadata
     is_paired: bool
-    count: NDArray[np.uint32]
+    count: NDArray[np.uint32] | NDArray[np.float64]
     paired_count: NDArray[np.uint32]
     frag_len_sum: NDArray[np.uint64]
     endpoint_count: NDArray[np.uint32]
@@ -239,13 +239,18 @@ def _extract_streamed_sample(
             raw_meta.pop("fragmentomics", None)
 
     is_paired = has_paired_fragmentomics(bufs)
+    count_arr: NDArray[np.uint32] | NDArray[np.float64] = (
+        np.asarray(bufs.count, dtype=np.float64)
+        if np.issubdtype(bufs.count.dtype, np.floating)
+        else np.asarray(bufs.count, dtype=np.uint32)
+    )
     return _StreamedSample(
         index=index,
         path=path,
         raw_meta=raw_meta,
         sample_meta=bufs.meta,
         is_paired=is_paired,
-        count=np.asarray(bufs.count, dtype=np.uint32),
+        count=count_arr,
         paired_count=bufs.paired_count,
         frag_len_sum=bufs.frag_len_sum,
         endpoint_count=bufs.endpoint_count,
@@ -267,9 +272,65 @@ def _read_cohort_sample(path: Path) -> tuple[SampleBuffers, pa.Table]:
 def _read_and_extract_sample(
     index: int, path: Path, target_bin_size: int | None
 ) -> _StreamedSample:
-    bufs, table = _read_cohort_sample(path)
-    raw_meta = decode_metadata(table.schema.metadata)
-    return _extract_streamed_sample(index, bufs, raw_meta, path, target_bin_size)
+    try:
+        (
+            sample_meta,
+            raw_meta,
+            count_u32,
+            paired_u32,
+            flen_u64,
+            ep_u32,
+            has_frag_bands,
+        ) = read_pruned_cohort_sample(path)
+    except (FileNotFoundError, OSError, pa.ArrowInvalid, pa.ArrowException) as err:
+        raise ReferenceError(f"{path}: cannot read sample Parquet ({err})") from err
+    except SchemaError as err:
+        raise ReferenceError(f"{path}: {err}") from err
+
+    count_out: NDArray[np.uint32] | NDArray[np.float64] = count_u32
+    if target_bin_size is not None and sample_meta.bin_size != target_bin_size:
+        is_nested = target_bin_size % sample_meta.bin_size == 0
+        raw_cnt, raw_paired, flen_u64, raw_ep, _ = _coarsen_moment_channels(
+            sample_meta,
+            count_u32,
+            paired_u32,
+            flen_u64,
+            ep_u32,
+            None,
+            target_bin_size,
+        )
+        count_out = (
+            np.asarray(raw_cnt, dtype=np.float64)
+            if np.issubdtype(raw_cnt.dtype, np.floating)
+            else _saturate_u32(np.asarray(raw_cnt, dtype=np.uint64))
+        )
+        paired_u32 = _saturate_u32(raw_paired)
+        ep_u32 = _saturate_u32(raw_ep)
+        if is_nested:
+            sample_meta = replace(sample_meta, bin_size=target_bin_size)
+        else:
+            sample_meta = replace(
+                sample_meta, bin_size=target_bin_size, fragmentomics=None
+            )
+            raw_meta.pop("fragmentomics", None)
+            has_frag_bands = False
+
+    is_paired = (
+        bool(sample_meta.fragmentomics.paired_end)
+        if sample_meta.fragmentomics is not None
+        else bool(has_frag_bands and np.any(paired_u32 > 0))
+    )
+    return _StreamedSample(
+        index=index,
+        path=path,
+        raw_meta=raw_meta,
+        sample_meta=sample_meta,
+        is_paired=is_paired,
+        count=count_out,
+        paired_count=paired_u32,
+        frag_len_sum=flen_u64,
+        endpoint_count=ep_u32,
+    )
 
 
 def alloc_cohort_counts(
@@ -280,54 +341,27 @@ def alloc_cohort_counts(
     scratch_dir: Path | None = None,
 ) -> NDArray[np.float32]:
     """Allocate a Fortran-contiguous float32 cohort matrix, spilling to memmap above budget."""
-    if (
-        n_bins > 0
-        and n_samples > 0
-        and n_bins * n_samples * 4 > max_batch_memory_mb * 1024 * 1024
-    ):
-        if scratch_dir is not None:
-            scratch_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            prefix="ccnv_cohort_",
-            suffix=".mmap",
-            dir=scratch_dir,
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-        try:
-            mmap_arr = np.memmap(
-                tmp_path,
-                dtype=np.float32,
-                mode="w+",
-                shape=(n_bins, n_samples),
-                order="F",
-            )
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            weakref.finalize(mmap_arr, lambda p=tmp_path: p.unlink(missing_ok=True))
-        return mmap_arr
-    return np.empty((n_bins, n_samples), dtype=np.float32, order="F")
+    return alloc_f32_matrix(
+        n_bins,
+        n_samples,
+        max_batch_memory_mb,
+        scratch_dir=scratch_dir,
+        order="F",
+        zero_init=False,
+    )
 
 
 class _CohortAccumulator:
     def __init__(
         self,
         first: _StreamedSample,
-        n_samples: int,
+        counts: NDArray[np.float32],
         *,
         require_same_native_bin: bool,
-        max_batch_memory_mb: int,
-        scratch_dir: Path | None = None,
     ) -> None:
-        n_bins = first.count.size
+        n_bins, n_samples = counts.shape
         self.first, self.require_same_native_bin = first, require_same_native_bin
-        self.counts = alloc_cohort_counts(
-            n_bins, n_samples, max_batch_memory_mb, scratch_dir=scratch_dir
-        )
+        self.counts = counts
         self.sum_count = np.zeros(n_bins, dtype=np.float64)
         self.sum_paired = np.zeros(n_bins, dtype=np.float64)
         self.sum_flen = np.zeros(n_bins, dtype=np.float64)
@@ -383,25 +417,15 @@ class _CohortAccumulator:
         if paired_paths and single_paths:
             total = len(paths)
             n_paired, n_single = len(paired_paths), len(single_paths)
-            if n_paired > n_single:
-                detail = (
-                    f"cohort is paired-end ({n_paired}/{total}), "
-                    f"single-end files ({n_single}/{total}): "
-                    f"{', '.join(single_paths)}"
-                )
-            elif n_single > n_paired:
-                detail = (
-                    f"cohort is single-end ({n_single}/{total}), "
-                    f"paired-end files ({n_paired}/{total}): "
-                    f"{', '.join(paired_paths)}"
-                )
-            else:
-                detail = (
-                    f"paired-end files ({n_paired}/{total}): "
-                    f"{', '.join(paired_paths)}; "
-                    f"single-end files ({n_single}/{total}): "
-                    f"{', '.join(single_paths)}"
-                )
+            p_str = f"paired-end files ({n_paired}/{total}): {', '.join(paired_paths)}"
+            s_str = f"single-end files ({n_single}/{total}): {', '.join(single_paths)}"
+            detail = (
+                f"cohort is paired-end ({n_paired}/{total}), {s_str}"
+                if n_paired > n_single
+                else f"cohort is single-end ({n_single}/{total}), {p_str}"
+                if n_single > n_paired
+                else f"{p_str}; {s_str}"
+            )
             raise ReferenceError(
                 "mixed single-end and paired-end cohort controls are not supported: "
                 f"{detail}"
@@ -431,6 +455,39 @@ class _CohortAccumulator:
         )
 
 
+def _iter_streamed_samples(
+    paths: Sequence[Path],
+    target_bin_size: int | None,
+    *,
+    start_idx: int = 0,
+    threads: int = 1,
+) -> Iterator[_StreamedSample]:
+    n_total = len(paths)
+    rem = n_total - start_idx
+    if rem <= 0:
+        return
+    workers = max(1, min(threads, rem))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        end_init = min(n_total, start_idx + 2 * workers)
+        pending: deque[Future[_StreamedSample]] = deque(
+            pool.submit(_read_and_extract_sample, idx, paths[idx], target_bin_size)
+            for idx in range(start_idx, end_init)
+        )
+        next_idx = end_init
+        while pending:
+            yield pending.popleft().result()
+            if next_idx < n_total:
+                pending.append(
+                    pool.submit(
+                        _read_and_extract_sample,
+                        next_idx,
+                        paths[next_idx],
+                        target_bin_size,
+                    )
+                )
+                next_idx += 1
+
+
 def load_and_assemble_cohort(
     entries: Sequence[SamplesheetEntry],
     target_bin_size: int | None = None,
@@ -448,36 +505,21 @@ def load_and_assemble_cohort(
     paths = [entry.filepath for entry in entries]
     n_samples = len(paths)
     first = _read_and_extract_sample(0, paths[0], target_bin_size)
-    acc = _CohortAccumulator(
-        first,
+    counts = alloc_cohort_counts(
+        first.count.size,
         n_samples,
-        require_same_native_bin=target_bin_size is None,
-        max_batch_memory_mb=max_batch_memory_mb,
+        max_batch_memory_mb,
         scratch_dir=scratch_dir,
     )
-    if n_samples > 1:
-        workers = max(1, min(threads, n_samples - 1))
-        pending: deque[Future[_StreamedSample]] = deque()
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for idx in range(1, min(n_samples, 1 + 2 * workers)):
-                pending.append(
-                    pool.submit(
-                        _read_and_extract_sample, idx, paths[idx], target_bin_size
-                    )
-                )
-            next_idx = 1 + len(pending)
-            while pending:
-                acc.record(pending.popleft().result())
-                if next_idx < n_samples:
-                    pending.append(
-                        pool.submit(
-                            _read_and_extract_sample,
-                            next_idx,
-                            paths[next_idx],
-                            target_bin_size,
-                        )
-                    )
-                    next_idx += 1
+    acc = _CohortAccumulator(
+        first,
+        counts,
+        require_same_native_bin=target_bin_size is None,
+    )
+    for sample in _iter_streamed_samples(
+        paths, target_bin_size, start_idx=1, threads=threads
+    ):
+        acc.record(sample)
     return acc.finalize(paths)
 
 
@@ -521,17 +563,12 @@ def _weighted_channel_moments(
         )
     bands_f64 = np.asarray(bands_arr, dtype=np.float64)
     raw_f64 = np.asarray(raw_cnt, dtype=np.float64)
-    paired_f64 = np.asarray(paired_arr, dtype=np.float64)
-    raw_unpaired = np.maximum(raw_f64 - paired_f64, 0.0)
-    w_paired = bands_f64 @ w_24
-    w_counts = raw_unpaired + w_paired
+    w_counts, w_paired, w_tot_bin, w_sq_bin = compute_band_weighted_sums(
+        raw_f64, paired_arr, bands_f64, w_24, w_sq_24
+    )
     w_flen = bands_f64 @ w_mid_24
     ep_scale = np.where(raw_f64 > 0.0, w_counts / np.maximum(raw_f64, 1.0), 1.0)
     w_ep = np.asarray(ep_arr, dtype=np.float64) * ep_scale
-
-    has_p = paired_f64 > 0.0
-    w_tot_bin = np.where(has_p, w_counts, 0.0)
-    w_sq_bin = np.where(has_p, raw_unpaired + (bands_f64 @ w_sq_24), 0.0)
     return (
         w_counts.astype(np.float32),
         w_paired,
@@ -548,9 +585,6 @@ def _weighted_sample_summary(
     w_24: NDArray[np.float64],
     w_sq_24: NDArray[np.float64],
     w_mid_24: NDArray[np.float64],
-    *,
-    expected_bins: int | None = None,
-    source_path: Path | None = None,
 ) -> _FisherMoments:
     cnt, paired, flen, ep, bands = (
         (
@@ -571,8 +605,6 @@ def _weighted_sample_summary(
             target_bin_size,
         )
     )
-    if expected_bins is not None and int(cnt.shape[0]) != expected_bins:
-        raise ReferenceError(f"{source_path}: bin coordinates do not match the cohort")
     return _weighted_channel_moments(
         cnt, paired, ep, bands, w_24, w_sq_24, w_mid_24, frag_len_sum=flen
     )
@@ -611,24 +643,18 @@ def _read_pruned_fisher_summary(
     if meta.contig_lengths != cohort_contig_lengths:
         raise ReferenceError(f"{path}: contig_lengths do not match the cohort")
 
-    count_raw = tbl.column("count").combine_chunks().to_numpy(zero_copy_only=False)
+    def _col(name: str) -> np.ndarray:
+        return tbl.column(name).combine_chunks().to_numpy(zero_copy_only=False)
+
+    count_raw = _col("count")
     raw_cnt: NDArray[np.uint32] | NDArray[np.float64] = (
         np.asarray(count_raw, dtype=np.uint32)
         if tbl.schema.field("count").type == pa.uint32()
         else np.asarray(count_raw, dtype=np.float64)
     )
-    paired_u32 = np.asarray(
-        tbl.column("paired_count").combine_chunks().to_numpy(zero_copy_only=False),
-        dtype=np.uint32,
-    )
-    flen_u64 = np.asarray(
-        tbl.column("frag_len_sum").combine_chunks().to_numpy(zero_copy_only=False),
-        dtype=np.uint64,
-    )
-    ep_u32 = np.asarray(
-        tbl.column("endpoint_count").combine_chunks().to_numpy(zero_copy_only=False),
-        dtype=np.uint32,
-    )
+    paired_u32 = np.asarray(_col("paired_count"), dtype=np.uint32)
+    flen_u64 = np.asarray(_col("frag_len_sum"), dtype=np.uint64)
+    ep_u32 = np.asarray(_col("endpoint_count"), dtype=np.uint32)
     raw_bands = tbl.column("frag_bands")
     bands_u32 = (
         None
@@ -701,17 +727,9 @@ def build_fisher_weighted_cohort(
     sum_w_tot = np.zeros(n_bins, dtype=np.float64)
     sum_w_sq = np.zeros(n_bins, dtype=np.float64)
 
-    def _accumulate(
-        idx: int,
-        col: NDArray[np.float32],
-        w_p: NDArray[np.float64],
-        w_fl: NDArray[np.float64],
-        w_e: NDArray[np.float64],
-        w_tot_b: NDArray[np.float64],
-        w_sq_b: NDArray[np.float64],
-    ) -> None:
-        nonlocal sum_count, sum_paired, sum_flen, sum_ep
-        nonlocal sum_w_tot, sum_w_sq
+    def _accumulate(idx: int, moments: _FisherMoments) -> None:
+        nonlocal sum_count, sum_paired, sum_flen, sum_ep, sum_w_tot, sum_w_sq
+        col, w_p, w_fl, w_e, w_tot_b, w_sq_b = moments
         weighted[:, idx] = col
         sum_count += col
         sum_paired += w_p
@@ -722,24 +740,16 @@ def build_fisher_weighted_cohort(
 
     if has_inmem:
         for idx, bufs in enumerate(cohort.in_memory_tables):
-            summary = _weighted_sample_summary(
-                bufs, cohort.bin_size, w_24, w_sq_24, w_mid_24
+            _accumulate(
+                idx,
+                _weighted_sample_summary(
+                    bufs, cohort.bin_size, w_24, w_sq_24, w_mid_24
+                ),
             )
-            _accumulate(idx, *summary)
     else:
 
-        def _load_col(
-            idx: int,
-        ) -> tuple[
-            int,
-            NDArray[np.float32],
-            NDArray[np.float64],
-            NDArray[np.float64],
-            NDArray[np.float64],
-            NDArray[np.float64],
-            NDArray[np.float64],
-        ]:
-            summary = _read_pruned_fisher_summary(
+        def _load_col(idx: int) -> tuple[int, _FisherMoments]:
+            return idx, _read_pruned_fisher_summary(
                 cohort.paths[idx],
                 cohort.bin_size,
                 n_bins,
@@ -748,7 +758,6 @@ def build_fisher_weighted_cohort(
                 w_sq_24,
                 w_mid_24,
             )
-            return idx, *summary
 
         workers = max(1, min(threads, n_samples))
         if workers == 1:
@@ -756,11 +765,13 @@ def build_fisher_weighted_cohort(
                 _accumulate(*_load_col(idx))
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                for loaded in pool.map(_load_col, range(n_samples)):
-                    _accumulate(*loaded)
+                for loaded_idx, moments in pool.map(_load_col, range(n_samples)):
+                    _accumulate(loaded_idx, moments)
 
-    has_frag_covs = (cohort.ref_frag_len is not None) or (
-        cohort.ref_ep_rate is not None
+    has_frag_covs = (
+        (cohort.ref_frag_len is not None)
+        or (cohort.ref_ep_rate is not None)
+        or bool(np.any(sum_paired > 0.0))
     )
     ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
         sum_count, sum_paired, sum_flen, sum_ep, is_paired=has_frag_covs
@@ -813,11 +824,11 @@ def validate_cohort(
         )
 
     first = _coerce_one(0)
+    counts = alloc_cohort_counts(first.count.size, len(tables), 65_536)
     acc = _CohortAccumulator(
         first,
-        len(tables),
+        counts,
         require_same_native_bin=target_bin_size is None,
-        max_batch_memory_mb=65_536,
     )
     retained: list[SampleBuffers] = [first.bufs] if first.bufs is not None else []
     for idx in range(1, len(tables)):
@@ -852,6 +863,28 @@ def rebin_cohort(cohort: Cohort, target_bin_size: int) -> Cohort:
     )
 
 
+def _pool_frag_covariate_samples(
+    samples: Iterable[SampleBuffers | _StreamedSample],
+    n_bins: int,
+) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
+    sum_count = np.zeros(n_bins, dtype=np.float64)
+    sum_paired = np.zeros(n_bins, dtype=np.float64)
+    sum_flen = np.zeros(n_bins, dtype=np.float64)
+    sum_ep = np.zeros(n_bins, dtype=np.float64)
+    for s in samples:
+        sum_count += s.count
+        sum_paired += s.paired_count
+        sum_flen += s.frag_len_sum
+        sum_ep += s.endpoint_count
+    return _finalize_frag_covariates(
+        sum_count,
+        sum_paired,
+        sum_flen,
+        sum_ep,
+        is_paired=bool(np.any(sum_paired > 0.0)),
+    )
+
+
 def _recompute_frag_covariates_from_paths(
     paths: Sequence[Path],
     n_bins: int,
@@ -860,36 +893,8 @@ def _recompute_frag_covariates_from_paths(
     threads: int = 1,
 ) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
     """Stream retained sample Parquet files to recompute paired-end fragment covariates."""
-    sum_count = np.zeros(n_bins, dtype=np.float64)
-    sum_paired = np.zeros(n_bins, dtype=np.float64)
-    sum_flen = np.zeros(n_bins, dtype=np.float64)
-    sum_ep = np.zeros(n_bins, dtype=np.float64)
-    workers = max(1, min(threads, len(paths)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        pending: deque[Future[_StreamedSample]] = deque(
-            pool.submit(_read_and_extract_sample, idx, paths[idx], bin_size)
-            for idx in range(min(len(paths), 2 * workers))
-        )
-        next_idx = len(pending)
-        while pending:
-            sample = pending.popleft().result()
-            sum_count += sample.count
-            sum_paired += sample.paired_count
-            sum_flen += sample.frag_len_sum
-            sum_ep += sample.endpoint_count
-            if next_idx < len(paths):
-                pending.append(
-                    pool.submit(
-                        _read_and_extract_sample, next_idx, paths[next_idx], bin_size
-                    )
-                )
-                next_idx += 1
-    return _finalize_frag_covariates(
-        sum_count,
-        sum_paired,
-        sum_flen,
-        sum_ep,
-        is_paired=bool(np.any(sum_paired > 0.0)),
+    return _pool_frag_covariate_samples(
+        _iter_streamed_samples(paths, bin_size, threads=threads), n_bins
     )
 
 
@@ -935,32 +940,21 @@ def subset_cohort(
         else cohort.in_memory_tables
     )
 
-    ref_frag_len: NDArray[np.float32] | None = None
-    ref_ep_rate: NDArray[np.float32] | None = None
-    if recompute_frag_covariates and (
-        cohort.ref_frag_len is not None or cohort.ref_ep_rate is not None
-    ):
-        if len(sub_tables) == keep_idx.size:
-            sum_count = np.zeros(n_bins, dtype=np.float64)
-            sum_paired = np.zeros(n_bins, dtype=np.float64)
-            sum_flen = np.zeros(n_bins, dtype=np.float64)
-            sum_ep = np.zeros(n_bins, dtype=np.float64)
-            for bufs in sub_tables:
-                sum_count += bufs.count
-                sum_paired += bufs.paired_count
-                sum_flen += bufs.frag_len_sum
-                sum_ep += bufs.endpoint_count
-            ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
-                sum_count,
-                sum_paired,
-                sum_flen,
-                sum_ep,
-                is_paired=bool(np.any(sum_paired > 0.0)),
-            )
-        elif len(sub_paths) == keep_idx.size:
-            ref_frag_len, ref_ep_rate = _recompute_frag_covariates_from_paths(
-                sub_paths, n_bins, cohort.bin_size, threads=threads
-            )
+    ref_frag_len: NDArray[np.float32] | None = cohort.ref_frag_len
+    ref_ep_rate: NDArray[np.float32] | None = cohort.ref_ep_rate
+    if recompute_frag_covariates:
+        ref_frag_len, ref_ep_rate = None, None
+        if cohort.ref_frag_len is not None or cohort.ref_ep_rate is not None:
+            if len(sub_tables) == keep_idx.size:
+                ref_frag_len, ref_ep_rate = _pool_frag_covariate_samples(
+                    sub_tables, n_bins
+                )
+            elif len(sub_paths) == keep_idx.size and all(
+                p.is_file() for p in sub_paths
+            ):
+                ref_frag_len, ref_ep_rate = _recompute_frag_covariates_from_paths(
+                    sub_paths, n_bins, cohort.bin_size, threads=threads
+                )
 
     return replace(
         cohort,
@@ -970,6 +964,7 @@ def subset_cohort(
         in_memory_tables=sub_tables,
         ref_frag_len=ref_frag_len,
         ref_ep_rate=ref_ep_rate,
+        ref_kappa_frag=None,
     )
 
 

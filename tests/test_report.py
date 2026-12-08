@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-import polars as pl
 import pysam
 from helpers import extract_plot_payload, make_bin_result, run_viewer_in_node
 
@@ -27,15 +26,17 @@ from ccnv.report import (
     SEGMENTS_BED_HEADER,
     build_vcf_header,
     natural_sort_key,
-    sort_segments_dataframe,
+    sort_segments_table,
     write_bins_bed_streaming,
     write_bins_vcf,
     write_outputs,
+    write_segments_bed_streaming,
     write_segments_vcf,
     write_vcf_streaming,
 )
-from ccnv.report._common import resolve_segments_dataframe, segments_to_dataframe
+from ccnv.report._common import resolve_segments_table, segments_to_table
 from ccnv.report.bed import sort_bin_result, sort_segments
+from ccnv.report.vcf import _fmt_vcf_float
 
 
 class TestBedReport(unittest.TestCase):
@@ -100,18 +101,18 @@ class TestBedReport(unittest.TestCase):
                 self.assertIn("1.234568", records[0])
                 self.assertIn("\t.\t.\t0.000000\t0\ttrue\tautosomal", records[1])
 
-    def test_resolve_segments_dataframe_sorts_prebuilt_dataframe_when_requested(
+    def test_resolve_segments_table_sorts_prebuilt_table_when_requested(
         self,
     ) -> None:
         segs = (
             SegmentResult("chr10", 0, 5000, 0.4, 4.0, 20.0, 1, "gain"),
             SegmentResult("chr2", 0, 5000, -0.4, -4.0, 20.0, 1, "loss"),
         )
-        unsorted_df = segments_to_dataframe(segs, is_prenatal=False)
-        sorted_df = resolve_segments_dataframe(
-            (), unsorted_df, calls_only=False, is_prenatal=False, sort_natural=True
+        unsorted_tbl = segments_to_table(segs, is_prenatal=False)
+        sorted_tbl = resolve_segments_table(
+            (), unsorted_tbl, calls_only=False, is_prenatal=False, sort_natural=True
         )
-        self.assertEqual(sorted_df.get_column("contig").to_list(), ["chr2", "chr10"])
+        self.assertEqual(sorted_tbl.column("contig").to_pylist(), ["chr2", "chr10"])
 
 
 class TestVcfReport(unittest.TestCase):
@@ -138,6 +139,15 @@ class TestVcfReport(unittest.TestCase):
             self.assertEqual(out, vcf_path)
             self.assertTrue(vcf_path.is_file())
             self.assertTrue(Path(f"{vcf_path}.tbi").is_file())
+
+    def test_fmt_vcf_float_avoids_scientific_notation_and_negative_zero(self) -> None:
+        self.assertEqual(_fmt_vcf_float(1e20), "100000000000000000000.0")
+        self.assertEqual(_fmt_vcf_float(-1e-9), "0.0")
+        self.assertEqual(_fmt_vcf_float(1e-5), "0.00001")
+        self.assertEqual(_fmt_vcf_float(0.0), "0.0")
+        self.assertEqual(_fmt_vcf_float(1.25), "1.25")
+        self.assertEqual(_fmt_vcf_float(-1e-6, decimals=4), "0.0")
+        self.assertEqual(_fmt_vcf_float(0.123456, decimals=4), "0.1235")
 
     def test_write_bins_vcf(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -442,6 +452,53 @@ class TestReport(unittest.TestCase):
                     recs[1].samples["prenatal_sample"]["IMPLIED_FF"], 0.014, places=3
                 )
 
+    def test_write_outputs_prenatal_without_prenatal_result_declares_vcf_headers(
+        self,
+    ) -> None:
+        cl = {"chr1": 100_000}
+        bins = (make_bin_result("autosomal", ("chr1",), [0], [100_000], 0.05, 3.4),)
+        seg = replace(
+            SegmentResult("chr1", 0, 100_000, 0.05, 3.4, 1.0, 1, "gain"),
+            expected_ratio=0.08,
+            implied_ff=0.07,
+            discordant=True,
+            discordance_reason="SUB_FETAL_RATIO",
+            frag_short_ratio=0.22,
+            frag_llr_size=-1.2,
+            origin_call="PLACENTAL_MOSAIC",
+            mosaic_fraction=0.35,
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = write_outputs(
+                Path(tmpdir) / "p_noff",
+                bins,
+                (seg,),
+                cl,
+                plot=False,
+                vcf=True,
+                mode="prenatal",
+            )
+            for vcf_path in (out.segments_vcf, out.calls_vcf):
+                if vcf_path is None:
+                    self.fail("Expected prenatal VCF output")
+                with gzip.open(vcf_path, "rt", encoding="utf-8") as h:
+                    hdr = h.read()
+                for tok in (
+                    "ID=DISCORDANT,",
+                    "ID=DISC_REASON,",
+                    "ID=FRAG_SHORT_R,",
+                    "ID=FRAG_LLR,",
+                    "ID=ORIGIN,",
+                    "ID=MOSAIC_FRAC,",
+                    "ID=EXP_LOG2R,",
+                    "ID=IMPLIED_FF,",
+                ):
+                    self.assertIn(tok, hdr)
+                for meta in ("##fetalSex=", "##fetalFraction=", "##scaCall="):
+                    self.assertNotIn(meta, hdr)
+                with pysam.VariantFile(str(vcf_path)) as vf:
+                    self.assertEqual(next(iter(vf)).info["ORIGIN"], "PLACENTAL_MOSAIC")
+
     def test_natural_sort_key(self) -> None:
         raw = ["chr1", "chr10", "chr11", "chr2", "chr20", "chrX", "chrY"]
         exp = ["chr1", "chr2", "chr10", "chr11", "chr20", "chrX", "chrY"]
@@ -714,7 +771,7 @@ class TestScalableReports(unittest.TestCase):
             with self.subTest(bad_name=bad_name), self.assertRaises(ValueError):
                 build_vcf_header({"chr1": 1_000}, bad_name, "segments")
 
-    def test_presorted_segments_dataframe_skips_polars_resort(self) -> None:
+    def test_presorted_segments_table_skips_resort(self) -> None:
         segs = sort_segments(
             (
                 SegmentResult("chr10", 0, 5000, 0.4, 4.0, 20.0, 1, "gain"),
@@ -722,18 +779,21 @@ class TestScalableReports(unittest.TestCase):
                 SegmentResult("chr2", 0, 5000, -0.4, -4.0, 20.0, 1, "loss"),
             )
         )
-        presorted_df = segments_to_dataframe(segs, is_prenatal=False)
-        with patch.object(
-            pl.DataFrame,
-            "sort",
-            side_effect=AssertionError("unexpected DataFrame.sort"),
+        presorted_tbl = segments_to_table(segs, is_prenatal=False)
+        with patch(
+            "ccnv.report._common.np.lexsort",
+            side_effect=AssertionError("unexpected np.lexsort"),
         ):
-            resolved = resolve_segments_dataframe(
-                (), presorted_df, calls_only=False, is_prenatal=False, sort_natural=True
+            resolved = resolve_segments_table(
+                (),
+                presorted_tbl,
+                calls_only=False,
+                is_prenatal=False,
+                sort_natural=True,
             )
-            self.assertIs(resolved, presorted_df)
-            ranked = sort_segments_dataframe(presorted_df, ["chr2", "chr10"])
-            self.assertIs(ranked, presorted_df)
+            self.assertIs(resolved, presorted_tbl)
+            ranked = sort_segments_table(presorted_tbl, ["chr2", "chr10"])
+            self.assertIs(ranked, presorted_tbl)
 
     def test_write_outputs_ratio_threshold_overrides_plot_z_threshold(self) -> None:
         bins = (make_bin_result("autosomal", ("chr1",), [0], [100_000], -0.6, -2.4),)
@@ -811,6 +871,83 @@ class TestScalableReports(unittest.TestCase):
             with self.assertRaisesRegex(PredictError, "sample_name|tabs or newlines"):
                 run_predict(cfg)
             self.assertEqual(list(Path(pred_tmp).iterdir()), [])
+
+    def test_vcf_and_bed_reject_invalid_contigs_and_escape_text_fields(self) -> None:
+        hdr_b = build_vcf_header({"chr1": 1_000}, "S1", "bins")
+        hdr_s = build_vcf_header({"chr1": 1_000}, "S1", "segments")
+        bad_names = "|chr1\tbad|chr1\nx|chr 1|chr1,x|chr1>x|chr1<x|chr1=x|chr1;x"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for bad in bad_names.split("|"):
+                b_in = (make_bin_result("autosomal", (bad,), [0], [100]),)
+                s_in = (SegmentResult(bad, 0, 100, 0.4, 3.5, 1.0, 1, "gain"),)
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        build_vcf_header({bad: 1_000}, "S1", "segments")
+                    with self.assertRaises(ValueError):
+                        write_bins_vcf(root / "b.vcf.gz", hdr_b, b_in, "S1")
+                    with self.assertRaises(ValueError):
+                        write_segments_vcf(root / "s.vcf.gz", hdr_s, s_in, "S1")
+                    with self.assertRaises(ValueError):
+                        write_bins_bed_streaming(root / "b.bed.gz", b_in)
+                    with self.assertRaises(ValueError):
+                        write_segments_bed_streaming(root / "s.bed.gz", s_in)
+
+            cl = {"chr1": 1_000, "chr2": 1_000}
+            bins = (
+                make_bin_result("auto;1=2\t3\n4", ("chr1",), [0], [500], 0.1, 1.2),
+                make_bin_result("b1;k=v\tz", ("chr2",), [0], [500], 0.2, 1.5),
+                make_bin_result("b2,m\nw", ("chr2",), [500], [1_000], -0.2, -1.5),
+            )
+            seg = replace(
+                SegmentResult("chr1", 0, 500, 0.5, 4.2, 1.0, 1, "gain"),
+                discordant=True,
+                discordance_reason="BAD;VAL=1\tX\nY",
+                origin_call="ORIG,1;2=3\tZ\r\nW",
+                iscn="seq 1p36\t(1_500)x3\n",
+            )
+            out = write_outputs(
+                root / "S1",
+                bins,
+                (seg,),
+                cl,
+                plot=False,
+                vcf=True,
+                bins_vcf=True,
+                mode="prenatal",
+            )
+            for bed_p, cols, rows in (
+                (out.bins_bed, len(BINS_BED_HEADER), 4),
+                (out.segments_bed, len(PRENATAL_SEGMENTS_BED_HEADER), 2),
+                (out.calls_bed, len(PRENATAL_CALLS_BED_HEADER), 2),
+            ):
+                with gzip.open(bed_p, "rt", encoding="utf-8") as h:
+                    lines = h.read().splitlines()
+                self.assertEqual([len(ln.split("\t")) for ln in lines], [cols] * rows)
+
+            if out.bins_vcf is None or out.calls_vcf is None:
+                self.fail("Expected bins_vcf and calls_vcf")
+            with gzip.open(out.bins_vcf, "rt", encoding="utf-8") as h:
+                b_info = [
+                    ln.split("\t")[7] for ln in h.read().splitlines() if ln[:1] != "#"
+                ]
+            self.assertEqual(
+                [r.split("BRANCH=")[1] for r in b_info],
+                ["auto%3B1%3D2%093%0A4", "b1%3Bk%3Dv%09z", "b2%2Cm%0Aw"],
+            )
+            with gzip.open(out.calls_vcf, "rt", encoding="utf-8") as h:
+                c_info = next(
+                    ln.split("\t")[7] for ln in h.read().splitlines() if ln[:1] != "#"
+                )
+            for enc in (
+                "DISC_REASON=BAD%3BVAL%3D1%09X%0AY",
+                "ORIGIN=ORIG%2C1%3B2%3D3%09Z%0D%0AW",
+                "ISCN=seq%201p36%09(1_500)x3%0A",
+            ):
+                self.assertIn(enc, c_info)
+            for vp, n_exp in ((out.bins_vcf, 3), (out.calls_vcf, 1)):
+                with pysam.VariantFile(str(vp)) as vf:
+                    self.assertEqual(len(list(vf)), n_exp)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use noodles::bgzf;
 use noodles::bgzf::VirtualPosition;
@@ -20,8 +21,82 @@ use pyo3::types::PyBytes;
 use rayon::prelude::*;
 
 const TBI_MAX_CONTIG_LEN: usize = 536_870_912;
+const MAX_CSI_DEPTH: u8 = 9;
 const BGZF_MAX_PAYLOAD: usize = 65_280;
 const PARALLEL_BATCH_BLOCKS: usize = 32;
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn validate_max_contig_len(max_contig_len: usize) -> Result<(), String> {
+    let max_exclusive = 1u64 << (14 + 3 * u32::from(MAX_CSI_DEPTH));
+    if (max_contig_len as u64) >= max_exclusive {
+        return Err(format!(
+            "max_contig_len {max_contig_len} exceeds maximum CSI indexable coordinate ({})",
+            max_exclusive - 1
+        ));
+    }
+    Ok(())
+}
+
+fn temp_sibling_path(path: &Path, pid: u32, nonce: u64) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(format!(".tmp.{pid}.{nonce}"));
+    PathBuf::from(os)
+}
+
+fn stage_bgzf_outputs<E>(
+    out_path: &Path,
+    max_contig_len: usize,
+    map_val_err: impl FnOnce(String) -> E,
+    map_io_err: impl Fn(String) -> E,
+    write_staged: impl FnOnce(File, &Path) -> Result<(), E>,
+) -> Result<PathBuf, E> {
+    validate_max_contig_len(max_contig_len).map_err(map_val_err)?;
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            map_io_err(format!(
+                "failed to create directory {}: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+    let idx_ext = if max_contig_len <= TBI_MAX_CONTIG_LEN {
+        ".tbi"
+    } else {
+        ".csi"
+    };
+    let mut idx_os = out_path.as_os_str().to_os_string();
+    idx_os.push(idx_ext);
+    let idx_path = PathBuf::from(idx_os);
+
+    let pid = std::process::id();
+    let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_out = temp_sibling_path(out_path, pid, nonce);
+    let tmp_idx = temp_sibling_path(&idx_path, pid, nonce);
+
+    let mut cleanup = OutputCleanupGuard::new(tmp_out.clone(), tmp_idx.clone());
+    let file = File::create(&tmp_out)
+        .map_err(|e| map_io_err(format!("failed to create {}: {e}", tmp_out.display())))?;
+    write_staged(file, &tmp_idx)?;
+
+    std::fs::rename(&tmp_out, out_path).map_err(|e| {
+        map_io_err(format!(
+            "failed to rename staged output {} to {}: {e}",
+            tmp_out.display(),
+            out_path.display()
+        ))
+    })?;
+    std::fs::rename(&tmp_idx, &idx_path).map_err(|e| {
+        map_io_err(format!(
+            "failed to rename staged index {} to {}: {e}",
+            tmp_idx.display(),
+            idx_path.display()
+        ))
+    })?;
+    cleanup.disarm();
+    Ok(idx_path)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndexPreset {
@@ -110,6 +185,7 @@ struct IndexSink {
 
 impl IndexSink {
     fn new(preset: IndexPreset, contig_names: &[String], max_contig_len: usize) -> PyResult<Self> {
+        validate_max_contig_len(max_contig_len).map_err(PyValueError::new_err)?;
         if max_contig_len <= TBI_MAX_CONTIG_LEN {
             let mut indexer = tabix::index::Indexer::default();
             indexer.set_header(IndexPreset::header_builder(preset).build());
@@ -120,7 +196,7 @@ impl IndexSink {
         } else {
             let mut depth: u8 = 5;
             while (1u64 << (14 + 3 * u32::from(depth))) < (max_contig_len as u64).saturating_add(1)
-                && depth < 10
+                && depth < MAX_CSI_DEPTH
             {
                 depth += 1;
             }
@@ -195,12 +271,15 @@ impl IndexSink {
         self.add_parsed(chrom_id, start_pos, end_pos, chunk)
     }
 
-    fn write(self, idx_path: &str, preset: IndexPreset) -> PyResult<()> {
+    fn write(self, idx_path: &Path, preset: IndexPreset) -> PyResult<()> {
         match self.backend {
             IndexBackend::Tabix(indexer) => {
                 let index = indexer.build();
                 tabix::fs::write(idx_path, &index).map_err(|e| {
-                    PyIOError::new_err(format!("failed to write tabix index {idx_path}: {e}"))
+                    PyIOError::new_err(format!(
+                        "failed to write tabix index {}: {e}",
+                        idx_path.display()
+                    ))
                 })?;
                 Ok(())
             }
@@ -211,7 +290,10 @@ impl IndexSink {
                     .build();
                 let index = indexer.set_header(header).build(n_refs);
                 csi::fs::write(idx_path, &index).map_err(|e| {
-                    PyIOError::new_err(format!("failed to write CSI index {idx_path}: {e}"))
+                    PyIOError::new_err(format!(
+                        "failed to write CSI index {}: {e}",
+                        idx_path.display()
+                    ))
                 })?;
                 Ok(())
             }
@@ -538,7 +620,7 @@ fn try_for_each_line(
 fn write_bgzf_and_index_inner(
     py: Python<'_>,
     file: File,
-    idx_path: &str,
+    idx_path: &Path,
     idx_preset: IndexPreset,
     contig_names: &[String],
     max_contig_len: usize,
@@ -597,46 +679,35 @@ pub(crate) fn write_bgzf_indexed(
     let max_contig_len = max_contig_len as usize;
     let threads = threads as usize;
     let idx_preset = IndexPreset::parse(preset)?;
-    let out_path = PathBuf::from(gz_path);
-    if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            PyIOError::new_err(format!(
-                "failed to create directory {}: {e}",
-                parent.display()
-            ))
-        })?;
-    }
-    let idx_path = if max_contig_len <= TBI_MAX_CONTIG_LEN {
-        format!("{gz_path}.tbi")
-    } else {
-        format!("{gz_path}.csi")
-    };
-    let file = File::create(&out_path)
-        .map_err(|e| PyIOError::new_err(format!("failed to create {gz_path}: {e}")))?;
-    let mut cleanup = OutputCleanupGuard::new(out_path, PathBuf::from(&idx_path));
-    write_bgzf_and_index_inner(
-        py,
-        file,
-        &idx_path,
-        idx_preset,
-        &contig_names,
+    let idx_path = stage_bgzf_outputs(
+        Path::new(gz_path),
         max_contig_len,
-        chunks,
-        threads,
+        PyValueError::new_err,
+        PyIOError::new_err,
+        |file, tmp_idx| {
+            write_bgzf_and_index_inner(
+                py,
+                file,
+                tmp_idx,
+                idx_preset,
+                &contig_names,
+                max_contig_len,
+                chunks,
+                threads,
+            )
+        },
     )?;
-    cleanup.disarm();
-    Ok(idx_path)
+    Ok(idx_path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-    use std::io::BufWriter;
+    use std::fs::{self, File};
+    use std::io::{BufWriter, Write};
 
     use super::{
-        IndexPreset, IndexSink, OutputCleanupGuard, ParallelBgzfBatcher, feed_chunk_lines,
+        IndexPreset, IndexSink, MAX_CSI_DEPTH, OutputCleanupGuard, ParallelBgzfBatcher,
+        feed_chunk_lines, stage_bgzf_outputs, validate_max_contig_len,
     };
 
     #[test]
@@ -719,5 +790,70 @@ mod tests {
         assert_eq!(batcher.pending_lines[1].chrom_id, 0);
         drop(batcher);
         let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn stage_bgzf_outputs_preserves_existing_targets_on_failure_and_rejects_csi_overflow() {
+        let max_csi_exclusive = (1u64 << (14 + 3 * u32::from(MAX_CSI_DEPTH))) as usize;
+        assert!(validate_max_contig_len(max_csi_exclusive - 1).is_ok());
+        assert!(validate_max_contig_len(max_csi_exclusive).is_err());
+
+        let base = std::env::temp_dir().join(format!("ccnv_stage_bgzf_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let overflow_out = base.join("uncreated_sub").join("overflow.bed.gz");
+        let err_ov = stage_bgzf_outputs(
+            &overflow_out,
+            max_csi_exclusive,
+            |m| m,
+            |m| m,
+            |_f, _tmp_idx| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err_ov.contains("exceeds maximum CSI"));
+        assert!(!overflow_out.parent().unwrap().exists());
+
+        fs::create_dir_all(&base).unwrap();
+        let out_path = base.join("existing.bed.gz");
+        let idx_path = base.join("existing.bed.gz.tbi");
+        fs::write(&out_path, b"original-bgzf").unwrap();
+        fs::write(&idx_path, b"original-tbi").unwrap();
+
+        let err_mid = stage_bgzf_outputs(
+            &out_path,
+            10_000,
+            |m| m,
+            |m| m,
+            |mut tmp_file, tmp_idx| {
+                tmp_file.write_all(b"partial-bgzf").unwrap();
+                fs::write(tmp_idx, b"partial-tbi").unwrap();
+                Err("mid-stream failure".to_owned())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err_mid, "mid-stream failure");
+        assert_eq!(fs::read(&out_path).unwrap(), b"original-bgzf");
+        assert_eq!(fs::read(&idx_path).unwrap(), b"original-tbi");
+        let entries: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries.len(), 2, "unexpected temp files left: {entries:?}");
+
+        let ok_idx = stage_bgzf_outputs(
+            &out_path,
+            10_000,
+            |m| m,
+            |m| m,
+            |mut tmp_file, tmp_idx| {
+                tmp_file.write_all(b"new-bgzf").unwrap();
+                fs::write(tmp_idx, b"new-tbi").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_idx, idx_path);
+        assert_eq!(fs::read(&out_path).unwrap(), b"new-bgzf");
+        assert_eq!(fs::read(&idx_path).unwrap(), b"new-tbi");
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -5,6 +5,7 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
     hasGenes: false,
     resolveSegmentGenes: () => [],
     findGeneRange: () => null,
+    computeGeneLabels: () => ({ x: [], y: [], text: [], colors: [], active: false }),
     buildGeneTraces: () => [],
     syncGeneLabelsForRange: () => {}
   };
@@ -38,7 +39,10 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
   for (let i = 0; i < count; i++) {
     const ci = gC[i];
     if (ci >= D.contigs.length) continue;
-    const s = gS[i], e = gE[i];
+    const maxBp = Number(D.lengths[ci]);
+    if (!(maxBp > 0)) continue;
+    const s = Math.max(0, Math.min(maxBp, gS[i]));
+    const e = Math.max(0, Math.min(maxBp, gE[i]));
     if (e <= s) continue;
     const rawName = gNames[i] || "";
     if (!rawName) continue;
@@ -49,6 +53,7 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
   }
 
   const allGenes = [];
+  const laneGenes = [[], [], [], []];
   const prefixMaxEndByContig = new Map();
   const geneByLower = new Map();
   const geneByContigLower = new Map();
@@ -104,6 +109,7 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
       };
       arr[i] = rec;
       allGenes.push(rec);
+      laneGenes[lane].push(rec);
       const low = item.name.toLowerCase();
       if (!geneByLower.has(low)) geneByLower.set(low, rec);
       const cKey = `${ci}:${low}`;
@@ -113,6 +119,30 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
   }
 
   if (allGenes.length === 0) return noopTrack;
+
+  const buildPrefixMaxX1 = genes => {
+    const pref = new Float64Array(genes.length);
+    let runMax = -Infinity;
+    for (let i = 0; i < genes.length; i++) {
+      if (genes[i].x1 > runMax) runMax = genes[i].x1;
+      pref[i] = runMax;
+    }
+    return pref;
+  };
+  const prefixMaxX1 = buildPrefixMaxX1(allGenes);
+  const lanePrefixMaxX1 = laneGenes.map(buildPrefixMaxX1);
+
+  const hasLaneOverlap = (u, q0, q1) => {
+    const lArr = laneGenes[u];
+    if (lArr.length === 0 || lArr[0].x0 > q1) return false;
+    let lo = 0, hi = lArr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lArr[mid].x0 <= q1) lo = mid + 1;
+      else hi = mid;
+    }
+    return lanePrefixMaxX1[u][lo - 1] >= q0;
+  };
 
   const resolveSegmentGenes = (ci, s, e) => {
     const arr = genesByContig.get(ci);
@@ -174,10 +204,17 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
     }
     const pxPerBp = Math.max(1, Number(drawWidthPx) || 925) / span;
     const hPx = Math.max(1, Number(drawHeightPx) || 95);
+    let vLo = 0, vHi = allGenes.length;
+    while (vLo < vHi) {
+      const mid = (vLo + vHi) >>> 1;
+      if (prefixMaxX1[mid] < xLo) vLo = mid + 1;
+      else vHi = mid;
+    }
     const visible = [];
-    for (let i = 0; i < allGenes.length; i++) {
+    for (let i = vLo; i < allGenes.length; i++) {
       const g = allGenes[i];
-      if (g.x1 >= xLo && g.x0 <= xHi) visible.push(g);
+      if (g.x0 > xHi) break;
+      if (g.x1 >= xLo) visible.push(g);
     }
     if (visible.length === 0) {
       return { x: [], y: [], text: [], colors: [], active: true };
@@ -196,20 +233,24 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
         ? 0.5 * (cMin + cMax)
         : Math.max(cMin + halfW, Math.min(cMax - halfW, g.xMid));
       const a0 = cx - halfW, a1 = cx + halfW;
-      for (let u = 0; u < g.lane; u++) {
-        const uCenter = (1 - LANE_Y[u]) * hPx;
-        if (capTopPx < uCenter + 1.75 && basePx > uCenter - 1.75) {
-          for (let m = 0; m < visible.length; m++) {
-            const ug = visible[m];
-            if (ug.lane === u && ug.x1 >= a0 && ug.x0 <= a1) return;
+      if (g.lane > 0) {
+        const q0 = Math.max(a0, xLo), q1 = Math.min(a1, xHi);
+        for (let u = 0; u < g.lane; u++) {
+          const uCenter = (1 - LANE_Y[u]) * hPx;
+          if (capTopPx < uCenter + 1.75 && basePx > uCenter - 1.75 && hasLaneOverlap(u, q0, q1)) {
+            return;
           }
         }
       }
       const slots = reserved[g.lane];
-      for (let k = 0; k < slots.length; k++) {
-        if (a0 < slots[k][1] && a1 > slots[k][0]) return;
+      let sLo = 0, sHi = slots.length;
+      while (sLo < sHi) {
+        const mid = (sLo + sHi) >>> 1;
+        if (slots[mid][0] < a0) sLo = mid + 1;
+        else sHi = mid;
       }
-      slots.push([a0, a1]);
+      if ((sLo > 0 && slots[sLo - 1][1] > a0) || (sLo < slots.length && slots[sLo][0] < a1)) return;
+      slots.splice(sLo, 0, [a0, a1]);
       accepted.push({ g, cx });
     };
     for (let i = 0; i < visible.length; i++) {
@@ -352,6 +393,7 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
     hasGenes: true,
     resolveSegmentGenes,
     findGeneRange,
+    computeGeneLabels,
     buildGeneTraces,
     syncGeneLabelsForRange
   };

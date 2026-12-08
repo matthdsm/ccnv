@@ -11,7 +11,7 @@ Project instructions + architecture context for agents working on `ccnv`.
 - **Language:** Python 3.12+
 - **Compiled Extensions:** Rust PyO3 (`abi3-py312`) extension (`crates/ccnv-core`, `ccnv._core`) wrapping `noodles` (BAM/CRAM/FASTA/BGZF/Tabix/CSI) + `bigtools` (BigWig), plus weighted L2 PELT segmentation (`pelt_weighted_l2`)
 - **CLI Framework:** Typer
-- **Data Science:** NumPy, SciPy, Polars, Scikit-learn, PyArrow (`ruptures>=1.1.10` = `dev`-only optional dep, segmentation parity test oracle only)
+- **Data Science:** NumPy, SciPy, Scikit-learn, PyArrow (`ruptures>=1.1.10` = `dev`-only optional dep, segmentation parity test oracle only)
 - **Serialization & Validation:** PyYAML (direct typed Python schema validation)
 - **Templating:** Jinja2
 - **Environment & Dependency Management:** [Pixi](https://pixi.sh). `default` env has `dev` feature; `prod` has runtime deps only (no test/lint tools), installed in Docker image; `docs` = isolated env with Node.js + Griffe for Astro Starlight site (`docs/`).

@@ -11,6 +11,7 @@ from ccnv.stats.fragmentomics import (
     align_histogram,
     build_fragmentomic_feature_vector,
     compute_band_fisher_weights,
+    compute_band_weighted_sums,
     compute_fragment_length_llr,
     compute_helical_periodicity,
     compute_motif_diversity_score,
@@ -72,7 +73,6 @@ from ccnv.stats.segmentation import (
     estimate_dyadic_inflation,
     interpolate_dyadic_inflation,
     segment_and_score_genome,
-    segment_contig,
 )
 from ccnv.stats.superblocks import (
     estimate_superblock_scales,
@@ -104,6 +104,7 @@ __all__ = [
     "classify_twin_pregnancy",
     "compute_autosomal_density",
     "compute_band_fisher_weights",
+    "compute_band_weighted_sums",
     "compute_fragment_length_llr",
     "compute_helical_periodicity",
     "compute_kish_loco_inflation",
@@ -139,7 +140,6 @@ __all__ = [
     "project_huber_pca_wave",
     "reconstruct_whitened_pca_expected",
     "segment_and_score_genome",
-    "segment_contig",
     "squeeze_var",
     "standardize_column",
 ]

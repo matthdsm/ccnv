@@ -583,6 +583,10 @@ def run_reference_qc_on_table(
             if b_qc.get("message"):
                 messages.append(f"[{branch_name}] {b_qc['message']}")
 
+    if BRANCH_AUTOSOMAL not in branches_qc:
+        severities.append(2)
+        messages.append("reference is missing required autosomal branch")
+
     if is_flat:
         severities.append(1)
         messages.append(
@@ -597,6 +601,57 @@ def run_reference_qc_on_table(
     if screen_msg is not None:
         messages.append(screen_msg)
 
+    prenatal_qc: dict[str, object] | None = None
+    if ref_meta.mode == "prenatal":
+        auto_rows = (
+            table.filter(pc.equal(table["branch"], BRANCH_PRENATAL_AUTOSOMAL))
+            if table.num_rows > 0
+            else table
+        )
+        usable_auto = (
+            int(pc.sum(pc.invert(auto_rows["masked"])).as_py() or 0)
+            if auto_rows.num_rows > 0
+            else 0
+        )
+
+        ffy_rows = (
+            table.filter(pc.equal(table["branch"], BRANCH_PRENATAL_FFY))
+            if table.num_rows > 0
+            else table
+        )
+        informative_ffy = (
+            int(pc.sum(pc.invert(ffy_rows["masked"])).as_py() or 0)
+            if ffy_rows.num_rows > 0
+            else 0
+        )
+
+        p_meta = ref_meta.prenatal
+        if p_meta is None:
+            severities.append(2)
+            messages.append(
+                "[prenatal] prenatal reference is missing ccnv.prenatal metadata"
+            )
+        if usable_auto == 0:
+            severities.append(2)
+            messages.append(
+                "[prenatal] prenatal_autosomal branch has zero usable unmasked bins"
+            )
+        if informative_ffy == 0:
+            severities.append(2)
+            messages.append(
+                "[prenatal] prenatal_ffy branch has zero informative unmasked bins"
+            )
+        prenatal_qc = {
+            "usable_autosomal_bins": usable_auto,
+            "informative_ffy_bins": informative_ffy,
+            "yfrac_threshold": (
+                float(p_meta.yfrac_threshold) if p_meta is not None else 0.0
+            ),
+            "female_chrx_ratio_std": (
+                float(p_meta.female_chrx_ratio_std) if p_meta is not None else 0.0
+            ),
+        }
+
     worst = max(severities) if severities else 0
     overall_verdict = SEVERITY_TO_VERDICT[worst]
     logger.debug(
@@ -608,34 +663,6 @@ def run_reference_qc_on_table(
 
     sample_count = ref_meta.sample_count
     mode = str(ref_meta.mode)
-
-    prenatal_qc: dict[str, object] | None = None
-    if ref_meta.mode == "prenatal":
-        auto_rows = table.filter(pc.equal(table["branch"], BRANCH_PRENATAL_AUTOSOMAL))
-        usable_auto = (
-            int(pc.sum(pc.invert(auto_rows["masked"])).as_py() or 0)
-            if auto_rows.num_rows > 0
-            else 0
-        )
-
-        ffy_rows = table.filter(pc.equal(table["branch"], BRANCH_PRENATAL_FFY))
-        informative_ffy = (
-            int(pc.sum(pc.invert(ffy_rows["masked"])).as_py() or 0)
-            if ffy_rows.num_rows > 0
-            else 0
-        )
-
-        p_meta = ref_meta.prenatal
-        prenatal_qc = {
-            "usable_autosomal_bins": usable_auto,
-            "informative_ffy_bins": informative_ffy,
-            "yfrac_threshold": (
-                float(p_meta.yfrac_threshold) if p_meta is not None else 0.0
-            ),
-            "female_chrx_ratio_std": (
-                float(p_meta.female_chrx_ratio_std) if p_meta is not None else 0.0
-            ),
-        }
 
     json_path: Path | None = (
         qc_json_path(prefix, stage) if (prefix is not None and write_json) else None

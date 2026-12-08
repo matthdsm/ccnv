@@ -516,6 +516,21 @@ def update_bundled_genes(
         coding_only=True,
     )
 
+    source_guards: tuple[tuple[str, int, bool], ...] = (
+        ("hgnc_complete", n_hgnc, len(id_to_sym) > 0 and len(sym_lookup) > 0),
+        ("clingen_dosage", n_dosage, len(cg_dosage) > 0),
+        ("clingen_validity", n_valid, len(cg_valid) > 0),
+        ("gencc_submissions", n_gencc, len(gencc_syms) > 0),
+        ("ucsc_refseq_select", n_select, len(select_coords) > 0),
+        ("ucsc_refseq_curated", n_curated, len(curated_coords) > 0),
+    )
+    for source_id, row_count, non_empty in source_guards:
+        if row_count <= 0 or not non_empty:
+            raise ValueError(
+                f"upstream source '{source_id}' yielded zero valid curated records "
+                f"(rows_parsed={row_count})"
+            )
+
     target_symbols = cg_dosage | cg_valid | gencc_syms | msy_syms
     records: list[tuple[str, int, int, str, str]] = []
     mapped_symbols: set[str] = set()

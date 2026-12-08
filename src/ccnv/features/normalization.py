@@ -12,7 +12,11 @@ import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from ccnv.features.binning import align_sample_to_grid_indices, compute_bin_exposure
-from ccnv.features.covariates import mask_covariates
+from ccnv.features.covariates import (
+    decode_opt_sentinel_track,
+    mask_covariates,
+    table_col_np,
+)
 from ccnv.models import (
     DEFAULT_MIN_MAPPABILITY,
     NUM_GC_QUANTILES,
@@ -211,24 +215,8 @@ class BranchNormalizationResult:
     reference_sizes: NDArray[np.int64]
 
 
-def _col_np[ScalarT: np.generic](
-    sub: pa.Table, name: str, dtype: type[ScalarT]
-) -> NDArray[ScalarT]:
-    return np.asarray(
-        sub.column(name).combine_chunks().to_numpy(zero_copy_only=False), dtype=dtype
-    )
-
-
-def _opt_sentinel_track[ScalarT: np.floating](
-    sub: pa.Table, name: str, dtype: type[ScalarT]
-) -> NDArray[ScalarT] | None:
-    raw = _col_np(sub, name, dtype)
-    valid = np.isfinite(raw) & (raw >= 0.0)
-    return (
-        np.where(valid, raw, np.nan).astype(dtype, copy=False)
-        if np.any(valid)
-        else None
-    )
+_col_np = table_col_np
+_opt_sentinel_track = decode_opt_sentinel_track
 
 
 def align_reference_unmasked_bins(
@@ -762,8 +750,9 @@ def normalize_sample_branch(
         pos_d = d_v[np.isfinite(d_v) & (d_v > 0.0)]
         if pos_d.size > 0:
             d_med = float(np.median(pos_d))
+            d_safe = np.where(np.isfinite(d_v) & (d_v > 0.0), d_v, d_med)
             weights_v = weights_v * np.clip(
-                d_med / np.maximum(d_v, d_med / 20.0), 0.05, 20.0
+                d_med / np.maximum(d_safe, d_med), 0.05, 1.0
             )
     weights[valid_global] = weights_v
 

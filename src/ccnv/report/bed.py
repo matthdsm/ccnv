@@ -2,26 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from itertools import repeat
 from pathlib import Path
 from typing import Final
 
-import polars as pl
+import pyarrow as pa
 
 from ccnv.models import SegmentResult, natural_sort_key
 from ccnv.report._common import (
     STREAM_CHUNK_ROWS,
     BinResults,
     ContigBinChunk,
-    bin_chunk_to_dataframe,
+    bin_chunk_to_table,
     iter_contig_bin_chunks,
     max_bin_end,
-    max_df_end,
+    max_table_end,
     resolve_natural_contig_bounds,
-    resolve_segments_dataframe,
+    resolve_segments_table,
+    sanitize_bed_text,
     sort_bin_result,
     sort_bin_results,
     sort_segments,
+    validate_contig_name,
     validate_threads,
     write_bgzf_atomic,
 )
@@ -112,6 +116,22 @@ PRENATAL_CALLS_BED_HEADER: Final[tuple[str, ...]] = (
 )
 
 
+def _fmt_bed_float(val: float | None, null_token: str) -> str:
+    if val is None or not math.isfinite(val):
+        return null_token
+    return f"{0.0 if val == 0.0 else val:.6f}"
+
+
+def _fmt_bed_text(val: str | None) -> str:
+    return sanitize_bed_text(val) if val is not None else ""
+
+
+def _fmt_bed_bool(val: bool | None) -> str:
+    if val is None:
+        return ""
+    return "true" if val else "false"
+
+
 def write_bins_bed_streaming(
     gz_path: Path,
     bin_results: BinResults,
@@ -119,7 +139,7 @@ def write_bins_bed_streaming(
     contig_lengths: Mapping[str, int] | None = None,
     threads: int = 1,
 ) -> Path:
-    """Stream bin evidence in 65,536-row Polars TSV slices to Rust BGZF+Tabix/CSI."""
+    """Stream bin evidence in 65,536-row Arrow TSV slices to Rust BGZF+Tabix/CSI."""
     validate_threads(threads)
     record_max = max_bin_end(bin_results)
     contig_names, max_end = resolve_natural_contig_bounds(
@@ -127,45 +147,49 @@ def write_bins_bed_streaming(
         record_max,
         contig_lengths,
     )
+    for contig_name in contig_names:
+        validate_contig_name(contig_name)
 
     def _chunks() -> Iterator[bytes]:
         yield ("\t".join(BINS_BED_HEADER) + "\n").encode("utf-8")
         for chunk in iter_contig_bin_chunks(
             bin_results, contig_names, chunk_rows=BED_CHUNK_ROWS
         ):
-            branch_expr = (
-                pl.lit(chunk.branch, dtype=pl.String)
+            tbl = bin_chunk_to_table(chunk)
+            c_str = chunk.contig
+            starts = tbl.column("start").to_pylist()
+            ends = tbl.column("end").to_pylist()
+            ratios = tbl.column("ratio").to_pylist()
+            zscores = tbl.column("zscore").to_pylist()
+            weights = tbl.column("weight").to_pylist()
+            ref_sizes = tbl.column("reference_size").to_pylist()
+            masked_vals = tbl.column("masked").to_pylist()
+            branches: Iterable[str] = (
+                repeat(sanitize_bed_text(chunk.branch), tbl.num_rows)
                 if isinstance(chunk.branch, str)
-                else pl.col("branch")
+                else (
+                    sanitize_bed_text(str(b)) for b in tbl.column("branch").to_pylist()
+                )
             )
-            df = bin_chunk_to_dataframe(chunk).select(
-                pl.lit(chunk.contig, dtype=pl.String).alias("contig"),
-                pl.col("start"),
-                pl.col("end"),
-                pl.concat_str(
-                    [
-                        pl.lit(f"{chunk.contig}:"),
-                        pl.col("start").cast(pl.String),
-                        pl.lit("-"),
-                        pl.col("end").cast(pl.String),
-                    ]
-                ).alias("id"),
-                pl.col("ratio"),
-                pl.col("zscore"),
-                pl.col("weight"),
-                pl.col("reference_size"),
-                pl.col("masked"),
-                branch_expr.alias("branch"),
-            )
-            csv_str = df.write_csv(
-                None,
-                separator="\t",
-                include_header=False,
-                float_precision=6,
-                null_value=".",
-                quote_style="never",
-            )
-            yield csv_str.encode("utf-8")
+            lines = [
+                f"{c_str}\t{s}\t{e}\t{c_str}:{s}-{e}\t"
+                f"{_fmt_bed_float(r, '.')}\t{_fmt_bed_float(z, '.')}\t"
+                f"{_fmt_bed_float(w, '.')}\t{rs}\t"
+                f"{'true' if m else 'false'}\t{b}\n"
+                for s, e, r, z, w, rs, m, b in zip(
+                    starts,
+                    ends,
+                    ratios,
+                    zscores,
+                    weights,
+                    ref_sizes,
+                    masked_vals,
+                    branches,
+                    strict=True,
+                )
+            ]
+            if lines:
+                yield "".join(lines).encode("utf-8")
 
     return write_bgzf_atomic(
         gz_path,
@@ -177,6 +201,77 @@ def write_bins_bed_streaming(
     )
 
 
+def _format_segment_bed_batch(
+    batch: pa.Table,
+    *,
+    calls_only: bool,
+    is_prenatal: bool,
+) -> bytes:
+    contigs = batch.column("contig").to_pylist()
+    starts = batch.column("start").to_pylist()
+    ends = batch.column("end").to_pylist()
+    ratios = batch.column("ratio").to_pylist()
+    zscores = batch.column("zscore").to_pylist()
+    calls = batch.column("call").to_pylist()
+    n = batch.num_rows
+    weights = batch.column("weight").to_pylist() if not calls_only else [None] * n
+    bin_counts = batch.column("bin_count").to_pylist() if not calls_only else [None] * n
+    iscns = (
+        batch.column("iscn").to_pylist()
+        if calls_only and "iscn" in batch.column_names
+        else [None] * n
+    )
+    if is_prenatal:
+        exp_ratios = batch.column("expected_ratio").to_pylist()
+        imp_ffs = batch.column("implied_ff").to_pylist()
+        discs = batch.column("discordant").to_pylist()
+        disc_reasons = batch.column("discordance_reason").to_pylist()
+        frag_srs = batch.column("frag_short_ratio").to_pylist()
+        frag_llrs = batch.column("frag_llr_size").to_pylist()
+        origins = batch.column("origin_call").to_pylist()
+    else:
+        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = [
+            None
+        ] * n
+
+    lines: list[str] = []
+    for idx in range(n):
+        fields: list[str] = [
+            str(contigs[idx]),
+            str(starts[idx]),
+            str(ends[idx]),
+            _fmt_bed_float(ratios[idx], ""),
+            _fmt_bed_float(zscores[idx], ""),
+        ]
+        if calls_only:
+            fields.append(_fmt_bed_text(calls[idx]))
+        else:
+            bc = bin_counts[idx]
+            fields.extend(
+                [
+                    _fmt_bed_float(weights[idx], ""),
+                    "" if bc is None else str(bc),
+                    _fmt_bed_text(calls[idx]),
+                ]
+            )
+        if is_prenatal:
+            fields.extend(
+                [
+                    _fmt_bed_float(exp_ratios[idx], ""),
+                    _fmt_bed_float(imp_ffs[idx], ""),
+                    _fmt_bed_bool(discs[idx]),
+                    _fmt_bed_text(disc_reasons[idx]),
+                    _fmt_bed_float(frag_srs[idx], ""),
+                    _fmt_bed_float(frag_llrs[idx], ""),
+                    _fmt_bed_text(origins[idx]),
+                ]
+            )
+        if calls_only:
+            fields.append(_fmt_bed_text(iscns[idx]))
+        lines.append("\t".join(fields) + "\n")
+    return "".join(lines).encode("utf-8")
+
+
 def write_segments_bed_streaming(
     gz_path: Path,
     segments: Sequence[SegmentResult] = (),
@@ -185,13 +280,18 @@ def write_segments_bed_streaming(
     is_prenatal: bool = False,
     contig_lengths: Mapping[str, int] | None = None,
     threads: int = 1,
-    segments_df: pl.DataFrame | None = None,
+    segments_table: pa.Table | None = None,
 ) -> Path:
-    """Stream segment or call records in 65,536-row Polars TSV slices to Rust BGZF+Tabix/CSI."""
+    """Stream segment or call records in 65,536-row Arrow TSV slices to Rust BGZF+Tabix/CSI."""
     validate_threads(threads)
-    df = resolve_segments_dataframe(
+    for seg in segments:
+        validate_contig_name(seg.contig)
+    if segments_table is not None and "contig" in segments_table.column_names:
+        for raw_c in dict.fromkeys(segments_table.column("contig").to_pylist()):
+            validate_contig_name(raw_c if isinstance(raw_c, str) else "")
+    tbl = resolve_segments_table(
         segments,
-        segments_df,
+        segments_table,
         calls_only=calls_only,
         is_prenatal=is_prenatal,
         sort_natural=True,
@@ -199,67 +299,28 @@ def write_segments_bed_streaming(
 
     if calls_only:
         header = PRENATAL_CALLS_BED_HEADER if is_prenatal else CALLS_BED_HEADER
-        select_exprs: list[pl.Expr] = [
-            pl.col("contig"),
-            pl.col("start"),
-            pl.col("end"),
-            pl.col("ratio"),
-            pl.col("zscore"),
-            pl.col("call").alias("type"),
-        ]
     else:
         header = PRENATAL_SEGMENTS_BED_HEADER if is_prenatal else SEGMENTS_BED_HEADER
-        select_exprs = [
-            pl.col("contig"),
-            pl.col("start"),
-            pl.col("end"),
-            pl.col("ratio"),
-            pl.col("zscore"),
-            pl.col("weight"),
-            pl.col("bin_count"),
-            pl.col("call"),
-        ]
 
-    if is_prenatal:
-        select_exprs.extend(
-            [
-                pl.col("expected_ratio"),
-                pl.col("implied_ff"),
-                pl.col("discordant"),
-                pl.col("discordance_reason"),
-                pl.col("frag_short_ratio"),
-                pl.col("frag_llr_size"),
-                pl.col("origin_call"),
-            ]
-        )
-
-    if calls_only:
-        select_exprs.append(
-            pl.col("iscn")
-            if "iscn" in df.columns
-            else pl.lit(None, dtype=pl.String).alias("iscn")
-        )
-
-    out_df = df.select(select_exprs)
-    record_max = max_df_end(out_df)
+    record_max = max_table_end(tbl)
     contig_names, max_end = resolve_natural_contig_bounds(
-        out_df.get_column("contig").unique(maintain_order=True).to_list(),
+        dict.fromkeys(str(c) for c in tbl.column("contig").to_pylist()),
         record_max,
         contig_lengths,
     )
+    for contig_name in contig_names:
+        validate_contig_name(contig_name)
 
     def _chunks() -> Iterator[bytes]:
         yield ("\t".join(header) + "\n").encode("utf-8")
-        for offset in range(0, out_df.height, BED_CHUNK_ROWS):
-            csv_str = out_df.slice(offset, BED_CHUNK_ROWS).write_csv(
-                None,
-                separator="\t",
-                include_header=False,
-                float_precision=6,
-                null_value="",
-                quote_style="never",
-            )
-            yield csv_str.encode("utf-8")
+        for offset in range(0, tbl.num_rows, BED_CHUNK_ROWS):
+            batch = tbl.slice(offset, BED_CHUNK_ROWS)
+            if batch.num_rows > 0:
+                yield _format_segment_bed_batch(
+                    batch,
+                    calls_only=calls_only,
+                    is_prenatal=is_prenatal,
+                )
 
     return write_bgzf_atomic(
         gz_path,

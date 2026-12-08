@@ -76,35 +76,22 @@ def _non_nested_count_coarsen(
     off = 0
     for name in meta.contig_order:
         length = meta.contig_lengths[name]
-        src_n = (length + meta.bin_size - 1) // meta.bin_size
-        dst_n = (length + target_bin_size - 1) // target_bin_size
-        c_slice = count[off : off + src_n]
-        off += src_n
-        src_ends = np.minimum(
-            np.arange(1, src_n + 1, dtype=np.int64) * meta.bin_size, length
-        ).astype(np.float64)
-        dst_ends = np.minimum(
-            np.arange(1, dst_n + 1, dtype=np.int64) * target_bin_size, length
-        ).astype(np.float64)
-        knots_x = np.concatenate((np.array([0.0]), src_ends))
-        knots_y = np.concatenate(
-            (np.array([0.0]), np.cumsum(c_slice, dtype=np.float64))
+        s_src, e_src = bin_intervals(length, meta.bin_size)
+        s_dst, e_dst = bin_intervals(length, target_bin_size)
+        c_slice = count[off : off + s_src.size]
+        off += s_src.size
+        rebinned = rebin_counts(
+            s_src,
+            e_src,
+            c_slice,
+            s_dst,
+            e_dst,
+            round_cumulative=not is_float_count,
         )
-        interp_cum = np.interp(dst_ends, knots_x, knots_y)
         if is_float_count:
-            dst_f_parts.append(
-                np.maximum(0.0, np.diff(np.concatenate((np.array([0.0]), interp_cum))))
-            )
+            dst_f_parts.append(rebinned)
         else:
-            rounded_cum = np.rint(interp_cum).astype(np.int64)
-            dst_u_parts.append(
-                np.maximum(
-                    0,
-                    np.diff(
-                        np.concatenate((np.array([0], dtype=np.int64), rounded_cum))
-                    ),
-                ).astype(np.uint64)
-            )
+            dst_u_parts.append(rebinned.astype(np.uint64))
     return (
         np.concatenate(dst_f_parts) if is_float_count else np.concatenate(dst_u_parts)
     )

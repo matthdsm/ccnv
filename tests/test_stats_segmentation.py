@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import ruptures as rpt
-from helpers import WeightedL2Cost
+from helpers import WeightedL2Cost, segment_contig
 from numpy.typing import NDArray
 from ruptures.base import BaseCost
 
@@ -22,7 +22,6 @@ from ccnv.stats.segmentation import (
     _find_breakpoints,
     estimate_dyadic_inflation,
     segment_and_score_genome,
-    segment_contig,
 )
 
 BaseCost.register(WeightedL2Cost)

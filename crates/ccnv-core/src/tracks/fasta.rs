@@ -12,12 +12,12 @@ use crate::{ContigLookup, covariate_error, find_fai_path, normalize_chr_name, re
 
 use super::{NUM_GC_QUANTILES, checked_contig_bins, validate_contig_specs};
 
-const FASTA_WINDOW_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const FASTA_WINDOW_BYTES: usize = 16 * 1024 * 1024;
 const PARALLEL_FASTA_WINDOW_BYTES: usize = 2 * 1024 * 1024;
-const SLIDING_GC_WINDOW_BP: usize = 200;
+pub(super) const SLIDING_GC_WINDOW_BP: usize = 200;
 const _: () = assert!(crate::GC_QUANTILE_EDGES_ARR.len() == NUM_GC_QUANTILES + 1);
 
-const FASTA_BASE_LUT: [u8; 256] = build_fasta_base_lut();
+pub(super) const FASTA_BASE_LUT: [u8; 256] = build_fasta_base_lut();
 
 const fn build_fasta_base_lut() -> [u8; 256] {
     // 0: whitespace / newline (ignored in sequence coordinates)
@@ -43,13 +43,92 @@ const fn build_fasta_base_lut() -> [u8; 256] {
 }
 
 #[inline]
-fn gc_quantile_bin(gc: f64) -> usize {
+pub(super) fn gc_quantile_bin(gc: f64) -> usize {
     for q in 0..(NUM_GC_QUANTILES - 1) {
         if gc < crate::GC_QUANTILE_EDGES_ARR[q + 1] {
             return q;
         }
     }
     NUM_GC_QUANTILES - 1
+}
+
+pub(super) struct BinGcWindowState {
+    pub(super) bin_gc: u32,
+    pub(super) bin_valid: u32,
+    ring_gc: [u8; SLIDING_GC_WINDOW_BP],
+    ring_valid: [u8; SLIDING_GC_WINDOW_BP],
+    ring_idx: usize,
+    pub(super) ring_filled: usize,
+    pub(super) win_gc: u16,
+    pub(super) win_valid: u16,
+    pub(super) win_counts: [u32; NUM_GC_QUANTILES],
+}
+
+impl BinGcWindowState {
+    pub(super) fn new() -> Self {
+        Self {
+            bin_gc: 0,
+            bin_valid: 0,
+            ring_gc: [0u8; SLIDING_GC_WINDOW_BP],
+            ring_valid: [0u8; SLIDING_GC_WINDOW_BP],
+            ring_idx: 0,
+            ring_filled: 0,
+            win_gc: 0,
+            win_valid: 0,
+            win_counts: [0u32; NUM_GC_QUANTILES],
+        }
+    }
+
+    #[inline]
+    pub(super) fn reset(&mut self) {
+        self.bin_gc = 0;
+        self.bin_valid = 0;
+        self.ring_idx = 0;
+        self.ring_filled = 0;
+        self.win_gc = 0;
+        self.win_valid = 0;
+        self.win_counts = [0u32; NUM_GC_QUANTILES];
+    }
+
+    #[inline(always)]
+    pub(super) fn observe_base(&mut self, code: u8, eff_w: usize) {
+        let is_gc = u8::from(code == 1);
+        let is_val = u8::from(code == 1 || code == 2);
+
+        self.bin_gc += u32::from(is_gc);
+        self.bin_valid += u32::from(is_val);
+
+        if self.ring_filled == eff_w {
+            self.win_gc -= u16::from(self.ring_gc[self.ring_idx]);
+            self.win_valid -= u16::from(self.ring_valid[self.ring_idx]);
+        } else {
+            self.ring_filled += 1;
+        }
+        self.ring_gc[self.ring_idx] = is_gc;
+        self.ring_valid[self.ring_idx] = is_val;
+        self.win_gc += u16::from(is_gc);
+        self.win_valid += u16::from(is_val);
+        self.ring_idx += 1;
+        if self.ring_idx == eff_w {
+            self.ring_idx = 0;
+        }
+
+        if self.ring_filled == eff_w && usize::from(self.win_valid) * 2 >= eff_w {
+            let g = f64::from(self.win_gc) / f64::from(self.win_valid);
+            self.win_counts[gc_quantile_bin(g)] += 1;
+        }
+    }
+
+    #[inline]
+    pub(super) fn flush_short_trailing_window(&mut self, full_eff_win: usize) {
+        if self.ring_filled > 0
+            && self.ring_filled < full_eff_win
+            && usize::from(self.win_valid) * 2 >= self.ring_filled
+        {
+            let g = f64::from(self.win_gc) / f64::from(self.win_valid);
+            self.win_counts[gc_quantile_bin(g)] += 1;
+        }
+    }
 }
 
 struct ContigBinScanner {
@@ -62,15 +141,7 @@ struct ContigBinScanner {
     cur_bin: usize,
     cur_bin_end: u64,
     cur_eff_win: usize,
-    bin_gc: u32,
-    bin_valid: u32,
-    ring_gc: [u8; SLIDING_GC_WINDOW_BP],
-    ring_valid: [u8; SLIDING_GC_WINDOW_BP],
-    ring_idx: usize,
-    ring_filled: usize,
-    win_gc: u16,
-    win_valid: u16,
-    win_counts: [u32; NUM_GC_QUANTILES],
+    win: BinGcWindowState,
     gc_bases: Vec<u32>,
     valid_bases: Vec<u32>,
     gc_quantile_counts: Vec<u32>,
@@ -96,15 +167,7 @@ impl ContigBinScanner {
             cur_bin: 0,
             cur_bin_end: first_end,
             cur_eff_win: first_eff_win,
-            bin_gc: 0,
-            bin_valid: 0,
-            ring_gc: [0u8; SLIDING_GC_WINDOW_BP],
-            ring_valid: [0u8; SLIDING_GC_WINDOW_BP],
-            ring_idx: 0,
-            ring_filled: 0,
-            win_gc: 0,
-            win_valid: 0,
-            win_counts: [0u32; NUM_GC_QUANTILES],
+            win: BinGcWindowState::new(),
             gc_bases: vec![0u32; n_bins],
             valid_bases: vec![0u32; n_bins],
             gc_quantile_counts: vec![0u32; q_len],
@@ -121,10 +184,11 @@ impl ContigBinScanner {
         if self.cur_bin >= self.n_bins {
             return;
         }
-        self.gc_bases[self.cur_bin] = self.bin_gc;
-        self.valid_bases[self.cur_bin] = self.bin_valid;
+        self.gc_bases[self.cur_bin] = self.win.bin_gc;
+        self.valid_bases[self.cur_bin] = self.win.bin_valid;
         let base = self.cur_bin * NUM_GC_QUANTILES;
-        self.gc_quantile_counts[base..base + NUM_GC_QUANTILES].copy_from_slice(&self.win_counts);
+        self.gc_quantile_counts[base..base + NUM_GC_QUANTILES]
+            .copy_from_slice(&self.win.win_counts);
 
         self.cur_bin += 1;
         if self.cur_bin < self.n_bins {
@@ -134,13 +198,7 @@ impl ContigBinScanner {
                 .min(self.contig_len);
             self.cur_eff_win =
                 ((self.cur_bin_end - next_start) as usize).clamp(1, SLIDING_GC_WINDOW_BP);
-            self.bin_gc = 0;
-            self.bin_valid = 0;
-            self.ring_idx = 0;
-            self.ring_filled = 0;
-            self.win_gc = 0;
-            self.win_valid = 0;
-            self.win_counts = [0u32; NUM_GC_QUANTILES];
+            self.win.reset();
         }
     }
 
@@ -154,33 +212,7 @@ impl ContigBinScanner {
             if code == 0 {
                 continue;
             }
-            let is_gc = u8::from(code == 1);
-            let is_val = u8::from(code == 1 || code == 2);
-
-            self.bin_gc += u32::from(is_gc);
-            self.bin_valid += u32::from(is_val);
-
-            let eff_w = self.cur_eff_win;
-            if self.ring_filled == eff_w {
-                self.win_gc -= u16::from(self.ring_gc[self.ring_idx]);
-                self.win_valid -= u16::from(self.ring_valid[self.ring_idx]);
-            } else {
-                self.ring_filled += 1;
-            }
-            self.ring_gc[self.ring_idx] = is_gc;
-            self.ring_valid[self.ring_idx] = is_val;
-            self.win_gc += u16::from(is_gc);
-            self.win_valid += u16::from(is_val);
-            self.ring_idx += 1;
-            if self.ring_idx == eff_w {
-                self.ring_idx = 0;
-            }
-
-            if self.ring_filled == eff_w && usize::from(self.win_valid) * 2 >= eff_w {
-                let g = f64::from(self.win_gc) / f64::from(self.win_valid);
-                self.win_counts[gc_quantile_bin(g)] += 1;
-            }
-
+            self.win.observe_base(code, self.cur_eff_win);
             self.pos += 1;
             if self.pos == self.cur_bin_end {
                 self.flush_current_bin();
@@ -196,12 +228,16 @@ impl ContigBinScanner {
     }
 }
 
-enum FastaEvent<'a> {
+pub(super) enum FastaEvent<'a> {
     Header(&'a str),
     Bases(&'a [u8]),
 }
 
-fn stream_fasta_reader<R, F>(reader: &mut R, path: &Path, mut on_event: F) -> Result<(), String>
+pub(super) fn stream_fasta_reader<R, F>(
+    reader: &mut R,
+    path: &Path,
+    mut on_event: F,
+) -> Result<(), String>
 where
     R: BufRead,
     F: FnMut(FastaEvent<'_>) -> Result<(), String>,

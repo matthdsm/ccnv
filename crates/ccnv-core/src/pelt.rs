@@ -55,20 +55,64 @@ pub(crate) fn pelt_weighted_l2_core(
         return Ok(vec![n]);
     }
 
+    let mut v_scale = 0.0_f64;
+    let mut w_scale = 0.0_f64;
+    let mut has_active = false;
+    for (&v, &w) in values.iter().zip(weights.iter()) {
+        if v.is_finite() && w.is_finite() && w > 0.0 {
+            has_active = true;
+            let av = v.abs();
+            if av > v_scale {
+                v_scale = av;
+            }
+            if w > w_scale {
+                w_scale = w;
+            }
+        }
+    }
+    if !has_active {
+        return Ok(vec![n]);
+    }
+
+    let rescale = v_scale > 1e70 || w_scale > 1e70 || (v_scale > 0.0 && w_scale > 1e140 / v_scale);
+    let eff_v = if rescale && v_scale > 0.0 {
+        v_scale
+    } else {
+        1.0
+    };
+    let eff_w = if rescale && w_scale > 0.0 {
+        w_scale
+    } else {
+        1.0
+    };
+    let penalty_scaled = ((penalty / eff_w) / eff_v) / eff_v;
+    if !penalty_scaled.is_finite() || penalty_scaled <= 0.0 {
+        return Err("pelt_weighted_l2 inputs exceed finite f64 precision".to_owned());
+    }
+
     let (mut total_w_sum, mut total_w_comp) = (0.0_f64, 0.0_f64);
     let (mut total_wv_sum, mut total_wv_comp) = (0.0_f64, 0.0_f64);
     for (&v, &w) in values.iter().zip(weights.iter()) {
         if v.is_finite() && w.is_finite() && w > 0.0 {
-            (total_w_sum, total_w_comp) = neumaier_add(total_w_sum, total_w_comp, w);
-            (total_wv_sum, total_wv_comp) = neumaier_add(total_wv_sum, total_wv_comp, w * v);
+            let vs = v / eff_v;
+            let ws = w / eff_w;
+            (total_w_sum, total_w_comp) = neumaier_add(total_w_sum, total_w_comp, ws);
+            (total_wv_sum, total_wv_comp) = neumaier_add(total_wv_sum, total_wv_comp, ws * vs);
         }
     }
     let total_w = total_w_sum + total_w_comp;
+    let total_wv = total_wv_sum + total_wv_comp;
+    if !total_w.is_finite() || !total_wv.is_finite() {
+        return Err("pelt_weighted_l2 inputs exceed finite f64 precision".to_owned());
+    }
     let mu_0 = if total_w > 0.0 {
-        (total_wv_sum + total_wv_comp) / total_w
+        total_wv / total_w
     } else {
         0.0
     };
+    if !mu_0.is_finite() {
+        return Err("pelt_weighted_l2 inputs exceed finite f64 precision".to_owned());
+    }
 
     let mut w_sum = Vec::with_capacity(n + 1);
     let mut wv_sum = Vec::with_capacity(n + 1);
@@ -82,10 +126,15 @@ pub(crate) fn pelt_weighted_l2_core(
     let mut acc_wsq = 0.0_f64;
     for (&v, &w) in values.iter().zip(weights.iter()) {
         if v.is_finite() && w.is_finite() && w > 0.0 {
-            let shifted = v - mu_0;
-            acc_w += w;
-            acc_wv += w * shifted;
-            acc_wsq += w * (shifted * shifted);
+            let vs = v / eff_v;
+            let ws = w / eff_w;
+            let shifted = vs - mu_0;
+            acc_w += ws;
+            acc_wv += ws * shifted;
+            acc_wsq += ws * (shifted * shifted);
+            if !acc_w.is_finite() || !acc_wv.is_finite() || !acc_wsq.is_finite() {
+                return Err("pelt_weighted_l2 inputs exceed finite f64 precision".to_owned());
+            }
         }
         w_sum.push(acc_w);
         wv_sum.push(acc_wv);
@@ -99,7 +148,7 @@ pub(crate) fn pelt_weighted_l2_core(
         }
         let weighted_val = wv_sum[end] - wv_sum[start];
         let weighted_sq = wsq_sum[end] - wsq_sum[start];
-        let rss = weighted_sq - (weighted_val * weighted_val) / weight;
+        let rss = weighted_sq - (weighted_val / weight) * weighted_val;
         rss.max(0.0)
     };
 
@@ -133,7 +182,7 @@ pub(crate) fn pelt_weighted_l2_core(
             if !left_sum.is_finite() {
                 continue;
             }
-            let seg_pen = seg_error(t, bkp) + penalty;
+            let seg_pen = seg_error(t, bkp) + penalty_scaled;
             let (next_sum, next_comp) = neumaier_add(left_sum, best_comp[t], seg_pen);
             let cand_cost = next_sum + next_comp;
             candidates.push((t, cand_cost));
@@ -151,7 +200,7 @@ pub(crate) fn pelt_weighted_l2_core(
         prev_bkp[bkp] = best_t;
 
         admissible.clear();
-        let (pl_s, pl_c) = neumaier_add(best_s, best_c, penalty);
+        let (pl_s, pl_c) = neumaier_add(best_s, best_c, penalty_scaled);
         let prune_limit = pl_s + pl_c;
         for &(t, cand_cost) in &candidates {
             if cand_cost <= prune_limit {
@@ -201,9 +250,9 @@ pub(crate) fn pelt_weighted_l2(
     if signal.is_c_contiguous()
         && let Ok(slice) = signal.as_slice()
     {
-        for pair in slice.chunks_exact(2) {
-            values.push(pair[0]);
-            weights.push(pair[1]);
+        for &[v, w] in slice.as_chunks::<2>().0 {
+            values.push(v);
+            weights.push(w);
         }
     } else {
         let view = signal.as_array();
@@ -319,5 +368,44 @@ mod tests {
         assert!(pelt_weighted_l2_core(&[1.0, 2.0], &[1.0, 1.0], f64::INFINITY, 1, 1).is_err());
         assert!(pelt_weighted_l2_core(&[1.0, 2.0], &[1.0, 1.0], 1.0, 0, 1).is_err());
         assert!(pelt_weighted_l2_core(&[1.0, 2.0], &[1.0, 1.0], 1.0, 1, 0).is_err());
+    }
+
+    #[test]
+    fn rescales_extreme_magnitudes_before_mu_0_and_rejects_penalty_underflow() {
+        let mut huge_v = vec![0.0; 10];
+        huge_v.extend(vec![1e150; 10]);
+        let unit_w = vec![1.0; 20];
+        let bkps = pelt_weighted_l2_core(&huge_v, &unit_w, 1e295, 2, 1).unwrap();
+        assert_eq!(bkps, vec![10, 20]);
+
+        let mut joint_v80 = vec![0.0; 6];
+        joint_v80.extend(vec![1e80; 6]);
+        let joint_w80 = vec![1e80; 12];
+        assert_eq!(
+            pelt_weighted_l2_core(&joint_v80, &joint_w80, 1e240, 2, 1).unwrap(),
+            vec![6, 12]
+        );
+
+        let mut joint_v100 = vec![0.0; 6];
+        joint_v100.extend(vec![1e100; 6]);
+        let joint_w120 = vec![1e120; 12];
+        assert_eq!(
+            pelt_weighted_l2_core(&joint_v100, &joint_w120, 1e305, 2, 1).unwrap(),
+            vec![6, 12]
+        );
+
+        let zero_v = vec![0.0; 12];
+        assert_eq!(
+            pelt_weighted_l2_core(&zero_v, &joint_w120, 1e120, 2, 1).unwrap(),
+            vec![12]
+        );
+
+        let mut underflow_v = vec![0.0; 6];
+        underflow_v.extend(vec![1e170; 6]);
+        let err = pelt_weighted_l2_core(&underflow_v, &[1.0; 12], 10.0, 2, 1).unwrap_err();
+        assert!(
+            err.contains("exceed finite f64 precision"),
+            "unexpected error: {err}"
+        );
     }
 }

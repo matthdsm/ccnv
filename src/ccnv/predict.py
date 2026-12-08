@@ -555,6 +555,15 @@ def load_inputs(
             "rebuild reference with --mode prenatal or run predict with --mode germline"
         )
     if mode == "germline" and ref_meta_obj.mode == "prenatal":
+        if (
+            ref_meta_obj.prenatal is not None
+            and ref_meta_obj.prenatal.band_fisher_weights is not None
+        ):
+            raise PredictError(
+                "reference CNV branches were trained with prenatal Fisher fragment "
+                "weights and cannot be used in germline mode; rebuild a germline "
+                "reference or run with --mode prenatal"
+            )
         logger.warning(
             "reference was built in prenatal mode; "
             "prenatal models are ignored in germline mode"

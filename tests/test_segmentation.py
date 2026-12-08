@@ -8,6 +8,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
+from helpers import segment_contig
 
 import ccnv.stats.segmentation as seg_mod
 from ccnv.stats.segmentation import (
@@ -15,7 +16,6 @@ from ccnv.stats.segmentation import (
     _evaluate_integer_cn_bf,
     _PreScoredSegment,
     segment_and_score_genome,
-    segment_contig,
 )
 
 

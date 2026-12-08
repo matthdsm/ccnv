@@ -19,7 +19,7 @@ The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circul
 flowchart TB
     CLI["ccnv.cli (Typer commands)"] --> ORCH["Stage Orchestrators (extract, reference, ref_gc, ref_qc, predict)"]
     PKG["ccnv.__init__ (lazy aliases)"] --> ORCH
-    ORCH --> FEAT["ccnv.features (binning, cohort, cohort_qc, normalization, sex, prenatal, fragmentomics)"]
+    ORCH --> FEAT["ccnv.features (binning, cohort, cohort_qc, normalization, sex, prenatal, prenatal_chrx, prenatal_train, fragmentomics)"]
     ORCH --> QC["ccnv.qc (sample, reference, predict)"]
     ORCH --> REP["ccnv.report (bed, vcf, iscn, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, segmentation, prenatal_math, fragmentomics)"]
@@ -114,13 +114,17 @@ flowchart LR
     TR_MAP["tracks.load_mappability_track"] --> C_BW["_core.scan_bigwig_means"]
     TR_GC["tracks.load_gc_track"] --> C_FGC["_core.scan_fasta_gc_counts"]
     TR_GC --> PQ_RG["parquet.read_gc_track_parquet"]
-    TR_FC["tracks.read_fasta_contigs"] --> C_FC["_core.read_fasta_contigs_core"]
+    TR_VFA["tracks.validate_uncompressed_fasta / tracks.finalize_fasta_contigs"] --> TR_UNC
+    TR_FC["tracks.read_fasta_contigs"] --> TR_VFA
+    TR_FC --> C_FC["_core.read_fasta_contigs_core"]
     R_RGC["ref_gc.run_reference_gc"] --> GC_TBL["ref_gc.build_gc_track_table"]
     R_RGC --> PQ_WG["parquet.write_gc_track_parquet"]
     R_RGC --> QC_GC["qc.sample.build_ref_gc_qc_payload / qc.sample.write_qc_json"]
     R_RGC --> QC_FP
     GC_TBL --> TR_FC
+    GC_TBL --> TR_VFA
     GC_TBL --> C_FGC
+    GC_TBL --> C_FGCU["_core.scan_fasta_gc_unindexed"]
 ```
 
 ### 1.4 Reference Construction, Prenatal Fitting & Ref-QC Call DAG
@@ -131,7 +135,9 @@ flowchart LR
     R_REF --> LC["_load_cohort"]
     LC --> CH_ASM["cohort.load_and_assemble_cohort"]
     LC --> CH_FA["cohort.cohort_from_fasta"]
-    CH_ASM --> REB_BUF["rebinning.rebin_sample_buffers"]
+    CH_ASM --> PQ_PRUNE["parquet.read_pruned_cohort_sample"]
+    CH_ASM --> REB_MOM["rebinning._coarsen_moment_channels"]
+    CH_ASM --> BF_MEM["buffers.alloc_f32_matrix / buffers.close_memmap"]
     R_REF --> B_REF["reference.build_reference_table"]
     B_REF --> TR_LOAD["tracks.load_gc_track / tracks.load_mappability_track"]
     B_REF --> R_CR["_resolve_contig_roles"]
@@ -140,20 +146,27 @@ flowchart LR
     B_REF --> R_SEX["_resolve_sexes"]
     R_SEX --> SEX_INF["sex.infer_sample_sexes / sex.infer_germline_sex_2d"]
     B_REF --> PR_FIT["prenatal.fit_prenatal_models"]
+    B_REF --> PX_CAL["prenatal_chrx.calibrate_female_chrx_cov_mean"]
     B_REF --> CH_FW["cohort.build_fisher_weighted_cohort"]
-    CH_FW --> REB_MOM["rebinning._coarsen_moment_channels"]
-    PR_FIT --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
-    PR_FIT --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
-    PR_FIT --> PG_100["prenatal_grid.compute_100k_profiles"]
-    PR_FIT --> PG_MSY["prenatal_grid.shrink_msy_bin_yield / prenatal_grid.estimate_msy_bio_dispersion"]
-    PR_FIT --> PM_FFY["prenatal_math.fit_poisson_msy_ffy / prenatal_math.fit_forward_ffx_model"]
-    PR_FIT --> REG_LOG["regression.fit_logit_linear_ensemble"]
+    CH_FW --> REB_MOM
+    CH_FW --> BF_MEM
+    CH_FW --> ST_BWS["stats.fragmentomics.compute_band_weighted_sums"]
+    PR_FIT --> PR_TRN["prenatal_train._fit_chry_ffy_stage / prenatal_train._fit_auto_ffa_stage / prenatal_train._fit_frag_size_stage"]
+    PR_TRN --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
+    PR_TRN --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
+    PR_TRN --> PG_100["prenatal_grid.compute_100k_profiles"]
+    PR_TRN --> PX_MASK["prenatal_chrx.build_100k_chrx_usable_mask_from_cohort"]
+    PR_TRN --> PG_MSY["prenatal_grid.shrink_msy_bin_yield / prenatal_grid.estimate_msy_bio_dispersion"]
+    PR_TRN --> PM_FFY["prenatal_math.fit_poisson_msy_ffy / prenatal_math.fit_forward_ffx_model"]
+    PR_TRN --> REG_LOG["regression.fit_logit_linear_ensemble"]
     B_REF --> FIT_BR["_fit_cnv_branches"]
     FIT_BR --> BR_FIT["_fit_branch"]
     BR_FIT --> SB_EST["superblocks.estimate_superblock_scales"]
     BR_FIT --> REG_POI["regression.fit_poisson_covariate_trends"]
+    REG_POI --> BF_MEM
     BR_FIT --> PCA_FIT["pca.fit_whitened_pca"]
     BR_FIT --> NBR_FIT["neighbors.fit_prototype_graph / neighbors.calibrate_prototype_dispersion"]
+    NBR_FIT --> BF_MEM
     B_REF --> BF_ASM["buffers.assemble_reference_table"]
     R_REF --> PQ_WR["parquet.write_reference_parquet"]
     R_REF --> QC_R["qc.reference.run_reference_qc_on_table"]
@@ -175,7 +188,8 @@ flowchart LR
     R_PRD --> PR_INF["prenatal.predict_prenatal"]
     PR_INF --> PM_SCA["prenatal_math.classify_sca_ray_4d / prenatal_math.classify_twin_pregnancy / prenatal_math.effective_ffa_sigma / prenatal_math.fuse_active_fetal_fraction_student_t4"]
     PR_INF --> FG_KL["stats.fragmentomics.predict_ff_kl_deconvolution / stats.fragmentomics.predict_ff_fragmentomics"]
-    PR_INF --> PG_5K["prenatal_grid.prepare_5k_msy_sample / prenatal_grid.compute_5k_msy_exposure / prenatal_grid.compute_covariate_chrx_ratio"]
+    PR_INF --> PG_5K["prenatal_grid.prepare_5k_msy_sample / prenatal_grid.compute_5k_msy_exposure"]
+    PR_INF --> PX_INF["prenatal_chrx.compute_covariate_chrx_ratio / prenatal_chrx.build_100k_chrx_usable_mask_from_ref"]
     R_PRD --> N_ONCE["_normalize_branches_once"]
     N_ONCE --> B_BM["predict.build_branch_model"]
     B_BM --> N_BM["normalization.build_branch_model_from_tables"]
@@ -190,10 +204,10 @@ flowchart LR
     PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
     R_PRD --> S_C["predict.segment_and_call"]
     S_C --> R_PCR["_common.partition_contig_runs"]
+    R_PCR --> DOM_RUN["domain.iter_contig_runs / domain.contig_run_slices"]
     S_C --> SEG_GEN["segmentation.segment_and_score_genome"]
     SEG_GEN --> SEG_PRE["_segment_and_prescore_contig"]
     SEG_PRE --> SEG_BP["_find_breakpoints"]
-    SEG_CTG["segmentation.segment_contig"] --> SEG_BP
     SEG_BP --> C_PELT["_core.pelt_weighted_l2"]
     R_PRD --> PO_ANN["prenatal_origin.annotate_sample_prenatal_segments"]
     PO_ANN --> PO_LOD["prenatal_origin.annotate_prenatal_origin_and_lod"]

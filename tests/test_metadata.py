@@ -613,6 +613,31 @@ class TestMetadataContracts(unittest.TestCase):
                 [(f"scaf_{i}", 1_000) for i in range(32_769)], all_contigs=True
             )
 
+    def test_prenatal_metadata_female_chrx_cov_mean_roundtrip_and_validation(
+        self,
+    ) -> None:
+        base = make_prenatal_metadata()
+        self.assertIsNone(getattr(base, "female_chrx_cov_mean", None))
+
+        payload = base.to_dict()
+        payload["female_chrx_cov_mean"] = 0.94
+        calibrated = PrenatalModelMetadata.from_dict(payload)
+        self.assertAlmostEqual(
+            float(getattr(calibrated, "female_chrx_cov_mean", 0.0) or 0.0), 0.94
+        )
+        self.assertEqual(PrenatalModelMetadata.decode(calibrated.encode()), calibrated)
+
+        legacy_payload = calibrated.to_dict()
+        legacy_payload.pop("female_chrx_cov_mean", None)
+        legacy = PrenatalModelMetadata.from_dict(legacy_payload)
+        self.assertIsNone(getattr(legacy, "female_chrx_cov_mean", "missing"))
+
+        for invalid_val in (0.0, -0.25, float("nan"), float("inf")):
+            bad_payload = base.to_dict()
+            bad_payload["female_chrx_cov_mean"] = invalid_val
+            with self.assertRaises(ValueError):
+                PrenatalModelMetadata.from_dict(bad_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

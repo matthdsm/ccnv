@@ -5,11 +5,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from ccnv.models.exceptions import ExtractError
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
 MAX_SCHEMA_CONTIGS: Final[int] = 32_768
 MAX_SCHEMA_COORD: Final[int] = 4_294_967_295
@@ -156,6 +161,35 @@ def select_layout(
     return selected
 
 
+def iter_contig_runs(
+    contigs: Sequence[str] | NDArray[np.str_],
+) -> list[tuple[str, int, int]]:
+    """Identify contiguous ``(contig, start_idx, end_idx)`` runs in a contig sequence."""
+
+    if len(contigs) == 0:
+        return []
+    tolist_fn = getattr(contigs, "tolist", None)
+    items: Iterable[object] = tolist_fn() if callable(tolist_fn) else contigs
+    runs: list[tuple[str, int, int]] = []
+    pos = 0
+    for raw_name, group in groupby(items):
+        end_pos = pos + len(list(group))
+        runs.append((str(raw_name), pos, end_pos))
+        pos = end_pos
+    return runs
+
+
+def contig_run_slices(
+    contigs: Sequence[str] | NDArray[np.str_],
+) -> dict[str, list[tuple[int, int]]]:
+    """Group contiguous ``(start_idx, end_idx)`` index slices by contig name."""
+
+    grouped: dict[str, list[tuple[int, int]]] = {}
+    for name, lo, hi in iter_contig_runs(contigs):
+        grouped.setdefault(name, []).append((lo, hi))
+    return grouped
+
+
 __all__ = [
     "MAX_SCHEMA_CONTIGS",
     "MAX_SCHEMA_COORD",
@@ -163,8 +197,10 @@ __all__ = [
     "Cytoband",
     "GeneInterval",
     "SamplesheetEntry",
+    "contig_run_slices",
     "is_autosome_name",
     "is_canonical_contig",
+    "iter_contig_runs",
     "natural_sort_key",
     "normalize_chr",
     "select_layout",

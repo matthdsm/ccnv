@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import gzip
 import importlib.resources
@@ -16,7 +15,6 @@ from types import MappingProxyType
 from typing import Final, overload
 
 import numpy as np
-import polars as pl
 import pyarrow as pa
 from numpy.typing import NDArray
 
@@ -36,6 +34,7 @@ from ccnv.models import (
     SchemaError,
     fixed_size_list_to_numpy,
     is_canonical_contig,
+    iter_contig_runs,
     natural_sort_key,
     select_layout,
 )
@@ -45,11 +44,13 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "BUNDLED_HG38_CYTOBANDS_RESOURCE",
     "counts_to_gc_arrays",
+    "finalize_fasta_contigs",
     "load_cytobands_track",
     "load_default_cytobands_track",
     "load_gc_track",
     "load_mappability_track",
     "read_fasta_contigs",
+    "validate_uncompressed_fasta",
 ]
 
 BUNDLED_HG38_CYTOBANDS_RESOURCE: Final[str] = "cytoBand_hg38.gz"
@@ -186,22 +187,12 @@ def _extract_contig_grid(
     if n == 0:
         return [], 1, []
 
-    runs: list[tuple[str, int, int]] = []
+    runs = iter_contig_runs(contigs)
     seen_contigs: set[str] = set()
-    run_start = 0
-    prev = str(contigs[0])
-    for idx in range(1, n):
-        cur = str(contigs[idx])
-        if cur != prev:
-            if prev in seen_contigs:
-                raise CovariateError(f"non-contiguous contig run on contig {prev}")
-            seen_contigs.add(prev)
-            runs.append((prev, run_start, idx))
-            prev = cur
-            run_start = idx
-    if prev in seen_contigs:
-        raise CovariateError(f"non-contiguous contig run on contig {prev}")
-    runs.append((prev, run_start, n))
+    for cname, _, _ in runs:
+        if cname in seen_contigs:
+            raise CovariateError(f"non-contiguous contig run on contig {cname}")
+        seen_contigs.add(cname)
 
     for cname, s_idx, e_idx in runs:
         c_starts = starts[s_idx:e_idx]
@@ -566,78 +557,63 @@ def _load_bed_gc(
     if starts.size == 0:
         return np.empty(0, dtype=np.float64)
 
+    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    checked_header = False
+    raw_by_contig: dict[str, tuple[list[int], list[int], list[float]]] = {}
     try:
         with (
-            gzip.open(resolved, "rb")
-            if resolved.suffix.lower() in {".bgz", ".bgzf"}
-            else contextlib.nullcontext(resolved)
-        ) as csv_source:
-            df = pl.read_csv(
-                csv_source,
-                has_header=False,
-                separator="\x00",
-                quote_char=None,
-                comment_prefix="#",
-                infer_schema=False,
-            )
-    except pl.exceptions.NoDataError:
-        df = pl.DataFrame()
-    except (OSError, EOFError, zlib.error, pl.exceptions.PolarsError) as error:
+            gzip.open(resolved, "rt", encoding="utf-8")
+            if is_gz
+            else resolved.open("rt", encoding="utf-8")
+        ) as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if (
+                    not line
+                    or line in ("track", "browser")
+                    or line.startswith(
+                        ("#", "track ", "track\t", "browser ", "browser\t")
+                    )
+                ):
+                    continue
+                parts = line.split()
+                if len(parts) < 4:
+                    raise CovariateError(f"{resolved}: expected at least 4 columns")
+                if not checked_header:
+                    checked_header = True
+                    if not parts[1].lstrip("-").isdigit():
+                        continue
+                try:
+                    s_val = int(parts[1])
+                    e_val = int(parts[2])
+                    gc_val = float(parts[3])
+                except ValueError as error:
+                    raise CovariateError(
+                        f"{resolved}: invalid numeric coordinate or GC value"
+                    ) from error
+                s_list, e_list, v_list = raw_by_contig.setdefault(
+                    parts[0], ([], [], [])
+                )
+                s_list.append(s_val)
+                e_list.append(e_val)
+                v_list.append(gc_val)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as error:
         raise CovariateError(f"failed to read GC track {resolved}: {error}") from error
 
-    if df.height > 0:
-        col0 = df.columns[0]
-        df = df.select(pl.col(col0).str.strip_chars().alias("line")).filter(
-            pl.col("line").is_not_null()
-            & (pl.col("line").str.len_bytes() > 0)
-            & ~pl.col("line").str.starts_with("#")
-            & ~pl.col("line").str.starts_with("track")
-            & ~pl.col("line").str.starts_with("browser")
-        )
-        if df.height > 0:
-            df = df.select(
-                pl.col("line")
-                .str.replace_all(r"\s+", "\t")
-                .str.split_exact("\t", 3)
-                .struct.rename_fields(["contig", "start_s", "end_s", "val_s"])
-                .alias("_parts")
-            ).unnest("_parts")
-
-            first_s = df.item(0, "start_s")
-            first_v = df.item(0, "val_s")
-            if (
-                isinstance(first_s, str)
-                and isinstance(first_v, str)
-                and not first_s.lstrip("-").isdigit()
-            ):
-                df = df.slice(1)
-
-        if df.height > 0:
-            if (
-                df.select(
-                    pl.any_horizontal(pl.col("start_s", "end_s", "val_s").is_null())
-                )
-                .to_series()
-                .any()
-            ):
-                raise CovariateError(f"{resolved}: expected at least 4 columns")
-            try:
-                df = df.select(
-                    pl.col("contig"),
-                    pl.col("start_s").cast(pl.Int64, strict=True).alias("start"),
-                    pl.col("end_s").cast(pl.Int64, strict=True).alias("end"),
-                    pl.col("val_s").cast(pl.Float64, strict=True).alias("val"),
-                )
-            except pl.exceptions.PolarsError as error:
-                raise CovariateError(
-                    f"{resolved}: invalid numeric coordinate or GC value"
-                ) from error
-
-    by_contig: dict[str, pl.DataFrame] = {}
-    if df.height > 0 and "start" in df.columns:
-        for key, part in df.partition_by("contig", as_dict=True).items():
-            contig_key = str(key[0]) if isinstance(key, tuple) else str(key)
-            by_contig[contig_key] = part
+    by_contig: dict[
+        str, tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]
+    ] = {}
+    try:
+        for contig_key, (s_list, e_list, v_list) in raw_by_contig.items():
+            by_contig[contig_key] = (
+                np.asarray(s_list, dtype=np.int64),
+                np.asarray(e_list, dtype=np.int64),
+                np.asarray(v_list, dtype=np.float64),
+            )
+    except OverflowError as error:
+        raise CovariateError(
+            f"{resolved}: invalid numeric coordinate or GC value"
+        ) from error
 
     lookup = ContigLookup.from_names(by_contig.keys())
     contig_arr = np.asarray(contigs, dtype=object)
@@ -650,13 +626,13 @@ def _load_bed_gc(
             continue
         matched_any = True
         mask = contig_arr == contig
-        part = by_contig[bed_contig]
+        iv_starts, iv_ends, iv_vals = by_contig[bed_contig]
         out[mask] = _bin_weighted_mean(
             starts[mask],
             ends[mask],
-            part["start"].to_numpy(),
-            part["end"].to_numpy(),
-            part["val"].to_numpy(),
+            iv_starts,
+            iv_ends,
+            iv_vals,
         )
 
     if not matched_any:
@@ -664,47 +640,62 @@ def _load_bed_gc(
     return out
 
 
+_GC_EXT_KINDS: Final[dict[str, str]] = {
+    **dict.fromkeys(_CCNV_SUFFIXES, "ccnv"),
+    **dict.fromkeys(_FASTA_SUFFIXES, "fasta"),
+    **dict.fromkeys(_BIGWIG_SUFFIXES, "bigwig"),
+    **dict.fromkeys(_BED_SUFFIXES, "bed"),
+}
+_UNSUPPORTED_GC_EXT_MSG: Final[str] = (
+    "unsupported GC track extension for {path}; expected ccnv GC track "
+    "(.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+)
+_COMPRESSED_GC_ERRS: Final[dict[str, str]] = {
+    "fasta": "compressed FASTA GC track {path} is not supported; decompress first or pass a BED.gz/BigWig track",
+    "bigwig": "compressed BigWig GC track {path} is not supported; decompress first",
+    "ccnv": "compressed ccnv GC track {path} is not supported; pass the uncompressed .gc.ccnv Parquet file directly",
+}
+
+
+def _classify_suffixes(sfx: list[str], path: Path) -> str | None:
+    if not sfx or sfx[-1] == ".dat":
+        return None
+    if sfx[-1] in _GZ_SUFFIXES:
+        inner = _GC_EXT_KINDS.get(sfx[-2] if len(sfx) >= 2 else "")
+        if inner == "bed":
+            return "bed"
+        raise CovariateError(
+            _COMPRESSED_GC_ERRS.get(inner or "", _UNSUPPORTED_GC_EXT_MSG).format(
+                path=path
+            )
+        )
+    if (kind := _GC_EXT_KINDS.get(sfx[-1])) is not None:
+        return kind
+    raise CovariateError(_UNSUPPORTED_GC_EXT_MSG.format(path=path))
+
+
 def _classify_gc_source(path: Path) -> str:
     """Identify whether a GC track path is ccnv Parquet, FASTA, BigWig, or BED/TSV."""
-    suffixes = [s.lower() for s in path.suffixes]
-    if not suffixes:
-        return "bed"
-    if suffixes[-1] in _GZ_SUFFIXES:
-        if len(suffixes) >= 2 and suffixes[-2] in _BED_SUFFIXES:
-            return "bed"
-        if len(suffixes) >= 2 and suffixes[-2] in _FASTA_SUFFIXES:
-            raise CovariateError(
-                f"compressed FASTA GC track {path} is not supported; "
-                "decompress first or pass a BED.gz/BigWig track"
-            )
-        if len(suffixes) >= 2 and suffixes[-2] in _BIGWIG_SUFFIXES:
-            raise CovariateError(
-                f"compressed BigWig GC track {path} is not supported; decompress first"
-            )
-        if len(suffixes) >= 2 and suffixes[-2] in _CCNV_SUFFIXES:
-            raise CovariateError(
-                f"compressed ccnv GC track {path} is not supported; "
-                "pass the uncompressed .gc.ccnv Parquet file directly"
-            )
-        raise CovariateError(
-            f"unsupported GC track extension for {path}; "
-            "expected ccnv GC track (.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), "
-            "BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+    expanded = path.expanduser()
+    exp_sfx = [s.lower() for s in expanded.suffixes]
+    kind = _classify_suffixes(exp_sfx, path)
+    if kind is None and expanded.is_symlink():
+        kind = _classify_suffixes(
+            [s.lower() for s in expanded.resolve().suffixes], path
         )
-    effective = suffixes[-1]
-    if effective in _CCNV_SUFFIXES:
-        return "ccnv"
-    if effective in _FASTA_SUFFIXES:
-        return "fasta"
-    if effective in _BIGWIG_SUFFIXES:
-        return "bigwig"
-    if effective in _BED_SUFFIXES:
+    if kind is not None:
+        return kind
+    if expanded.is_file():
+        with expanded.open("rb") as fh:
+            head = fh.read(4)
+        if head == b"PAR1":
+            return "ccnv"
+        if head in (b"\x26\xfc\x8f\x88", b"\x88\x8f\xfc\x26"):
+            return "bigwig"
+        return "fasta" if head.startswith(b">") else "bed"
+    if not exp_sfx:
         return "bed"
-    raise CovariateError(
-        f"unsupported GC track extension for {path}; "
-        "expected ccnv GC track (.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), "
-        "BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
-    )
+    raise CovariateError(_UNSUPPORTED_GC_EXT_MSG.format(path=path))
 
 
 def load_gc_track(
@@ -729,12 +720,13 @@ def load_gc_track(
 
     finite = np.isfinite(gc)
     if np.any(finite):
-        finite_vals = gc[finite]
-        if 1.0 < float(np.median(finite_vals)) and float(np.max(finite_vals)) <= 100.0:
-            gc[finite] = finite_vals / 100.0
-            finite_vals = gc[finite]
+        fv = gc[finite]
+        if 1.0 < float(np.median(fv)) and float(np.max(fv)) <= 100.0 + 1e-5:
+            fv = fv / 100.0
+        fv = np.where((fv >= -1e-5) & (fv <= 1.0 + 1e-5), np.clip(fv, 0.0, 1.0), fv)
+        gc[finite] = fv
         invalid_range = np.zeros(gc.shape, dtype=np.bool_)
-        invalid_range[finite] = (finite_vals < 0.0) | (finite_vals > 1.0)
+        invalid_range[finite] = (fv < 0.0) | (fv > 1.0)
         gc[invalid_range] = np.nan
         n_mask |= invalid_range
 
@@ -915,13 +907,9 @@ def load_default_cytobands_track(
     )
 
 
-def read_fasta_contigs(
-    fasta_path: Path | str,
-    *,
-    all_contigs: bool = False,
-) -> dict[str, int]:
-    """Read contig names and lengths from a FASTA file and select canonical layout."""
-    fasta = _ensure_uncompressed_file(
+def validate_uncompressed_fasta(fasta_path: Path | str) -> Path:
+    """Validate that ``fasta_path`` exists and is not gzip-compressed."""
+    return _ensure_uncompressed_file(
         fasta_path,
         compressed_msg=(
             f"compressed FASTA {fasta_path} is not supported; decompress first"
@@ -929,23 +917,42 @@ def read_fasta_contigs(
         missing_msg="FASTA not found: {path}",
         missing_exc=ReferenceError,
     )
+
+
+def finalize_fasta_contigs(
+    pairs: Sequence[tuple[str, int]],
+    fasta_label: Path | str,
+    *,
+    all_contigs: bool = False,
+) -> dict[str, int]:
+    """Validate raw FASTA ``(contig, length)`` pairs and select target layout."""
+    if not pairs:
+        raise ReferenceError(f"{fasta_label} declares no contigs")
+    if any(length <= 0 for _, length in pairs):
+        raise ReferenceError(f"{fasta_label} contains non-positive contig lengths")
+    if len({name for name, _ in pairs}) != len(pairs):
+        raise ReferenceError(f"{fasta_label} declares duplicate contig names")
+    try:
+        selected = select_layout(pairs, all_contigs=all_contigs)
+    except ExtractError as error:
+        raise CovariateError(f"{fasta_label}: {error}") from error
+    if not selected:
+        raise ReferenceError(
+            f"{fasta_label} declares no canonical chromosomes; "
+            "pass --all-contigs to include every contig"
+        )
+    return dict(selected)
+
+
+def read_fasta_contigs(
+    fasta_path: Path | str,
+    *,
+    all_contigs: bool = False,
+) -> dict[str, int]:
+    """Read contig names and lengths from a FASTA file and select canonical layout."""
+    fasta = validate_uncompressed_fasta(fasta_path)
     try:
         pairs = read_fasta_contigs_core(str(fasta))
     except (CovariateError, OSError) as error:
         raise ReferenceError(f"failed to read FASTA {fasta}: {error}") from error
-    if not pairs:
-        raise ReferenceError(f"{fasta} declares no contigs")
-    if any(length <= 0 for _, length in pairs):
-        raise ReferenceError(f"{fasta} contains non-positive contig lengths")
-    if len({name for name, _ in pairs}) != len(pairs):
-        raise ReferenceError(f"{fasta} declares duplicate contig names")
-    try:
-        selected = select_layout(pairs, all_contigs=all_contigs)
-    except ExtractError as error:
-        raise CovariateError(f"{fasta}: {error}") from error
-    if not selected:
-        raise ReferenceError(
-            f"{fasta} declares no canonical chromosomes; "
-            "pass --all-contigs to include every contig"
-        )
-    return dict(selected)
+    return finalize_fasta_contigs(pairs, fasta, all_contigs=all_contigs)

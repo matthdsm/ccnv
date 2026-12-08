@@ -701,8 +701,9 @@ class TestEndToEndCovariatePipeline(unittest.TestCase):
                 )
 
             varied_dist = np.linspace(
-                0.05, 2.0, flat_model.counts.size, dtype=np.float32
+                0.05, 1.0, flat_model.counts.size, dtype=np.float32
             )
+            varied_dist[-1] = np.float32(10.0)
             flat_model_varied = replace(
                 flat_model, mean_distance=varied_dist, is_flat=True
             )

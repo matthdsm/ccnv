@@ -763,6 +763,16 @@ class TestSchemaContracts(unittest.TestCase):
         with self.assertRaises(M.SchemaError):
             fit_bad.to_table()
 
+    def test_validate_reference_table_rejects_zero_rows_when_check_rows_true(
+        self,
+    ) -> None:
+        empty_tbl = _make_valid_reference_table(2, 0, pca_rank=1).slice(0, 0)
+        self.assertEqual(empty_tbl.num_rows, 0)
+        ref_meta = M.validate_reference_table(empty_tbl, check_rows=False)
+        self.assertEqual(ref_meta.bin_size, 5_000)
+        with self.assertRaisesRegex(M.SchemaError, "zero rows"):
+            M.validate_reference_table(empty_tbl, check_rows=True)
+
 
 if __name__ == "__main__":
     unittest.main()

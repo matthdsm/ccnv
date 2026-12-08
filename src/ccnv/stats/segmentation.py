@@ -55,7 +55,6 @@ __all__ = [
     "estimate_dyadic_inflation",
     "interpolate_dyadic_inflation",
     "segment_and_score_genome",
-    "segment_contig",
 ]
 
 
@@ -329,75 +328,6 @@ def _reduce_segment_means(
     return clean_w, seg_w, seg_u, seg_means
 
 
-def segment_contig(
-    *,
-    contig: str,
-    starts: ArrayLike,
-    ends: ArrayLike,
-    ratios: ArrayLike,
-    weights: ArrayLike,
-    contig_length: int,
-    penalty: float | None = None,
-    sensitivity: float = 1.0,
-    kappa_local: float = 1.0,
-    min_size: int = 2,
-    jump: int = 1,
-    max_blacklist_gap: int = DEFAULT_MAX_BLACKLIST_GAP,
-) -> tuple[SegmentResult, ...]:
-    """Segment one contig using weighted L2 PELT with usable-bin compaction."""
-    start_array, end_array, ratio_array, weight_array = _validate_inputs(
-        contig=contig,
-        starts=starts,
-        ends=ends,
-        ratios=ratios,
-        weights=weights,
-        contig_length=contig_length,
-        penalty=penalty,
-        sensitivity=sensitivity,
-        kappa_local=kappa_local,
-        min_size=min_size,
-        jump=jump,
-        max_blacklist_gap=max_blacklist_gap,
-    )
-    usable = np.isfinite(ratio_array) & np.isfinite(weight_array) & (weight_array > 0.0)
-    s_bins, e_bins = _segment_bin_spans(
-        start_array,
-        end_array,
-        ratio_array,
-        weight_array,
-        usable,
-        penalty=penalty,
-        sensitivity=sensitivity,
-        kappa_local=kappa_local,
-        min_size=min_size,
-        jump=jump,
-        max_blacklist_gap=max_blacklist_gap,
-    )
-    if s_bins.size == 0:
-        return ()
-
-    _, seg_w, seg_u, seg_means = _reduce_segment_means(
-        ratio_array, weight_array, usable, s_bins, e_bins
-    )
-
-    return tuple(
-        SegmentResult(
-            contig=contig,
-            start=int(start_array[s_i]),
-            end=int(end_array[e_i - 1]),
-            ratio=float(mean_i),
-            zscore=0.0,
-            weight=float(w_i),
-            bin_count=int(u_i),
-            call=None,
-        )
-        for s_i, e_i, mean_i, w_i, u_i in zip(
-            s_bins, e_bins, seg_means, seg_w, seg_u, strict=True
-        )
-        if u_i > 0
-    )
-
-
 def _evaluate_integer_cn_bf(
     *,
     seg_ratio: float,
@@ -424,7 +354,7 @@ def _evaluate_integer_cn_bf(
         fetal_lam = max(lam_eff - bg_clean, 0.0)
         for k in alt_states:
             mu_k = max(
-                0.001,
+                1e-12 * lam_eff,
                 max(bg_clean, 0.01 * lam_eff)
                 if k == 0
                 else bg_clean + (float(k) / float(baseline_ploidy)) * fetal_lam,
@@ -434,13 +364,13 @@ def _evaluate_integer_cn_bf(
                 ll_diff = term_c - (mu_k - lam_eff)
             else:
                 r_nb = 1.0 / nb_alpha
+                log_r_ratio = math.log1p((lam_eff - mu_k) / (mu_k + r_nb))
                 term_c = (
-                    c_eff
-                    * math.log((mu_k * (lam_eff + r_nb)) / (lam_eff * (mu_k + r_nb)))
+                    c_eff * (math.log(mu_k / lam_eff) + log_r_ratio)
                     if c_eff > 0.0
                     else 0.0
                 )
-                ll_diff = term_c + r_nb * math.log((lam_eff + r_nb) / (mu_k + r_nb))
+                ll_diff = term_c + r_nb * log_r_ratio
             if ll_diff > best_raw_diff:
                 best_raw_diff = ll_diff
                 best_alt_k = k

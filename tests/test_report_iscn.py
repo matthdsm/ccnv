@@ -18,6 +18,7 @@ from ccnv.report import (
     build_vcf_header,
     format_iscn_notation,
     infer_contig_ploidies,
+    infer_segment_ploidies,
     render_genome_plot,
     resolve_cytoband_bounds,
     write_outputs,
@@ -741,6 +742,46 @@ class TestIscnNotation(unittest.TestCase):
         self.assertIn("seq[GRCh38] Xp22.33(10000001_20000000)x1~2", tbody)
         # Midpoint mosaic_fraction=0.125 under custom thresholds -> half-up x3[0.13]
         self.assertIn("seq[GRCh38] Xp22.33(20000001_30000000)x3[0.13]", tbody)
+
+    def test_chry_sca_discordant_retains_haploid_baseline_ploidy(self) -> None:
+        cytobands = (Cytoband("chrY", 0, 10_000_000, "q11.22", "gpos50"),)
+        bins_y = (
+            make_bin_result(
+                "prenatal_ffy", ("chrY",), [0], [10_000_000], [-0.5], [-4.5]
+            ),
+        )
+        seg_y_loss = replace(
+            SegmentResult("chrY", 0, 10_000_000, -0.5, -4.5, 1.0, 200, "loss"),
+            copy_number=None,
+            discordant=True,
+            discordance_reason="SCA_DISCORDANT",
+        )
+        seg_y_gain = replace(
+            SegmentResult("chrY", 0, 10_000_000, 0.4, 5.2, 1.0, 200, "gain"),
+            copy_number=None,
+            discordant=True,
+            discordance_reason="SCA_DISCORDANT",
+        )
+        ploidies_with_bins = infer_segment_ploidies(bins_y, (seg_y_loss, seg_y_gain))
+        self.assertEqual(ploidies_with_bins, (1, 1))
+        ann = annotate_segments_iscn(
+            (seg_y_loss, seg_y_gain),
+            cytobands,
+            genome_build="GRCh38",
+            segment_ploidies=ploidies_with_bins,
+        )
+        self.assertEqual(ann[0].iscn, "seq[GRCh38] Yq11.22(1_10000000)x0~1")
+        self.assertEqual(ann[1].iscn, "seq[GRCh38] Yq11.22(1_10000000)x1~2")
+
+        ploidies_without_bins = infer_segment_ploidies((), (seg_y_loss, seg_y_gain))
+        self.assertEqual(ploidies_without_bins, (1, 1))
+        ann_fallback = annotate_segments_iscn(
+            (seg_y_loss, seg_y_gain),
+            cytobands,
+            genome_build="GRCh38",
+        )
+        self.assertEqual(ann_fallback[0].iscn, "seq[GRCh38] Yq11.22(1_10000000)x0~1")
+        self.assertEqual(ann_fallback[1].iscn, "seq[GRCh38] Yq11.22(1_10000000)x1~2")
 
 
 if __name__ == "__main__":

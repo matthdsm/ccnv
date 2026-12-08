@@ -169,6 +169,59 @@ class TestCustomGeneTrackLoader(unittest.TestCase):
             with self.assertRaisesRegex(CovariateError, "failed to read genes"):
                 load_genes_track(corrupt_gz, {"chr1": 100_000})
 
+    def test_gtf_merges_exon_only_genes_without_phantom_refseq_transcript_names(
+        self,
+    ) -> None:
+        contig_lengths = {"chr17": 83_257_441}
+        rows = [
+            "chr17\tRefSeq\tmRNA\t43044295\t43125364\t.\t-\t.\tID=rna-NM_007294.4;Parent=gene-BRCA1;Name=NM_007294.4;gene=BRCA1;gbkey=mRNA",
+            "chr17\tRefSeq\tCDS\t43045678\t43124096\t.\t-\t0\tID=cds-NP_009225.1;Parent=rna-NM_007294.4;Name=NP_009225.1;gene=BRCA1;gbkey=CDS",
+            "chr17\tRefSeq\tgene\t43044295\t43125483\t.\t-\t.\tID=gene-BRCA1;Name=BRCA1;gene=BRCA1;gbkey=Gene",
+            "chrUn\tRefSeq\tgene\t100\t900\t.\t+\t.\tID=gene-LOC1;Name=LOC1;gene=LOC1",
+            "chr17\tRefSeq\texon\t7668421\t7669690\t.\t-\t.\tID=exon-NM_000546.6-1;Name=NM_000546.6;gene=TP53",
+            "chr17\tRefSeq\texon\t7687377\t7687490\t.\t-\t.\tID=exon-NM_000546.6-2;Name=NM_000546.6;gene=TP53",
+        ]
+        expected = (
+            GeneInterval("chr17", 7_668_420, 7_687_490, "TP53", "-"),
+            GeneInterval("chr17", 43_044_294, 43_125_483, "BRCA1", "-"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            gff_fwd = root / "refseq_fwd.gff3"
+            gff_fwd.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            sym_dat = root / "staged_genes.dat"
+            sym_dat.symlink_to(gff_fwd)
+            gff_rev = root / "refseq_rev.gff3"
+            gff_rev.write_text("\n".join(reversed(rows)) + "\n", encoding="utf-8")
+
+            parsed_fwd = load_genes_track(gff_fwd, contig_lengths)
+            parsed_sym = load_genes_track(sym_dat, contig_lengths)
+            parsed_rev = load_genes_track(gff_rev, contig_lengths)
+
+        self.assertEqual({g.name for g in parsed_fwd}, {"BRCA1", "TP53"})
+        self.assertEqual(parsed_fwd, expected)
+        self.assertEqual(parsed_sym, expected)
+        self.assertEqual(parsed_rev, expected)
+
+    def test_refseq_gff3_starting_with_region_on_dat_file_sniffs_as_gff(self) -> None:
+        contig_lengths = {"chr17": 83_257_441}
+        dat_text = (
+            "# RefSeq header without gff-version pragma\n"
+            "chr1\tRefSeq\tregion\t1\t248956422\t.\t+\t.\tID=chr1:1..248956422;gbkey=Src;genome=chromosome\n"
+            "chr2\tRefSeq\tregion\t1\t242193529\t.\t+\t.\tID=chr2:1..242193529;gbkey=Src;genome=chromosome\n"
+            "chr17\tRefSeq\tregion\t1\t83257441\t.\t+\t.\tID=chr17:1..83257441;gbkey=Src;genome=chromosome\n"
+            "chr17\tRefSeq\tgene\t43044295\t43125483\t.\t-\t.\tID=gene-BRCA1;Name=BRCA1;gene=BRCA1\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dat_path = Path(tmpdir) / "genes.dat"
+            dat_path.write_text(dat_text, encoding="utf-8")
+            genes = load_genes_track(dat_path, contig_lengths)
+
+        self.assertEqual(
+            genes,
+            (GeneInterval("chr17", 43_044_294, 43_125_483, "BRCA1", "-"),),
+        )
+
 
 class TestBundledHg38ClinicalGenes(unittest.TestCase):
     def test_bundled_hg38_genes_match_provenance_and_auto_detect_hg38_layouts(

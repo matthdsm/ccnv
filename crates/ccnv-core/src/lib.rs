@@ -125,6 +125,7 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pelt::pelt_weighted_l2, m)?)?;
     m.add_function(wrap_pyfunction!(tracks::read_fasta_contigs_core, m)?)?;
     m.add_function(wrap_pyfunction!(tracks::scan_fasta_gc_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(tracks::scan_fasta_gc_unindexed, m)?)?;
     m.add_function(wrap_pyfunction!(tracks::scan_bigwig_means, m)?)?;
     m.add_function(wrap_pyfunction!(bgzf_index::write_bgzf_indexed, m)?)?;
     Ok(())

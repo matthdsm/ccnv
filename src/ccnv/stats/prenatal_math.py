@@ -140,6 +140,9 @@ def compute_autosomal_density(
     mappability: ArrayLike,
     gc_trend: ArrayLike,
     autosomal_mask: ArrayLike,
+    *,
+    contig_inv: NDArray[np.intp] | None = None,
+    n_contigs: int | None = None,
 ) -> float:
     """Compute all-bin chromosome-median ratio-of-sums autosomal read density."""
     c_arr = np.asarray(counts, dtype=np.float64).ravel()
@@ -150,16 +153,12 @@ def compute_autosomal_density(
     mask_arr = np.asarray(autosomal_mask, dtype=np.bool_).ravel()
 
     n = c_arr.size
-    if not (
-        chr_arr.size == n
-        and exp_arr.size == n
-        and map_arr.size == n
-        and gc_arr.size == n
-        and mask_arr.size == n
-    ):
+    if any(a.size != n for a in (chr_arr, exp_arr, map_arr, gc_arr, mask_arr)):
         raise InvalidInputError(
             "counts, contigs, exposure, mappability, gc_trend, and autosomal_mask must have equal length"
         )
+    if contig_inv is not None and contig_inv.size != n:
+        raise InvalidInputError("contig_inv length must match counts")
 
     expected_denom = exp_arr * map_arr * gc_arr
     usable = (
@@ -172,11 +171,19 @@ def compute_autosomal_density(
     if not np.any(usable):
         return 0.001
 
-    _, inv = np.unique(chr_arr[usable], return_inverse=True)
-    sum_c = np.bincount(inv, weights=c_arr[usable])
-    sum_denom = np.bincount(inv, weights=expected_denom[usable])
-    med_density = float(np.median(sum_c / sum_denom))
-    return med_density if med_density > 0.0 else 0.001
+    if contig_inv is None:
+        _, inv_u = np.unique(chr_arr[usable], return_inverse=True)
+        n_c = 0
+    else:
+        inv_u = np.asarray(contig_inv, dtype=np.intp).ravel()[usable]
+        n_c = int(n_contigs) if n_contigs is not None else int(contig_inv.max()) + 1
+    sum_c = np.bincount(inv_u, weights=c_arr[usable], minlength=n_c)
+    sum_denom = np.bincount(inv_u, weights=expected_denom[usable], minlength=n_c)
+    pos_c = sum_denom > 0.0
+    if not np.any(pos_c):
+        return 0.001
+    med = float(np.median(sum_c[pos_c] / sum_denom[pos_c]))
+    return med if med > 0.0 else 0.001
 
 
 def fit_msy_sex_mixture(

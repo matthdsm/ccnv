@@ -29,14 +29,12 @@ from ccnv.models import (
 )
 
 __all__ = [
-    "BUNDLED_HG38_GENES_PROVENANCE_RESOURCE",
     "BUNDLED_HG38_GENES_RESOURCE",
     "load_default_genes_track",
     "load_genes_track",
 ]
 
 BUNDLED_HG38_GENES_RESOURCE: Final[str] = "genes_hg38.tsv.gz"
-BUNDLED_HG38_GENES_PROVENANCE_RESOURCE: Final[str] = "genes_hg38_provenance.json"
 
 _GTF_GFF_SUFFIXES: Final[frozenset[str]] = frozenset({".gtf", ".gff", ".gff3"})
 _GENE_FEATURES: Final[frozenset[str]] = frozenset(
@@ -64,7 +62,12 @@ def _clean_gene_name(raw: str) -> str:
     return _WS_CTRL_RE.sub(" ", raw).strip()
 
 
-def _extract_gtf_gff_gene_name(attrs_raw: str) -> str:
+def _extract_gtf_gff_gene_name(
+    attrs_raw: str,
+    *,
+    keys: tuple[str, ...] = ("gene_name", "Name", "gene_symbol", "gene"),
+    allow_id_fallback: bool = True,
+) -> str:
     gff_kv: dict[str, str] = {}
     gtf_kv: dict[str, str] = {}
     for m in _GTF_ATTR_RE.finditer(attrs_raw):
@@ -80,13 +83,15 @@ def _extract_gtf_gff_gene_name(attrs_raw: str) -> str:
             if key:
                 gff_kv.setdefault(key, val)
 
-    for key in ("gene_name", "Name", "gene_symbol", "gene"):
+    for key in keys:
         cand = gff_kv.get(key) or gtf_kv.get(key)
         if cand:
             cleaned = _clean_gene_name(cand)
             if cleaned:
                 return cleaned
 
+    if not allow_id_fallback:
+        return ""
     fallback = gff_kv.get("ID") or gtf_kv.get("gene_id") or ""
     if fallback.startswith(("gene:", "gene-")):
         fallback = fallback[5:]
@@ -169,12 +174,31 @@ def _parse_bed_gene_lines(
     return _finalize_gene_intervals(candidates, contig_lengths)
 
 
+def _record_sub_bound(
+    bounds: dict[tuple[str, str], tuple[int, int, Strand]],
+    key: tuple[str, str],
+    start: int,
+    end: int,
+    strand: Strand,
+) -> None:
+    prev = bounds.get(key)
+    if prev is None:
+        bounds[key] = (start, end, strand)
+    else:
+        bounds[key] = (
+            min(prev[0], start),
+            max(prev[1], end),
+            prev[2] if prev[2] != "." else strand,
+        )
+
+
 def _parse_gtf_gff_gene_lines(
     lines: Iterable[str],
     contig_lengths: Mapping[str, int] | None = None,
 ) -> tuple[GeneInterval, ...]:
     gene_candidates: list[tuple[str, int, int, str, Strand]] = []
-    sub_bounds: dict[tuple[str, str], tuple[int, int, Strand]] = {}
+    sub_bounds_named: dict[tuple[str, str], tuple[int, int, Strand]] = {}
+    sub_bounds_fallback: dict[tuple[str, str], tuple[int, int, Strand]] = {}
     for raw_line in lines:
         stripped = raw_line.strip()
         if not stripped:
@@ -199,50 +223,87 @@ def _parse_gtf_gff_gene_lines(
         end = end_1b
         if end <= start:
             continue
-        name = _extract_gtf_gff_gene_name(fields[8])
-        if not name:
-            continue
         contig = fields[0].strip()
         strand = _normalize_strand(fields[6])
         if is_gene:
-            gene_candidates.append((contig, start, end, name, strand))
-        elif not gene_candidates:
-            sub_key = (contig, name)
-            prev = sub_bounds.get(sub_key)
-            if prev is None:
-                sub_bounds[sub_key] = (start, end, strand)
+            name = _extract_gtf_gff_gene_name(fields[8])
+            if name:
+                gene_candidates.append((contig, start, end, name, strand))
+        else:
+            named = _extract_gtf_gff_gene_name(
+                fields[8],
+                keys=("gene_name", "gene_symbol", "gene"),
+                allow_id_fallback=False,
+            )
+            if named:
+                _record_sub_bound(sub_bounds_named, (contig, named), start, end, strand)
             else:
-                sub_bounds[sub_key] = (
-                    min(prev[0], start),
-                    max(prev[1], end),
-                    prev[2] if prev[2] != "." else strand,
-                )
+                fb_name = _extract_gtf_gff_gene_name(fields[8], allow_id_fallback=True)
+                if fb_name:
+                    _record_sub_bound(
+                        sub_bounds_fallback, (contig, fb_name), start, end, strand
+                    )
+
+    if sub_bounds_named:
+        lookup = (
+            ContigLookup.from_names(contig_lengths.keys())
+            if contig_lengths is not None
+            else None
+        )
+        seen = {
+            ((lookup.resolve(c) or c) if lookup is not None else c, n)
+            for c, _, _, n, _ in gene_candidates
+        }
+        for (contig, name), (s, e, st) in sub_bounds_named.items():
+            key = (
+                (lookup.resolve(contig) or contig) if lookup is not None else contig,
+                name,
+            )
+            if key not in seen:
+                gene_candidates.append((contig, s, e, name, st))
 
     if gene_candidates:
         return _finalize_gene_intervals(gene_candidates, contig_lengths)
     fallback_candidates = [
-        (contig, s, e, name, st) for (contig, name), (s, e, st) in sub_bounds.items()
+        (contig, s, e, name, st)
+        for (contig, name), (s, e, st) in sub_bounds_fallback.items()
     ]
     return _finalize_gene_intervals(fallback_candidates, contig_lengths)
 
 
-def _is_gtf_or_gff_path(path: Path) -> bool:
-    suffixes = [s.lower() for s in path.suffixes]
+def _has_gtf_gff_suffix(suffixes: list[str]) -> bool:
     if suffixes and suffixes[-1] in _GZ_SUFFIXES:
         suffixes = suffixes[:-1]
     return bool(suffixes and suffixes[-1] in _GTF_GFF_SUFFIXES)
 
 
+def _is_gtf_or_gff_path(path: Path) -> bool:
+    if _has_gtf_gff_suffix([s.lower() for s in path.suffixes]):
+        return True
+    if path.is_symlink():
+        return _has_gtf_gff_suffix([s.lower() for s in path.resolve().suffixes])
+    return False
+
+
 def _looks_like_gtf_gff_line(line: str) -> bool:
     fields = line.rstrip("\r\n").split("\t")
-    if len(fields) < 9:
-        return False
-    feature = fields[2].strip().lower()
-    if feature not in _GENE_FEATURES and feature not in _SUBGENE_FEATURES:
+    if len(fields) != 9:
         return False
     if fields[6].strip() not in {"+", "-", ".", "?"}:
         return False
     return "=" in fields[8] or '"' in fields[8]
+
+
+def _looks_like_bed_line(line: str) -> bool:
+    fields = line.split("\t") if "\t" in line else line.split()
+    if not (4 <= len(fields) <= 8):
+        return False
+    try:
+        int(fields[1])
+        int(fields[2])
+    except ValueError:
+        return False
+    return True
 
 
 def load_genes_track(
@@ -262,6 +323,7 @@ def load_genes_track(
                 return _parse_gtf_gff_gene_lines(handle, contig_lengths)
             buffered: list[str] = []
             sniff_gtf = False
+            non_comment = 0
             for line in handle:
                 buffered.append(line)
                 stripped = line.strip()
@@ -270,8 +332,14 @@ def load_genes_track(
                         sniff_gtf = True
                         break
                     continue
-                sniff_gtf = _looks_like_gtf_gff_line(line)
-                break
+                if _looks_like_gtf_gff_line(line):
+                    sniff_gtf = True
+                    break
+                if _looks_like_bed_line(stripped):
+                    break
+                non_comment += 1
+                if non_comment >= 100:
+                    break
             combined = itertools.chain(buffered, handle)
             if sniff_gtf:
                 return _parse_gtf_gff_gene_lines(combined, contig_lengths)

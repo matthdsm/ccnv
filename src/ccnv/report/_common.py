@@ -1,59 +1,60 @@
-"""Shared coordinate sorting, contig chunking, DataFrame builders, and atomic BGZF writing."""
+"""Shared coordinate sorting, contig chunking, Arrow table builders, and atomic BGZF writing."""
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
 from typing import Final, Literal
 
 import numpy as np
-import polars as pl
+import pyarrow as pa
+import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from ccnv._core import write_bgzf_indexed
-from ccnv.models import BinResult, SegmentResult, natural_sort_key
+from ccnv.models import BinResult, SegmentResult, iter_contig_runs, natural_sort_key
 
 type BinResults = Sequence[BinResult]
 
 STREAM_CHUNK_ROWS: Final[int] = 65_536
-
-_FINITE_BASE_FLOAT_COLS: Final[tuple[str, ...]] = ("ratio", "zscore", "weight")
-_OPTIONAL_PRENATAL_FLOAT_COLS: Final[tuple[str, ...]] = (
-    "expected_ratio",
-    "implied_ff",
-    "frag_short_ratio",
-    "frag_llr_size",
-    "mosaic_fraction",
+_INVALID_CONTIG_RE: Final[re.Pattern[str]] = re.compile(r"[\s,><=;]")
+_BED_TEXT_TRANS: Final[dict[int, str]] = str.maketrans(
+    {"\t": " ", "\r": " ", "\n": " "}
 )
-_GERMLINE_SEGMENT_SCHEMA: Final[dict[str, pl.DataType]] = {
-    "contig": pl.String(),
-    "start": pl.Int64(),
-    "end": pl.Int64(),
-    "ratio": pl.Float64(),
-    "zscore": pl.Float64(),
-    "weight": pl.Float64(),
-    "bin_count": pl.Int64(),
-    "call": pl.String(),
-    "iscn": pl.String(),
-}
-_PRENATAL_SEGMENT_SCHEMA: Final[dict[str, pl.DataType]] = {
-    **_GERMLINE_SEGMENT_SCHEMA,
-    "expected_ratio": pl.Float64(),
-    "implied_ff": pl.Float64(),
-    "discordant": pl.Boolean(),
-    "discordance_reason": pl.String(),
-    "frag_short_ratio": pl.Float64(),
-    "frag_llr_size": pl.Float64(),
-    "origin_call": pl.String(),
-    "mosaic_fraction": pl.Float64(),
-}
-_GERMLINE_SEGMENT_GETTER: Final = attrgetter(*_GERMLINE_SEGMENT_SCHEMA.keys())
-_PRENATAL_SEGMENT_GETTER: Final = attrgetter(*_PRENATAL_SEGMENT_SCHEMA.keys())
+
+_GERMLINE_SEGMENT_FIELDS: Final[tuple[pa.Field, ...]] = (
+    pa.field("contig", pa.string()),
+    pa.field("start", pa.int64()),
+    pa.field("end", pa.int64()),
+    pa.field("ratio", pa.float64()),
+    pa.field("zscore", pa.float64()),
+    pa.field("weight", pa.float64()),
+    pa.field("bin_count", pa.int64()),
+    pa.field("call", pa.string()),
+    pa.field("iscn", pa.string()),
+)
+_GERMLINE_SEGMENT_SCHEMA: Final[pa.Schema] = pa.schema(_GERMLINE_SEGMENT_FIELDS)
+_PRENATAL_SEGMENT_SCHEMA: Final[pa.Schema] = pa.schema(
+    (
+        *_GERMLINE_SEGMENT_FIELDS,
+        pa.field("expected_ratio", pa.float64()),
+        pa.field("implied_ff", pa.float64()),
+        pa.field("discordant", pa.bool_()),
+        pa.field("discordance_reason", pa.string()),
+        pa.field("frag_short_ratio", pa.float64()),
+        pa.field("frag_llr_size", pa.float64()),
+        pa.field("origin_call", pa.string()),
+        pa.field("mosaic_fraction", pa.float64()),
+    )
+)
+_GERMLINE_SEGMENT_GETTER: Final = attrgetter(*_GERMLINE_SEGMENT_SCHEMA.names)
+_PRENATAL_SEGMENT_GETTER: Final = attrgetter(*_PRENATAL_SEGMENT_SCHEMA.names)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,22 +76,37 @@ __all__ = [
     "STREAM_CHUNK_ROWS",
     "BinResults",
     "ContigBinChunk",
-    "bin_chunk_to_dataframe",
+    "bin_chunk_to_table",
     "iter_contig_bin_chunks",
     "max_bin_end",
-    "max_df_end",
+    "max_table_end",
     "ordered_contig_names",
     "partition_contig_runs",
     "resolve_natural_contig_bounds",
-    "resolve_segments_dataframe",
-    "segments_to_dataframe",
+    "resolve_segments_table",
+    "sanitize_bed_text",
+    "segments_to_table",
     "sort_bin_result",
     "sort_bin_results",
     "sort_segments",
-    "sort_segments_dataframe",
+    "sort_segments_table",
+    "validate_contig_name",
     "validate_threads",
     "write_bgzf_atomic",
 ]
+
+
+def validate_contig_name(name: str) -> None:
+    """Validate that a contig name is non-empty and free of whitespace or VCF/BED delimiters."""
+    if not name or _INVALID_CONTIG_RE.search(name) is not None:
+        raise ValueError(
+            f"Invalid contig name {name!r}: must be non-empty and free of whitespace and ',><=;'"
+        )
+
+
+def sanitize_bed_text(val: str) -> str:
+    """Replace tabs and line breaks with single spaces for BED text fields."""
+    return val.translate(_BED_TEXT_TRANS)
 
 
 def validate_threads(threads: int) -> None:
@@ -141,16 +157,7 @@ def write_bgzf_atomic(
 
 def partition_contig_runs(contigs: Sequence[str]) -> list[tuple[str, int, int]]:
     """Identify contiguous ``(contig, start_idx, end_idx)`` runs in a contig sequence."""
-    if not contigs:
-        return []
-    runs: list[tuple[str, int, int]] = []
-    pos = 0
-    for contig_name, group in groupby(contigs):
-        run_len = len(list(group))
-        end_pos = pos + run_len
-        runs.append((contig_name, pos, end_pos))
-        pos = end_pos
-    return runs
+    return iter_contig_runs(contigs)
 
 
 def ordered_contig_names(
@@ -288,26 +295,42 @@ def iter_contig_bin_chunks(
             )
 
 
-def bin_chunk_to_dataframe(chunk: ContigBinChunk) -> pl.DataFrame:
-    """Build a Polars DataFrame from a ContigBinChunk with non-finite floats mapped to null."""
-    cols: dict[str, object] = {
-        "start": chunk.starts,
-        "end": chunk.ends,
-        "ratio": chunk.ratios,
-        "zscore": chunk.zscores,
-        "weight": chunk.weights,
-        "reference_size": chunk.reference_sizes,
-        "masked": chunk.masked,
-    }
-    if not isinstance(chunk.branch, str):
-        cols["branch"] = pl.Series("branch", chunk.branch, dtype=pl.String)
-    return pl.DataFrame(cols).with_columns(
-        pl.when(pl.col(col).is_not_null() & pl.col(col).is_finite())
-        .then(pl.col(col))
-        .otherwise(None)
-        .alias(col)
-        for col in _FINITE_BASE_FLOAT_COLS
+def _finite_f64_array(values: NDArray[np.float64]) -> pa.Array:
+    arr = np.asarray(values, dtype=np.float64)
+    return pa.array(arr, type=pa.float64(), mask=~np.isfinite(arr))
+
+
+def _finite_opt_f64_array(values: Sequence[float | None]) -> pa.Array:
+    return pa.array(
+        [float(v) if v is not None and math.isfinite(v) else None for v in values],
+        type=pa.float64(),
     )
+
+
+def bin_chunk_to_table(chunk: ContigBinChunk) -> pa.Table:
+    """Build a PyArrow Table from a ContigBinChunk with non-finite floats mapped to null."""
+    arrays: list[pa.Array] = [
+        pa.array(np.asarray(chunk.starts, dtype=np.int64), type=pa.int64()),
+        pa.array(np.asarray(chunk.ends, dtype=np.int64), type=pa.int64()),
+        _finite_f64_array(chunk.ratios),
+        _finite_f64_array(chunk.zscores),
+        _finite_f64_array(chunk.weights),
+        pa.array(np.asarray(chunk.reference_sizes, dtype=np.int64), type=pa.int64()),
+        pa.array(np.asarray(chunk.masked, dtype=np.bool_), type=pa.bool_()),
+    ]
+    fields: list[pa.Field] = [
+        pa.field("start", pa.int64()),
+        pa.field("end", pa.int64()),
+        pa.field("ratio", pa.float64()),
+        pa.field("zscore", pa.float64()),
+        pa.field("weight", pa.float64()),
+        pa.field("reference_size", pa.int64()),
+        pa.field("masked", pa.bool_()),
+    ]
+    if not isinstance(chunk.branch, str):
+        arrays.append(pa.array(chunk.branch, type=pa.string()))
+        fields.append(pa.field("branch", pa.string()))
+    return pa.Table.from_arrays(arrays, schema=pa.schema(fields))
 
 
 def sort_bin_result(result: BinResult) -> BinResult:
@@ -383,32 +406,43 @@ def sort_segments(segments: Iterable[SegmentResult]) -> tuple[SegmentResult, ...
     )
 
 
-def segments_to_dataframe(
+def segments_to_table(
     segments: Sequence[SegmentResult],
     *,
     is_prenatal: bool = False,
-) -> pl.DataFrame:
-    """Unpack SegmentResult records once into a typed Polars DataFrame with null non-finite floats."""
+) -> pa.Table:
+    """Unpack SegmentResult records once into a typed PyArrow Table with null non-finite floats."""
     schema = _PRENATAL_SEGMENT_SCHEMA if is_prenatal else _GERMLINE_SEGMENT_SCHEMA
     if not segments:
-        return pl.DataFrame(schema=schema)
+        return schema.empty_table()
 
     getter = _PRENATAL_SEGMENT_GETTER if is_prenatal else _GERMLINE_SEGMENT_GETTER
-    columns = list(zip(*map(getter, segments), strict=True))
-    df = pl.DataFrame(columns, schema=schema, orient="col")
-
-    float_cols = (
-        (*_FINITE_BASE_FLOAT_COLS, *_OPTIONAL_PRENATAL_FLOAT_COLS)
-        if is_prenatal
-        else _FINITE_BASE_FLOAT_COLS
-    )
-    return df.with_columns(
-        pl.when(pl.col(col).is_not_null() & pl.col(col).is_finite())
-        .then(pl.col(col))
-        .otherwise(None)
-        .alias(col)
-        for col in float_cols
-    )
+    cols = list(zip(*map(getter, segments), strict=True))
+    arrays: list[pa.Array] = [
+        pa.array(cols[0], type=pa.string()),
+        pa.array(cols[1], type=pa.int64()),
+        pa.array(cols[2], type=pa.int64()),
+        _finite_opt_f64_array(cols[3]),
+        _finite_opt_f64_array(cols[4]),
+        _finite_opt_f64_array(cols[5]),
+        pa.array(cols[6], type=pa.int64()),
+        pa.array(cols[7], type=pa.string()),
+        pa.array(cols[8], type=pa.string()),
+    ]
+    if is_prenatal:
+        arrays.extend(
+            [
+                _finite_opt_f64_array(cols[9]),
+                _finite_opt_f64_array(cols[10]),
+                pa.array(cols[11], type=pa.bool_()),
+                pa.array(cols[12], type=pa.string()),
+                _finite_opt_f64_array(cols[13]),
+                _finite_opt_f64_array(cols[14]),
+                pa.array(cols[15], type=pa.string()),
+                _finite_opt_f64_array(cols[16]),
+            ]
+        )
+    return pa.Table.from_arrays(arrays, schema=schema)
 
 
 def max_bin_end(results: Sequence[BinResult]) -> int:
@@ -419,11 +453,11 @@ def max_bin_end(results: Sequence[BinResult]) -> int:
     )
 
 
-def max_df_end(df: pl.DataFrame) -> int:
-    """Return the maximum integer ``end`` coordinate in a segment Polars DataFrame."""
-    if df.height == 0:
+def max_table_end(table: pa.Table) -> int:
+    """Return the maximum integer ``end`` coordinate in a segment PyArrow Table."""
+    if table.num_rows == 0:
         return 0
-    end_max = df.get_column("end").max()
+    end_max = pc.max(table.column("end")).as_py()
     return (
         int(end_max)
         if isinstance(end_max, int) and not isinstance(end_max, bool)
@@ -431,67 +465,66 @@ def max_df_end(df: pl.DataFrame) -> int:
     )
 
 
-def sort_segments_dataframe(
-    df: pl.DataFrame,
+def sort_segments_table(
+    table: pa.Table,
     contig_names: Sequence[str],
-) -> pl.DataFrame:
-    """Sort a segment Polars DataFrame by explicit contig rank, start, and end."""
-    if df.height <= 1:
-        return df
+) -> pa.Table:
+    """Sort a segment PyArrow Table by explicit contig rank, start, and end."""
+    if table.num_rows <= 1:
+        return table
     contig_rank = {c: idx for idx, c in enumerate(contig_names)}
-    contigs = df.get_column("contig").to_list()
-    if all(c in contig_rank for c in contigs):
-        ranks = np.fromiter(
-            (contig_rank[c] for c in contigs), dtype=np.int32, count=len(contigs)
-        )
-        r_diff = ranks[1:] - ranks[:-1]
-        starts = df.get_column("start").to_numpy()
-        ends = df.get_column("end").to_numpy()
-        s_diff = starts[1:] - starts[:-1]
-        same_c = r_diff == 0
-        already_sorted = (
-            not bool(np.any(r_diff < 0))
-            and not bool(np.any(same_c & (s_diff < 0)))
-            and not bool(np.any(same_c & (s_diff == 0) & (ends[1:] < ends[:-1])))
-        )
-        if already_sorted:
-            return df
-    return (
-        df.with_columns(
-            pl.col("contig")
-            .replace_strict(contig_rank, return_dtype=pl.Int32)
-            .alias("_contig_rank")
-        )
-        .sort("_contig_rank", "start", "end", maintain_order=True)
-        .drop("_contig_rank")
+    contigs = [str(c) for c in table.column("contig").to_pylist()]
+    missing = [c for c in dict.fromkeys(contigs) if c not in contig_rank]
+    if missing:
+        base = len(contig_rank)
+        for offset, c in enumerate(sorted(missing, key=natural_sort_key)):
+            contig_rank[c] = base + offset
+
+    ranks = np.fromiter(
+        (contig_rank[c] for c in contigs), dtype=np.int32, count=len(contigs)
     )
+    starts = table.column("start").combine_chunks().to_numpy(zero_copy_only=False)
+    ends = table.column("end").combine_chunks().to_numpy(zero_copy_only=False)
+    r_diff = ranks[1:] - ranks[:-1]
+    s_diff = starts[1:] - starts[:-1]
+    same_c = r_diff == 0
+    already_sorted = (
+        not bool(np.any(r_diff < 0))
+        and not bool(np.any(same_c & (s_diff < 0)))
+        and not bool(np.any(same_c & (s_diff == 0) & (ends[1:] < ends[:-1])))
+    )
+    if already_sorted:
+        return table
+    perm = np.lexsort((ends, starts, ranks))
+    return table.take(pa.array(perm, type=pa.int64()))
 
 
-def resolve_segments_dataframe(
+def resolve_segments_table(
     segments: Sequence[SegmentResult],
-    segments_df: pl.DataFrame | None,
+    segments_table: pa.Table | None,
     *,
     calls_only: bool,
     is_prenatal: bool,
     sort_natural: bool = False,
-) -> pl.DataFrame:
-    """Reuse or build a segment Polars DataFrame with optional call filtering and sorting."""
-    if segments_df is not None and (
-        not is_prenatal or "expected_ratio" in segments_df.columns
+) -> pa.Table:
+    """Reuse or build a segment PyArrow Table with optional call filtering and sorting."""
+    if segments_table is not None and (
+        not is_prenatal or "expected_ratio" in segments_table.column_names
     ):
+        call_col = segments_table.column("call")
         filtered = (
-            segments_df.filter(pl.col("call").is_not_null())
-            if calls_only and segments_df.get_column("call").null_count() > 0
-            else segments_df
+            segments_table.filter(pc.is_valid(call_col))
+            if calls_only and call_col.null_count > 0
+            else segments_table
         )
-        if sort_natural and filtered.height > 1:
+        if sort_natural and filtered.num_rows > 1:
             c_names = ordered_contig_names(
-                filtered.get_column("contig").unique(maintain_order=True).to_list()
+                dict.fromkeys(str(c) for c in filtered.column("contig").to_pylist())
             )
-            return sort_segments_dataframe(filtered, c_names)
+            return sort_segments_table(filtered, c_names)
         return filtered
     ordered: Iterable[SegmentResult] = (
         sort_segments(segments) if sort_natural else segments
     )
     items = [s for s in ordered if not calls_only or s.call is not None]
-    return segments_to_dataframe(items, is_prenatal=is_prenatal)
+    return segments_to_table(items, is_prenatal=is_prenatal)

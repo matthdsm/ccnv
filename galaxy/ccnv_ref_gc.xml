@@ -1,0 +1,86 @@
+<tool id="ccnv_ref_gc" name="ccnv ref-gc" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Pre-parse a reference FASTA into a reusable ccnv GC track Parquet</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="biotools"/>
+    <expand macro="creator"/>
+    <expand macro="requirements"/>
+    <expand macro="stdio"/>
+    <expand macro="version_command"/>
+    <command detect_errors="exit_code"><![CDATA[
+    set -e;
+    @STAGE_OPTIONAL_FASTA@
+    cmd=(
+        ccnv ref-gc reference.fa
+        --prefix out
+        --bin-size '$bin_size'
+        $all_contigs
+        --threads "\${GALAXY_SLOTS:-1}"
+        $checksum
+        --loglevel '$loglevel'
+    );
+    "\${cmd[@]}";
+    ]]></command>
+    <inputs>
+        <conditional name="fasta_cond">
+            <param name="fasta_select" type="select" label="Reference FASTA source">
+                <option value="history" selected="true">Use FASTA dataset from history</option>
+                <option value="cached">Use built-in reference genome</option>
+            </param>
+            <when value="history">
+                <param name="fasta_history" type="data" format="fasta" label="Reference FASTA" help="Uncompressed reference genome FASTA (.fa/.fasta/.fna)."/>
+            </when>
+            <when value="cached">
+                <param name="fasta_cached" type="select" label="Built-in reference genome">
+                    <options from_data_table="all_fasta"/>
+                </param>
+            </when>
+        </conditional>
+        <param argument="--bin-size" type="integer" value="5000" min="1" label="Base bin size (bp)" help="Base genomic bin width in base pairs; downstream reference and predict runs can load this exact bin size or coarsen to any integer multiple."/>
+        <param argument="--all-contigs" type="boolean" truevalue="--all-contigs" falsevalue="" checked="false" label="Scan all FASTA contigs" help="By default only canonical chromosomes (1-22, X, Y) are scanned; enable for non-human or custom assemblies."/>
+        <expand macro="checksum_param"/>
+        <expand macro="loglevel_param"/>
+    </inputs>
+    <outputs>
+        <data name="gc_track" format="parquet" from_work_dir="out.gc.ccnv" label="${tool.name} on ${on_string}: GC track Parquet (.gc.ccnv)"/>
+        <data name="qc_json" format="json" from_work_dir="out.ccnv.ref_gc_qc.json" label="${tool.name} on ${on_string}: Ref-GC QC JSON"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="2">
+            <conditional name="fasta_cond">
+                <param name="fasta_select" value="history"/>
+                <param name="fasta_history" value="reference.fa" ftype="fasta"/>
+            </conditional>
+            <param name="bin_size" value="5000"/>
+            <output name="gc_track" ftype="parquet">
+                <assert_contents>
+                    <has_size min="200"/>
+                </assert_contents>
+            </output>
+            <output name="qc_json" ftype="json">
+                <assert_contents>
+                    <has_text text="core_version"/>
+                    <has_text text="mean_gc"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help><![CDATA[
+**What it does**
+
+``ccnv ref-gc`` scans an uncompressed reference FASTA once via ``ccnv._core`` and writes a reusable Schema 2.0.0 Zstandard-compressed Apache Arrow/Parquet GC track (``<prefix>.gc.ccnv``) storing coordinate-free additive per-bin GC counts, valid-base counts, and 200 bp sliding-window GC quantile counts.
+
+Passing the resulting ``.gc.ccnv`` dataset to ``--gc`` in ``ccnv reference`` or ``ccnv predict`` avoids re-scanning the reference FASTA while supporting exact bin-size loads and integer-multiple bin coarsening.
+
+**Inputs**
+
+- **Reference FASTA**: Uncompressed reference genome from Galaxy history or a built-in ``all_fasta`` data table entry (when a ``.fai`` index is available on built-in genomes, contigs are scanned in parallel across ``GALAXY_SLOTS``).
+
+**Outputs**
+
+- **GC track Parquet (.gc.ccnv)**: Reusable pre-parsed GC and GC-quantile track for ``ccnv reference`` and ``ccnv predict``.
+- **Ref-GC QC JSON**: Structured bin-count, GC summary, and SHA-256 run-provenance report (``<prefix>.ccnv.ref_gc_qc.json``).
+    ]]></help>
+    <expand macro="citations"/>
+</tool>

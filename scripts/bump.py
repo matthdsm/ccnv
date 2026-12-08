@@ -594,7 +594,7 @@ def bump_schema(
                     and (root_p / d) not in skipped_doc_paths
                 )
                 for fname in sorted(filenames):
-                    if fname.endswith((".py", ".pyi", ".md")):
+                    if fname.endswith((".py", ".pyi", ".md", ".mmd")):
                         scan_paths.append(root_p / fname)
     galaxy_dir = repo_root / "galaxy"
     if galaxy_dir.is_dir():

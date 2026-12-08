@@ -29,7 +29,9 @@ from ccnv.features.cohort_qc import (
 )
 from ccnv.features.covariates import (
     covariate_features,
+    decode_opt_sentinel_track,
     mask_covariates,
+    table_col_np,
     validate_min_mappability,
 )
 from ccnv.features.fragmentomics import (
@@ -56,12 +58,18 @@ from ccnv.features.prenatal import (
     normalize_prenatal_chry,
     predict_prenatal,
 )
+from ccnv.features.prenatal_chrx import (
+    build_100k_chrx_usable_mask_from_cohort,
+    build_100k_chrx_usable_mask_from_ref,
+    calibrate_female_chrx_cov_mean,
+    coarsen_usable_mask_to_grid,
+    compute_covariate_chrx_ratio,
+)
 from ccnv.features.prenatal_grid import (
     col_f64,
     col_i64,
     compute_5k_msy_exposure,
     compute_100k_profiles,
-    compute_covariate_chrx_ratio,
     extract_ref_contig_roles,
     fit_sample_gc_exponent,
     prepare_5k_msy_sample,
@@ -109,10 +117,14 @@ __all__ = [
     "annotate_sample_prenatal_segments",
     "apply_prenatal_fisher_weighting",
     "bin_intervals",
+    "build_100k_chrx_usable_mask_from_cohort",
+    "build_100k_chrx_usable_mask_from_ref",
     "build_branch_model_from_tables",
     "build_coordinate_grid",
     "build_fisher_weighted_cohort",
+    "calibrate_female_chrx_cov_mean",
     "classify_segment_origin_5state",
+    "coarsen_usable_mask_to_grid",
     "cohort_from_fasta",
     "col_f64",
     "col_i64",
@@ -121,6 +133,7 @@ __all__ = [
     "compute_bin_exposure",
     "compute_covariate_chrx_ratio",
     "covariate_features",
+    "decode_opt_sentinel_track",
     "estimate_adjacent_dispersion_tau",
     "estimate_size_factors",
     "extract_ref_contig_roles",
@@ -158,6 +171,7 @@ __all__ = [
     "screen_cohort_samples",
     "shrink_kish_kappa",
     "subset_cohort",
+    "table_col_np",
     "validate_cohort",
     "validate_min_mappability",
 ]

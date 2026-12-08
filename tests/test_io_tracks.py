@@ -23,6 +23,7 @@ from ccnv._core import (
 from ccnv.features import covariates as covariates_mod
 from ccnv.features.covariates import mask_covariates, validate_min_mappability
 from ccnv.io.alignments import validate_alignment_inputs
+from ccnv.io.parquet import write_gc_track_parquet
 from ccnv.io.tracks import (
     _bin_weighted_mean,
     _load_bundled_hg38_cytobands,
@@ -34,6 +35,7 @@ from ccnv.io.tracks import (
     read_fasta_contigs,
 )
 from ccnv.models import AlignmentError, CovariateError, Cytoband
+from ccnv.ref_gc import build_gc_track_table
 from ccnv.report._common import write_bgzf_atomic
 
 
@@ -371,6 +373,54 @@ class TestTrackLoadingAndMasking(unittest.TestCase):
                     self.assertRaises(CovariateError),
                 ):
                     read_fasta_contigs(fa, all_contigs=True)
+
+    def test_load_gc_track_percentage_rounding_tolerance_and_symlink_classification(
+        self,
+    ) -> None:
+        contigs = ["chr1", "chr1", "chr1", "chr1"]
+        starts = np.array([0, 5_000, 10_000, 15_000], dtype=np.int64)
+        ends = np.array([5_000, 10_000, 15_000, 20_000], dtype=np.int64)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pct_bed = root / "pct.bed"
+            pct_bed.write_text(
+                "chr1\t0\t5000\t45.0\n"
+                "chr1\t5000\t10000\t55.0\n"
+                "chr1\t10000\t15000\t100.000005\n"
+                "chr1\t15000\t20000\t-0.0004\n",
+                encoding="utf-8",
+            )
+            gc_pct, mask_pct, q_pct = load_gc_track(pct_bed, contigs, starts, ends)
+            self.assertIsNone(q_pct)
+            np.testing.assert_allclose(gc_pct, [0.45, 0.55, 1.0, 0.0], atol=1e-7)
+            self.assertFalse(bool(np.any(mask_pct)))
+
+            fa = write_tiny_fasta(
+                root / "ref.fa", {"chr1": "GCAT" * 5_000}, index=False
+            )
+            gc_ccnv = write_gc_track_parquet(
+                build_gc_track_table(fa, bin_size=5_000), root / "track.gc.ccnv"
+            )
+            staged_sym = root / "staged_gc"
+            staged_sym.symlink_to(gc_ccnv)
+            magic_noext = root / "raw_parquet_gc"
+            magic_noext.write_bytes(gc_ccnv.read_bytes())
+            magic_dat = root / "dataset_42.dat"
+            magic_dat.write_bytes(gc_ccnv.read_bytes())
+
+            for candidate in (staged_sym, magic_noext, magic_dat):
+                gc_arr, mask_arr, q_arr = load_gc_track(
+                    candidate, contigs, starts, ends
+                )
+                np.testing.assert_allclose(gc_arr, [0.5, 0.5, 0.5, 0.5], atol=1e-6)
+                self.assertFalse(bool(np.any(mask_arr)))
+                self.assertIsNotNone(q_arr)
+
+            bad_wig = root / "track.wig"
+            bad_wig.write_bytes(b"PAR1fake")
+            for bad_path in (bad_wig, root / "missing.wig", root / "missing.dat"):
+                with self.assertRaises(CovariateError):
+                    load_gc_track(bad_path, contigs, starts, ends)
 
 
 class TestRustCoreTracksAndBgzf(unittest.TestCase):

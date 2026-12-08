@@ -317,6 +317,62 @@ class TestPoissonCovariates(unittest.TestCase):
         finally:
             warnings.filters[:] = filters_before
 
+    def test_fit_poisson_covariate_trends_spills_to_zeroed_memmap_above_budget(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        import ccnv.models as models_mod
+
+        rng = np.random.default_rng(808)
+        n_bins = 1_200
+        usable = np.ones(n_bins, dtype=np.bool_)
+        usable[:40] = False
+        usable[500:530] = False
+        usable[-25:] = False
+        gc = rng.uniform(0.32, 0.64, size=n_bins).astype(np.float32)
+        exposure = np.ones(n_bins, dtype=np.float32)
+        sf = np.array([0.85, 1.0, 1.1, 1.25], dtype=np.float64)
+        rate = 20.0 * np.exp(-5.0 * np.square(gc.astype(np.float64) - 0.45))
+        counts = rng.poisson(rate[:, np.newaxis] * sf[np.newaxis, :]).astype(np.float32)
+        basis = build_exogenous_covariate_basis(usable, bin_size=5_000, gc=gc)
+
+        dense_trends = fit_poisson_covariate_trends(
+            counts, sf, exposure, usable, basis, threads=2
+        )
+        opened_handles: list[object] = []
+        orig_tmpfile = tempfile.TemporaryFile
+
+        def spy_tmpfile(*args: object, **kwargs: object) -> object:
+            fh = orig_tmpfile(*args, **kwargs)
+            opened_handles.append(fh)
+            return fh
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch("tempfile.TemporaryFile", side_effect=spy_tmpfile):
+                spilled_trends = fit_poisson_covariate_trends(
+                    counts,
+                    sf,
+                    exposure,
+                    usable,
+                    basis,
+                    threads=2,
+                    max_batch_memory_mb=0,
+                    scratch_dir=Path(tmpdir),
+                )
+            self.assertIsInstance(spilled_trends, np.memmap)
+            self.assertTrue(spilled_trends.flags.f_contiguous)
+            np.testing.assert_array_equal(spilled_trends[~usable], 0.0)
+            np.testing.assert_allclose(
+                spilled_trends, dense_trends, rtol=1e-6, atol=1e-6
+            )
+            self.assertEqual(len(opened_handles), 1)
+            fh = opened_handles[0]
+            self.assertFalse(bool(getattr(fh, "closed", True)))
+            models_mod.close_memmap(spilled_trends)
+            self.assertTrue(bool(spilled_trends._mmap.closed))
+            self.assertTrue(bool(getattr(fh, "closed", False)))
+
 
 class TestCovariateRegression(unittest.TestCase):
     def test_poisson_covariate_trends_removes_wave_and_preserves_cnv(self) -> None:
@@ -536,6 +592,40 @@ class TestCovariateRegression(unittest.TestCase):
         y_partial[8:] = np.nan
         fit = fit_logit_linear_ensemble(x_mat, y_partial, standardize=True, seed=0)
         self.assertGreater(float(np.linalg.norm(fit.weights)), 0.05)
+
+    def test_fit_logit_linear_ensemble_compute_oof_false_matches_weights_with_1x_fit(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        import ccnv.stats.regression as reg_mod
+
+        rng = np.random.default_rng(404)
+        x_mat = rng.normal(size=(15, 4))
+        y_target = np.clip(0.14 + 0.05 * x_mat[:, 0] - 0.03 * x_mat[:, 1], 0.03, 0.35)
+
+        with patch.object(
+            reg_mod,
+            "_fit_convex_logit_pair",
+            wraps=reg_mod._fit_convex_logit_pair,
+        ) as spy_pair:
+            fit_with_oof = fit_logit_linear_ensemble(
+                x_mat, y_target, standardize=True, seed=17, compute_oof=True
+            )
+            self.assertEqual(spy_pair.call_count, 6)
+            self.assertGreater(fit_with_oof.oof_rmse, 0.0)
+
+            spy_pair.reset_mock()
+            fit_no_oof = fit_logit_linear_ensemble(
+                x_mat, y_target, standardize=True, seed=17, compute_oof=False
+            )
+            self.assertEqual(spy_pair.call_count, 1)
+            self.assertEqual(fit_no_oof.oof_rmse, 0.0)
+
+        np.testing.assert_array_equal(fit_no_oof.weights, fit_with_oof.weights)
+        self.assertEqual(fit_no_oof.intercept, fit_with_oof.intercept)
+        np.testing.assert_array_equal(fit_no_oof.feat_mean, fit_with_oof.feat_mean)
+        np.testing.assert_array_equal(fit_no_oof.feat_std, fit_with_oof.feat_std)
 
 
 if __name__ == "__main__":

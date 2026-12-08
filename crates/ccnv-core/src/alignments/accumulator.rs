@@ -222,9 +222,30 @@ pub(super) struct PreallocatedGenomeBins {
     collect_bands: bool,
 }
 
+fn checked_bin_alloc_sizes(n_bins: usize, collect_bands: bool) -> Result<usize, String> {
+    let max_bytes = isize::MAX as usize;
+    n_bins
+        .checked_mul(std::mem::size_of::<f64>())
+        .filter(|&bytes| bytes <= max_bytes)
+        .ok_or_else(|| "bin buffer size overflow".to_owned())?;
+    if collect_bands {
+        let bands_len = n_bins
+            .checked_mul(NUM_FRAG_BANDS)
+            .ok_or_else(|| "fragment band buffer size overflow".to_owned())?;
+        bands_len
+            .checked_mul(std::mem::size_of::<u32>())
+            .filter(|&bytes| bytes <= max_bytes)
+            .ok_or_else(|| "fragment band buffer size overflow".to_owned())?;
+        Ok(bands_len)
+    } else {
+        Ok(0)
+    }
+}
+
 impl PreallocatedGenomeBins {
-    pub(super) fn new(total_bins: usize, collect_bands: bool) -> Self {
-        Self {
+    pub(super) fn new(total_bins: usize, collect_bands: bool) -> Result<Self, String> {
+        let bands_len = checked_bin_alloc_sizes(total_bins, collect_bands)?;
+        Ok(Self {
             count: vec![0u32; total_bins],
             paired_count: vec![0u32; total_bins],
             frag_len_sum: vec![0u64; total_bins],
@@ -232,12 +253,12 @@ impl PreallocatedGenomeBins {
             endpoint_count: vec![0u32; total_bins],
             frag_gc_sum_f64: vec![0.0f64; total_bins],
             frag_bands: if collect_bands {
-                vec![0u32; total_bins * NUM_FRAG_BANDS]
+                vec![0u32; bands_len]
             } else {
                 Vec::new()
             },
             collect_bands,
-        }
+        })
     }
 
     pub(super) fn split_lpt_jobs<'a>(
@@ -384,8 +405,12 @@ impl TileAccumulator {
         global_bin_start: usize,
         n_bins: usize,
         collect_bands: bool,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, String> {
+        global_bin_start
+            .checked_add(n_bins)
+            .ok_or_else(|| "tile bin range overflow".to_owned())?;
+        let bands_len = checked_bin_alloc_sizes(n_bins, collect_bands)?;
+        Ok(Self {
             tile_idx,
             global_bin_start,
             count: vec![0u32; n_bins],
@@ -395,7 +420,7 @@ impl TileAccumulator {
             endpoint_count: vec![0u32; n_bins],
             frag_gc_sum: vec![0.0f64; n_bins],
             frag_bands: if collect_bands {
-                vec![0u32; n_bins * NUM_FRAG_BANDS]
+                vec![0u32; bands_len]
             } else {
                 Vec::new()
             },
@@ -407,7 +432,7 @@ impl TileAccumulator {
             motif_counts: LazyHist::default(),
             paired_end: false,
             qc: QcCounters::default(),
-        }
+        })
     }
 
     pub(super) fn flush_bins_into(self, dst: &mut TileBinSlices<'_>) -> TileScalarSummary {
@@ -563,14 +588,14 @@ pub(super) fn classify_contig_role(name: &str) -> ContigRole {
 
 pub(super) fn build_lpt_tiles(targets: &[TargetContig], bin_size: usize) -> Vec<TileSpec> {
     let bins_per_tile = TILE_TARGET_BP.div_ceil(bin_size).max(1);
-    let tile_bp = bins_per_tile * bin_size;
+    let tile_bp = bins_per_tile.saturating_mul(bin_size);
     let mut tiles = Vec::new();
     let mut tile_idx = 0usize;
     for (target_idx, target) in targets.iter().enumerate() {
         let mut t_start = 0usize;
         let mut local_bin = 0usize;
         while t_start < target.length {
-            let t_end = (t_start + tile_bp).min(target.length);
+            let t_end = t_start.saturating_add(tile_bp).min(target.length);
             let n_bins = (t_end - t_start).div_ceil(bin_size);
             tiles.push(TileSpec {
                 tile_idx,
@@ -614,7 +639,7 @@ pub(super) fn reduce_tile_accumulators(
             local_n_bins: t.count.len(),
         })
         .collect();
-    let mut genome = PreallocatedGenomeBins::new(total_bins, collect_bands);
+    let mut genome = PreallocatedGenomeBins::new(total_bins, collect_bands).unwrap();
     let mut summary = WorkerSummary::default();
     for (acc, (_, mut slices)) in tiles.into_iter().zip(genome.split_lpt_jobs(&specs)) {
         acc.flush_into(&mut slices, &mut summary);
@@ -631,7 +656,7 @@ mod tests {
 
     #[test]
     fn lazy_histograms_defer_box_allocation_until_first_hit() {
-        let mut acc = TileAccumulator::new(0, 0, 4, false);
+        let mut acc = TileAccumulator::new(0, 0, 4, false).unwrap();
         assert!(!acc.hist_autosomal.is_allocated());
         assert!(!acc.hist_chrx.is_allocated());
         assert!(!acc.hist_chry.is_allocated());
@@ -670,13 +695,14 @@ mod tests {
         let tiles = build_lpt_tiles(&targets, 5_000);
         assert_eq!(tiles.len(), 3);
 
-        let mut genome = PreallocatedGenomeBins::new(total_bins, true);
+        let mut genome = PreallocatedGenomeBins::new(total_bins, true).unwrap();
         let jobs = genome.split_lpt_jobs(&tiles);
         let mut w_a = WorkerSummary::default();
         let mut w_b = WorkerSummary::default();
 
         for (idx, (t, mut slices)) in jobs.into_iter().enumerate() {
-            let mut acc = TileAccumulator::new(t.tile_idx, t.local_bin_start, t.local_n_bins, true);
+            let mut acc =
+                TileAccumulator::new(t.tile_idx, t.local_bin_start, t.local_n_bins, true).unwrap();
             if t.tile_idx == 0 {
                 acc.add_endpoint(9_999);
                 acc.add_endpoint(10_000);
@@ -712,5 +738,13 @@ mod tests {
         assert_eq!(out.motif_counts[7], 1);
         assert!(out.paired_end);
         assert_eq!(out.qc.reads_kept, 2);
+    }
+
+    #[test]
+    fn checked_constructors_return_err_on_bin_and_band_overflow() {
+        assert!(PreallocatedGenomeBins::new(usize::MAX, false).is_err());
+        assert!(PreallocatedGenomeBins::new(usize::MAX / 8, true).is_err());
+        assert!(TileAccumulator::new(0, usize::MAX, 1, false).is_err());
+        assert!(TileAccumulator::new(0, 0, usize::MAX / 8, true).is_err());
     }
 }
