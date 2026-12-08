@@ -566,11 +566,12 @@ def _load_bed_gc(
     if starts.size == 0:
         return np.empty(0, dtype=np.float64)
 
+    is_bgz = resolved.suffix.lower() in {".bgz", ".bgzf"} or (
+        resolved.suffix.lower() not in _GZ_SUFFIXES and _has_gzip_magic(resolved)
+    )
     try:
         with (
-            gzip.open(resolved, "rb")
-            if resolved.suffix.lower() in {".bgz", ".bgzf"}
-            else contextlib.nullcontext(resolved)
+            gzip.open(resolved, "rb") if is_bgz else contextlib.nullcontext(resolved)
         ) as csv_source:
             df = pl.read_csv(
                 csv_source,
@@ -664,47 +665,62 @@ def _load_bed_gc(
     return out
 
 
+_GC_EXT_KINDS: Final[dict[str, str]] = {
+    **dict.fromkeys(_CCNV_SUFFIXES, "ccnv"),
+    **dict.fromkeys(_FASTA_SUFFIXES, "fasta"),
+    **dict.fromkeys(_BIGWIG_SUFFIXES, "bigwig"),
+    **dict.fromkeys(_BED_SUFFIXES, "bed"),
+}
+_UNSUPPORTED_GC_EXT_MSG: Final[str] = (
+    "unsupported GC track extension for {path}; expected ccnv GC track "
+    "(.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+)
+_COMPRESSED_GC_ERRS: Final[dict[str, str]] = {
+    "fasta": "compressed FASTA GC track {path} is not supported; decompress first or pass a BED.gz/BigWig track",
+    "bigwig": "compressed BigWig GC track {path} is not supported; decompress first",
+    "ccnv": "compressed ccnv GC track {path} is not supported; pass the uncompressed .gc.ccnv Parquet file directly",
+}
+
+
+def _classify_suffixes(sfx: list[str], path: Path) -> str | None:
+    if not sfx or sfx[-1] == ".dat":
+        return None
+    if sfx[-1] in _GZ_SUFFIXES:
+        inner = _GC_EXT_KINDS.get(sfx[-2] if len(sfx) >= 2 else "")
+        if inner == "bed":
+            return "bed"
+        raise CovariateError(
+            _COMPRESSED_GC_ERRS.get(inner or "", _UNSUPPORTED_GC_EXT_MSG).format(
+                path=path
+            )
+        )
+    if (kind := _GC_EXT_KINDS.get(sfx[-1])) is not None:
+        return kind
+    raise CovariateError(_UNSUPPORTED_GC_EXT_MSG.format(path=path))
+
+
 def _classify_gc_source(path: Path) -> str:
     """Identify whether a GC track path is ccnv Parquet, FASTA, BigWig, or BED/TSV."""
-    suffixes = [s.lower() for s in path.suffixes]
-    if not suffixes:
-        return "bed"
-    if suffixes[-1] in _GZ_SUFFIXES:
-        if len(suffixes) >= 2 and suffixes[-2] in _BED_SUFFIXES:
-            return "bed"
-        if len(suffixes) >= 2 and suffixes[-2] in _FASTA_SUFFIXES:
-            raise CovariateError(
-                f"compressed FASTA GC track {path} is not supported; "
-                "decompress first or pass a BED.gz/BigWig track"
-            )
-        if len(suffixes) >= 2 and suffixes[-2] in _BIGWIG_SUFFIXES:
-            raise CovariateError(
-                f"compressed BigWig GC track {path} is not supported; decompress first"
-            )
-        if len(suffixes) >= 2 and suffixes[-2] in _CCNV_SUFFIXES:
-            raise CovariateError(
-                f"compressed ccnv GC track {path} is not supported; "
-                "pass the uncompressed .gc.ccnv Parquet file directly"
-            )
-        raise CovariateError(
-            f"unsupported GC track extension for {path}; "
-            "expected ccnv GC track (.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), "
-            "BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
+    expanded = path.expanduser()
+    exp_sfx = [s.lower() for s in expanded.suffixes]
+    kind = _classify_suffixes(exp_sfx, path)
+    if kind is None and expanded.is_symlink():
+        kind = _classify_suffixes(
+            [s.lower() for s in expanded.resolve().suffixes], path
         )
-    effective = suffixes[-1]
-    if effective in _CCNV_SUFFIXES:
-        return "ccnv"
-    if effective in _FASTA_SUFFIXES:
-        return "fasta"
-    if effective in _BIGWIG_SUFFIXES:
-        return "bigwig"
-    if effective in _BED_SUFFIXES:
+    if kind is not None:
+        return kind
+    if expanded.is_file():
+        with expanded.open("rb") as fh:
+            head = fh.read(4)
+        if head == b"PAR1":
+            return "ccnv"
+        if head in (b"\x26\xfc\x8f\x88", b"\x88\x8f\xfc\x26"):
+            return "bigwig"
+        return "fasta" if head.startswith(b">") else "bed"
+    if not exp_sfx:
         return "bed"
-    raise CovariateError(
-        f"unsupported GC track extension for {path}; "
-        "expected ccnv GC track (.gc.ccnv/.ccnv), BigWig (.bw/.bigWig), "
-        "BED (.bed/.bed.gz), or FASTA (.fa/.fasta/.fna)"
-    )
+    raise CovariateError(_UNSUPPORTED_GC_EXT_MSG.format(path=path))
 
 
 def load_gc_track(
@@ -729,12 +745,13 @@ def load_gc_track(
 
     finite = np.isfinite(gc)
     if np.any(finite):
-        finite_vals = gc[finite]
-        if 1.0 < float(np.median(finite_vals)) and float(np.max(finite_vals)) <= 100.0:
-            gc[finite] = finite_vals / 100.0
-            finite_vals = gc[finite]
+        fv = gc[finite]
+        if 1.0 < float(np.median(fv)) and float(np.max(fv)) <= 100.0 + 1e-5:
+            fv = fv / 100.0
+        fv = np.where((fv >= -1e-5) & (fv <= 1.0 + 1e-5), np.clip(fv, 0.0, 1.0), fv)
+        gc[finite] = fv
         invalid_range = np.zeros(gc.shape, dtype=np.bool_)
-        invalid_range[finite] = (finite_vals < 0.0) | (finite_vals > 1.0)
+        invalid_range[finite] = (fv < 0.0) | (fv > 1.0)
         gc[invalid_range] = np.nan
         n_mask |= invalid_range
 

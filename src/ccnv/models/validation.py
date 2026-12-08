@@ -264,7 +264,7 @@ def _validate_reference_rows(
 ) -> None:
     """Validate contiguous (branch, contig) runs, coordinate bounds, and bin spacing."""
     if table.num_rows == 0:
-        return
+        raise SchemaError("reference table contains zero rows")
 
     bin_size = _explicit_bin_size(metadata, ref_meta)
     prenatal_bin_size = ref_meta.prenatal_bin_size
