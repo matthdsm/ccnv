@@ -250,9 +250,9 @@ pub(crate) fn pelt_weighted_l2(
     if signal.is_c_contiguous()
         && let Ok(slice) = signal.as_slice()
     {
-        for pair in slice.chunks_exact(2) {
-            values.push(pair[0]);
-            weights.push(pair[1]);
+        for &[v, w] in slice.as_chunks::<2>().0 {
+            values.push(v);
+            weights.push(w);
         }
     } else {
         let view = signal.as_array();
