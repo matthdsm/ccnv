@@ -97,6 +97,21 @@ def par_xtr_mask(
     return on_contig
 
 
+def _select_y_mask(
+    y_clean: NDArray[np.bool_],
+    usable: NDArray[np.bool_],
+    exposure: NDArray[np.floating],
+    bin_size: int,
+) -> NDArray[np.bool_]:
+    exp_y_clean = float(np.sum(exposure[y_clean]))
+    y_usable = y_clean & usable
+    exp_y_usable = float(np.sum(exposure[y_usable]))
+    min_usable = min(2_000_000.0 / max(bin_size, 1), 0.05 * exp_y_clean)
+    if exp_y_clean > 0.0 and exp_y_usable > 0.0 and exp_y_usable >= min_usable:
+        return y_usable
+    return y_clean
+
+
 def _sum_counts_by_sample(
     counts: NDArray[np.floating] | NDArray[np.integer],
     row_mask: NDArray[np.bool_] | None = None,
@@ -350,13 +365,7 @@ def infer_germline_sex_2d(
         cohort.contig_lengths[y_name],
         contig_name=y_name,
     )
-    exp_y_clean = float(np.sum(exposure[y_clean]))
-    y_usable = y_clean & usable_arr
-    y_mask = (
-        y_usable
-        if exp_y_clean > 0.0 and float(np.sum(exposure[y_usable])) >= 0.20 * exp_y_clean
-        else y_clean
-    )
+    y_mask = _select_y_mask(y_clean, usable_arr, exposure, cohort.bin_size)
     denom_mask = usable_arr | y_mask
     denom_totals = _sum_counts_by_sample(cohort.counts, denom_mask)
     denom_safe = np.where(denom_totals > 0.0, denom_totals, lib_totals)
@@ -513,19 +522,21 @@ def infer_single_sample_sex(
         raise PredictError("sample has zero total coverage")
 
     codes, names, starts_u32, ends_u32 = reconstruct_sample_grid(sample.meta)
+    if signal not in names:
+        logger.warning(
+            "sample is missing sex-signal contig %r; skipping sex-branch selection",
+            signal,
+        )
+        return None
     sig_len = sample.meta.contig_lengths.get(
         signal, ref_meta.contig_lengths.get(signal, 0)
     )
-    y_clean = (
-        par_xtr_mask(
-            codes == names.index(signal),
-            starts_u32,
-            ends_u32,
-            sig_len,
-            contig_name=signal,
-        )
-        if signal in names
-        else np.zeros(counts.size, dtype=np.bool_)
+    y_clean = par_xtr_mask(
+        codes == names.index(signal),
+        starts_u32,
+        ends_u32,
+        sig_len,
+        contig_name=signal,
     )
 
     if unmasked_sample_bins is not None:
@@ -534,16 +545,8 @@ def infer_single_sample_sex(
             raise PredictError(
                 "unmasked_sample_bins length must match sample bin count"
             )
-        y_usable = y_clean & unmasked_arr
-        n_y_clean = int(np.count_nonzero(y_clean))
-        y_mask = (
-            y_usable
-            if (
-                n_y_clean > 0
-                and int(np.count_nonzero(y_usable)) >= max(1, int(0.20 * n_y_clean))
-            )
-            else y_clean
-        )
+        exposure = compute_bin_exposure(starts_u32, ends_u32, sample.meta.bin_size)
+        y_mask = _select_y_mask(y_clean, unmasked_arr, exposure, sample.meta.bin_size)
         denom = float(np.sum(counts[unmasked_arr | y_mask]))
         if denom <= 0.0:
             raise PredictError("sample has zero coverage on unmasked reference bins")
