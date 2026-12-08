@@ -344,6 +344,7 @@ class PrenatalModelMetadata:
     band_fisher_weights: list[float] | None = None
     mu_fetal_w: float | None = None
     mu_maternal_w: float | None = None
+    female_chrx_cov_mean: float | None = None
 
     def __post_init__(self) -> None:
         """Validate prenatal model metadata invariants and forward-model parameters."""
@@ -359,6 +360,14 @@ class PrenatalModelMetadata:
             )
         if self.alpha_1 >= 0.0:
             raise ValueError(f"alpha_1 must be negative, got {self.alpha_1!r}")
+        if self.female_chrx_cov_mean is not None:
+            cov_mean = _as_float(
+                self.female_chrx_cov_mean, "female_chrx_cov_mean", finite=True
+            )
+            if cov_mean <= 0.0:
+                raise ValueError(
+                    f"female_chrx_cov_mean must be positive, got {self.female_chrx_cov_mean!r}"
+                )
 
     def to_dict(self) -> dict[str, object]:
         """Convert metadata container to a JSON-serializable dictionary."""
@@ -411,6 +420,7 @@ class PrenatalModelMetadata:
             band_fisher_weights=_opt_float_list(data, "band_fisher_weights"),
             mu_fetal_w=_opt_float(data, "mu_fetal_w"),
             mu_maternal_w=_opt_float(data, "mu_maternal_w"),
+            female_chrx_cov_mean=_opt_float(data, "female_chrx_cov_mean"),
         )
 
     def encode(self) -> bytes:

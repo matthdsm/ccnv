@@ -31,6 +31,7 @@ from ccnv.features.covariates import (
     validate_min_mappability,
 )
 from ccnv.features.prenatal import fit_prenatal_models
+from ccnv.features.prenatal_chrx import calibrate_female_chrx_cov_mean
 from ccnv.features.sex import (
     SexInference,
     SexLabel,
@@ -423,6 +424,19 @@ def build_reference_table(
         )
     else:
         cnv_cohort = cohort
+    cohort_grid = (cohort.contigs, cohort.starts, cohort.ends)
+    female_pooled: NDArray[np.float64] | None = None
+    if config.mode == "prenatal" and prenatal_meta is not None and sexes is not None:
+        qm = inference.quarantined_mask if inference is not None else None
+        f_cols = [
+            i
+            for i, s in enumerate(sexes)
+            if s == "female" and (qm is None or not qm[i])
+        ]
+        if f_cols:
+            female_pooled = np.zeros(cohort.counts.shape[0], dtype=np.float64)
+            for idx in f_cols:
+                female_pooled += cohort.counts[:, idx]
     del cohort
 
     frag_corrected = (cnv_cohort.ref_frag_len is not None) or (
@@ -454,6 +468,17 @@ def build_reference_table(
                     "(prenatal mode requires both autosomal and chrY/MSY contigs)"
                 )
             branch_fits.append(fit)
+        if prenatal_meta is not None:
+            by_name = {bf.branch: bf for bf in branch_fits}
+            cov_mean = calibrate_female_chrx_cov_mean(
+                female_pooled,
+                *cohort_grid,
+                bin_size,
+                by_name.get(BRANCH_AUTOSOMAL),
+                by_name.get(BRANCH_FEMALE_SEX),
+                min_mappability=config.min_mappability,
+            )
+            prenatal_meta = replace(prenatal_meta, female_chrx_cov_mean=cov_mean)
 
     p_max = max((b.pca_rank for b in branch_fits), default=0)
     built_branches = tuple(b.branch for b in branch_fits)

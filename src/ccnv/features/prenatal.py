@@ -25,14 +25,19 @@ from ccnv.features.normalization import (
     estimate_adjacent_dispersion_tau,
     shrink_kish_kappa,
 )
+from ccnv.features.prenatal_chrx import (
+    build_100k_chrx_usable_mask_from_cohort,
+    build_100k_chrx_usable_mask_from_ref,
+    compute_covariate_chrx_ratio,
+)
 from ccnv.features.prenatal_grid import (
     PreparedMSYSample,
     _build_cohort_5k_msy_exposure,
     _project_100k_auto_features,
+    _TrackOverrides,
     col_f64,
     compute_5k_msy_exposure,
     compute_100k_profiles,
-    compute_covariate_chrx_ratio,
     estimate_msy_bio_dispersion,
     prepare_5k_msy_sample,
     resolve_chry_anchor_ff,
@@ -91,22 +96,8 @@ _REQUIRED_REF_COLUMNS: Final[frozenset[str]] = _REQUIRED_CHRY_REF_COLUMNS | froz
 _BASE_SCA_PRIORS: Final[dict[str, float]] = dict.fromkeys(
     ("XX", "XY", "XO", "XXX", "XXY", "XYY"), 1e-6
 )
-_FEMALE_SCA_PRIORS: Final[dict[str, float]] = _BASE_SCA_PRIORS | {
-    "XX": 0.90,
-    "XO": 0.05,
-    "XXX": 0.05,
-}
-_MALE_SCA_PRIORS: Final[dict[str, float]] = _BASE_SCA_PRIORS | {
-    "XY": 0.90,
-    "XXY": 0.05,
-    "XYY": 0.05,
-}
-
-_TrackOverrides = tuple[
-    NDArray[np.floating] | None,
-    NDArray[np.floating] | None,
-    NDArray[np.bool_] | None,
-]
+_FEMALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {"XX": 0.90, "XO": 0.05, "XXX": 0.05}
+_MALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {"XY": 0.90, "XXY": 0.05, "XYY": 0.05}
 
 __all__ = ["fit_prenatal_models", "normalize_prenatal_chry", "predict_prenatal"]
 
@@ -474,25 +465,26 @@ def fit_prenatal_models(
     )
 
     cohort_100k = rebin_cohort(cohort_5k, prenatal_bin_size)
-    c_100k, s_100k, e_100k = (
-        list(cohort_100k.contigs),
-        cohort_100k.starts,
-        cohort_100k.ends,
-    )
+    c_100k = list(cohort_100k.contigs)
+    s_100k, e_100k = cohort_100k.starts, cohort_100k.ends
+    g_5k, g_100k = (c_5k, s_5k, e_5k), (c_100k, s_100k, e_100k)
+    cov_5k = (cohort_gc, cohort_mappability, cohort_n_mask)
     auto_m_100k, chrx_m_100k, _ = resolve_contig_masks(
         c_100k,
         autosomes=autosomes,
         sex_contigs=sex_contigs,
         sex_signal_contig=sex_signal_contig,
     )
+    x_u_100k = build_100k_chrx_usable_mask_from_cohort(
+        *g_5k, *cov_5k, *g_100k, min_mappability=min_mappability
+    )
     full_log2_100k, chrx_ratios = compute_100k_profiles(
         cohort_100k.counts,
-        c_100k,
-        s_100k,
-        e_100k,
+        *g_100k,
         prenatal_bin_size,
         auto_m_100k,
         chrx_m_100k,
+        x_u_100k,
     )
     log2_ratios_100k = full_log2_100k[:, auto_m_100k]
 
@@ -702,19 +694,28 @@ def predict_prenatal(
         bufs if bufs.meta.bin_size == p_bin else rebin_sample_buffers(bufs, p_bin)
     )
     counts_100k = np.asarray(bufs_100k.count, dtype=np.float64)[:, None]
-    c_100k, s_100k, e_100k = sample_grid(bufs_100k.meta)
+    g_100k = sample_grid(bufs_100k.meta)
     auto_m, chrx_m, _ = resolve_contig_masks(
-        c_100k, autosomes=roles[0], sex_contigs=roles[1], sex_signal_contig=roles[2]
+        g_100k[0], autosomes=roles[0], sex_contigs=roles[1], sex_signal_contig=roles[2]
+    )
+    x_u_ref = build_100k_chrx_usable_mask_from_ref(
+        rt,
+        bufs.meta,
+        bufs_5k.meta,
+        *g_100k,
+        n_mask_override=ovr[2],
+        mappability_override=ovr[1],
+        min_mappability=min_mappability,
     )
     full_log2, chrx_arr = compute_100k_profiles(
-        counts_100k, c_100k, s_100k, e_100k, p_bin, auto_m, chrx_m
+        counts_100k, *g_100k, p_bin, auto_m, chrx_m, x_u_ref
     )
     cov_chrx = compute_covariate_chrx_ratio(
         bufs, rt, pm, overrides=ovr, min_mappability=min_mappability
     )
     chrx_ratio = float(cov_chrx) if cov_chrx is not None else float(chrx_arr[0])
     feat = _project_100k_auto_features(
-        auto_ref, full_log2, c_100k, s_100k, e_100k, len(pm.olm_weights)
+        auto_ref, full_log2, *g_100k, len(pm.olm_weights)
     )
     raw_ffa = float(np.dot(feat, np.asarray(pm.olm_weights))) + pm.olm_bias
     ffa = (

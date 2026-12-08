@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pyarrow as pa
 from numpy.typing import NDArray
 
 from ccnv.models import (
@@ -15,9 +16,33 @@ from ccnv.stats import standardize_column
 
 __all__ = [
     "covariate_features",
+    "decode_opt_sentinel_track",
     "mask_covariates",
+    "table_col_np",
     "validate_min_mappability",
 ]
+
+
+def table_col_np[ScalarT: np.generic](
+    table: pa.Table, name: str, dtype: type[ScalarT]
+) -> NDArray[ScalarT]:
+    """Extract a PyArrow table column as a contiguous NumPy array of ``dtype``."""
+    return np.asarray(
+        table.column(name).combine_chunks().to_numpy(zero_copy_only=False), dtype=dtype
+    )
+
+
+def decode_opt_sentinel_track[ScalarT: np.floating](
+    table: pa.Table, name: str, dtype: type[ScalarT]
+) -> NDArray[ScalarT] | None:
+    """Decode a negative-sentinel PyArrow float column into a ``NaN``-masked array or ``None``."""
+    raw = table_col_np(table, name, dtype)
+    valid = np.isfinite(raw) & (raw >= 0.0)
+    return (
+        np.where(valid, raw, np.nan).astype(dtype, copy=False)
+        if np.any(valid)
+        else None
+    )
 
 
 def validate_min_mappability(min_mappability: float) -> None:
