@@ -23,6 +23,7 @@ from ccnv.report._common import (
     max_df_end,
     resolve_segments_dataframe,
     sort_segments_dataframe,
+    validate_contig_name,
     validate_threads,
     write_bgzf_atomic,
 )
@@ -35,6 +36,7 @@ _CONTIG_HEADER_RE: Final[re.Pattern[str]] = re.compile(
 __all__ = [
     "VCF_CHUNK_ROWS",
     "build_vcf_header",
+    "escape_vcf_info_str",
     "write_bins_vcf",
     "write_segments_vcf",
     "write_vcf_streaming",
@@ -53,6 +55,15 @@ _VCF_INFO_ESCAPES: Final[tuple[tuple[str, str], ...]] = (
     ("=", "%3D"),
     (",", "%2C"),
 )
+
+
+def escape_vcf_info_str(val: str) -> str:
+    """Percent-encode reserved VCFv4.2 INFO delimiters and whitespace."""
+    escaped = val
+    for raw, encoded in _VCF_INFO_ESCAPES:
+        if raw in escaped:
+            escaped = escaped.replace(raw, encoded)
+    return escaped
 
 
 def _escape_vcf_info_expr(col_name: str) -> pl.Expr:
@@ -99,7 +110,10 @@ def _merge_vcf_contig_bounds(
         max_len = max(max_len, max(contig_lengths.values(), default=0))
     for contig_name in sorted(extra_contigs, key=natural_sort_key):
         seen_contigs.setdefault(contig_name, None)
-    return list(seen_contigs.keys()), max_len
+    merged = list(seen_contigs.keys())
+    for contig_name in merged:
+        validate_contig_name(contig_name)
+    return merged, max_len
 
 
 def _validate_vcf_sample_name(sample_name: str) -> None:
@@ -118,8 +132,9 @@ def build_vcf_header(
     prenatal_result: FetalFractionResult | None = None,
     *,
     include_iscn: bool = False,
+    is_prenatal: bool = False,
 ) -> tuple[str, ...]:
-    """Construct VCFv4.2 header lines declared with contigs, INFO, and FORMAT fields."""
+    """Construct VCFv4.2 header lines with validated contigs, INFO, and FORMAT fields."""
     _validate_vcf_sample_name(sample_name)
 
     lines: list[str] = [
@@ -129,6 +144,7 @@ def build_vcf_header(
     ]
     all_contigs = set(contig_lengths.keys()) | set(extra_contigs)
     for contig in sorted(all_contigs, key=natural_sort_key):
+        validate_contig_name(contig)
         length = contig_lengths.get(contig)
         if length is not None:
             lines.append(f"##contig=<ID={contig},length={length}>")
@@ -174,6 +190,11 @@ def build_vcf_header(
                     f"##fetalSex={prenatal_result.fetal_sex}",
                     f"##fetalFraction={prenatal_result.active_ff:.4f}",
                     f"##scaCall={prenatal_result.sca.call}",
+                ]
+            )
+        if is_prenatal or prenatal_result is not None:
+            lines.extend(
+                [
                     (
                         "##INFO=<ID=DISCORDANT,Number=0,Type=Flag,"
                         'Description="Segment ratio is discordant with fetal '
@@ -216,6 +237,8 @@ def write_vcf_streaming(
     validate_threads(threads)
     if isinstance(max_contig_len, bool) or max_contig_len < 0:
         raise ValueError("max_contig_len must be a non-negative integer")
+    for contig_name in contig_names:
+        validate_contig_name(contig_name)
 
     def _chunks() -> Iterator[bytes]:
         if header_lines:
@@ -258,11 +281,12 @@ def write_bins_vcf(
             results, contig_names, chunk_rows=VCF_CHUNK_ROWS
         ):
             if isinstance(chunk.branch, str):
+                escaped_branch = escape_vcf_info_str(chunk.branch)
                 info_expr = pl.concat_str(
                     [
                         pl.lit("END="),
                         pl.col("end").cast(pl.String),
-                        pl.lit(f";SVTYPE=CNV;BRANCH={chunk.branch}"),
+                        pl.lit(f";SVTYPE=CNV;BRANCH={escaped_branch}"),
                     ]
                 )
             else:
@@ -271,7 +295,7 @@ def write_bins_vcf(
                         pl.lit("END="),
                         pl.col("end").cast(pl.String),
                         pl.lit(";SVTYPE=CNV;BRANCH="),
-                        pl.col("branch"),
+                        _escape_vcf_info_expr("branch"),
                     ]
                 )
             df = bin_chunk_to_dataframe(chunk).select(
@@ -339,6 +363,13 @@ def write_segments_vcf(
     """Write segment-level calls and metrics to a compressed, indexed VCFv4.2."""
     if not sample_name:
         raise ValueError("sample_name must be non-empty")
+    for seg in results:
+        validate_contig_name(seg.contig)
+    if segments_df is not None and "contig" in segments_df.columns:
+        for raw_c in (
+            segments_df.get_column("contig").unique(maintain_order=True).to_list()
+        ):
+            validate_contig_name(raw_c if isinstance(raw_c, str) else "")
 
     df_in = resolve_segments_dataframe(
         results,
@@ -391,7 +422,10 @@ def write_segments_vcf(
                 )
                 .then(
                     pl.concat_str(
-                        [pl.lit(";DISC_REASON="), pl.col("discordance_reason")]
+                        [
+                            pl.lit(";DISC_REASON="),
+                            _escape_vcf_info_expr("discordance_reason"),
+                        ]
                     )
                 )
                 .otherwise(pl.lit("")),
@@ -424,7 +458,11 @@ def write_segments_vcf(
                 pl.when(
                     pl.col("origin_call").is_not_null() & (pl.col("origin_call") != "")
                 )
-                .then(pl.concat_str([pl.lit(";ORIGIN="), pl.col("origin_call")]))
+                .then(
+                    pl.concat_str(
+                        [pl.lit(";ORIGIN="), _escape_vcf_info_expr("origin_call")]
+                    )
+                )
                 .otherwise(pl.lit("")),
                 pl.when(
                     pl.col("mosaic_fraction").is_not_null()

@@ -22,6 +22,7 @@ from ccnv.report._common import (
     bin_chunk_to_dataframe,
     segments_to_dataframe,
     sort_segments_dataframe,
+    validate_contig_name,
 )
 from ccnv.report.bed import (
     BINS_BED_HEADER,
@@ -120,6 +121,13 @@ def write_outputs(
     sample_name = prefix.name if prefix.name else "SAMPLE"
     if vcf:
         _validate_vcf_sample_name(sample_name)
+    for contig_name in contig_lengths:
+        validate_contig_name(contig_name)
+    for bin_res in bins:
+        for contig_name in dict.fromkeys(bin_res.contigs):
+            validate_contig_name(contig_name)
+    for seg in segments:
+        validate_contig_name(seg.contig)
     prefix.parent.mkdir(parents=True, exist_ok=True)
     bins = sort_bin_results(bins)
     segments = sort_segments(segments)
@@ -198,6 +206,7 @@ def write_outputs(
             "segments",
             extra_contigs=(s.contig for s in segments),
             prenatal_result=prenatal_result if is_prenatal else None,
+            is_prenatal=is_prenatal,
         )
         calls_header_vcf = build_vcf_header(
             contig_lengths,
@@ -206,6 +215,7 @@ def write_outputs(
             extra_contigs=(s.contig for s in segments),
             prenatal_result=prenatal_result if is_prenatal else None,
             include_iscn=True,
+            is_prenatal=is_prenatal,
         )
         segments_vcf_path = Path(f"{prefix}_segments.vcf.gz")
         calls_vcf_path = Path(f"{prefix}_calls.vcf.gz")

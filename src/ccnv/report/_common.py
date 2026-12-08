@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,6 +22,10 @@ from ccnv.models import BinResult, SegmentResult, natural_sort_key
 type BinResults = Sequence[BinResult]
 
 STREAM_CHUNK_ROWS: Final[int] = 65_536
+_INVALID_CONTIG_RE: Final[re.Pattern[str]] = re.compile(r"[\s,><=;]")
+_BED_TEXT_TRANS: Final[dict[int, str]] = str.maketrans(
+    {"\t": " ", "\r": " ", "\n": " "}
+)
 
 _FINITE_BASE_FLOAT_COLS: Final[tuple[str, ...]] = ("ratio", "zscore", "weight")
 _OPTIONAL_PRENATAL_FLOAT_COLS: Final[tuple[str, ...]] = (
@@ -83,14 +88,29 @@ __all__ = [
     "partition_contig_runs",
     "resolve_natural_contig_bounds",
     "resolve_segments_dataframe",
+    "sanitize_bed_text",
     "segments_to_dataframe",
     "sort_bin_result",
     "sort_bin_results",
     "sort_segments",
     "sort_segments_dataframe",
+    "validate_contig_name",
     "validate_threads",
     "write_bgzf_atomic",
 ]
+
+
+def validate_contig_name(name: str) -> None:
+    """Validate that a contig name is non-empty and free of whitespace or VCF/BED delimiters."""
+    if not name or _INVALID_CONTIG_RE.search(name) is not None:
+        raise ValueError(
+            f"Invalid contig name {name!r}: must be non-empty and free of whitespace and ',><=;'"
+        )
+
+
+def sanitize_bed_text(val: str) -> str:
+    """Replace tabs and line breaks with single spaces for BED text fields."""
+    return val.translate(_BED_TEXT_TRANS)
 
 
 def validate_threads(threads: int) -> None:

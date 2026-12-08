@@ -19,9 +19,11 @@ from ccnv.report._common import (
     max_df_end,
     resolve_natural_contig_bounds,
     resolve_segments_dataframe,
+    sanitize_bed_text,
     sort_bin_result,
     sort_bin_results,
     sort_segments,
+    validate_contig_name,
     validate_threads,
     write_bgzf_atomic,
 )
@@ -127,6 +129,8 @@ def write_bins_bed_streaming(
         record_max,
         contig_lengths,
     )
+    for contig_name in contig_names:
+        validate_contig_name(contig_name)
 
     def _chunks() -> Iterator[bytes]:
         yield ("\t".join(BINS_BED_HEADER) + "\n").encode("utf-8")
@@ -134,9 +138,9 @@ def write_bins_bed_streaming(
             bin_results, contig_names, chunk_rows=BED_CHUNK_ROWS
         ):
             branch_expr = (
-                pl.lit(chunk.branch, dtype=pl.String)
+                pl.lit(sanitize_bed_text(chunk.branch), dtype=pl.String)
                 if isinstance(chunk.branch, str)
-                else pl.col("branch")
+                else pl.col("branch").str.replace_all(r"[\t\r\n]", " ")
             )
             df = bin_chunk_to_dataframe(chunk).select(
                 pl.lit(chunk.contig, dtype=pl.String).alias("contig"),
@@ -189,6 +193,13 @@ def write_segments_bed_streaming(
 ) -> Path:
     """Stream segment or call records in 65,536-row Polars TSV slices to Rust BGZF+Tabix/CSI."""
     validate_threads(threads)
+    for seg in segments:
+        validate_contig_name(seg.contig)
+    if segments_df is not None and "contig" in segments_df.columns:
+        for raw_c in (
+            segments_df.get_column("contig").unique(maintain_order=True).to_list()
+        ):
+            validate_contig_name(raw_c if isinstance(raw_c, str) else "")
     df = resolve_segments_dataframe(
         segments,
         segments_df,
@@ -205,7 +216,7 @@ def write_segments_bed_streaming(
             pl.col("end"),
             pl.col("ratio"),
             pl.col("zscore"),
-            pl.col("call").alias("type"),
+            pl.col("call").str.replace_all(r"[\t\r\n]", " ").alias("type"),
         ]
     else:
         header = PRENATAL_SEGMENTS_BED_HEADER if is_prenatal else SEGMENTS_BED_HEADER
@@ -217,7 +228,7 @@ def write_segments_bed_streaming(
             pl.col("zscore"),
             pl.col("weight"),
             pl.col("bin_count"),
-            pl.col("call"),
+            pl.col("call").str.replace_all(r"[\t\r\n]", " "),
         ]
 
     if is_prenatal:
@@ -226,16 +237,16 @@ def write_segments_bed_streaming(
                 pl.col("expected_ratio"),
                 pl.col("implied_ff"),
                 pl.col("discordant"),
-                pl.col("discordance_reason"),
+                pl.col("discordance_reason").str.replace_all(r"[\t\r\n]", " "),
                 pl.col("frag_short_ratio"),
                 pl.col("frag_llr_size"),
-                pl.col("origin_call"),
+                pl.col("origin_call").str.replace_all(r"[\t\r\n]", " "),
             ]
         )
 
     if calls_only:
         select_exprs.append(
-            pl.col("iscn")
+            pl.col("iscn").str.replace_all(r"[\t\r\n]", " ")
             if "iscn" in df.columns
             else pl.lit(None, dtype=pl.String).alias("iscn")
         )
@@ -247,6 +258,8 @@ def write_segments_bed_streaming(
         record_max,
         contig_lengths,
     )
+    for contig_name in contig_names:
+        validate_contig_name(contig_name)
 
     def _chunks() -> Iterator[bytes]:
         yield ("\t".join(header) + "\n").encode("utf-8")
