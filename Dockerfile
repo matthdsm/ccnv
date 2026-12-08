@@ -29,5 +29,6 @@ COPY --from=build --chmod=0755 /app/entrypoint.sh /app/entrypoint.sh
 COPY --from=build /app/src /app/src
 COPY --from=build /app/pyproject.toml /app/pyproject.toml
 
+USER ubuntu
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["ccnv"]

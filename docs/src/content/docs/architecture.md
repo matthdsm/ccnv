@@ -114,13 +114,17 @@ flowchart LR
     TR_MAP["tracks.load_mappability_track"] --> C_BW["_core.scan_bigwig_means"]
     TR_GC["tracks.load_gc_track"] --> C_FGC["_core.scan_fasta_gc_counts"]
     TR_GC --> PQ_RG["parquet.read_gc_track_parquet"]
-    TR_FC["tracks.read_fasta_contigs"] --> C_FC["_core.read_fasta_contigs_core"]
+    TR_VFA["tracks.validate_uncompressed_fasta / tracks.finalize_fasta_contigs"] --> TR_UNC
+    TR_FC["tracks.read_fasta_contigs"] --> TR_VFA
+    TR_FC --> C_FC["_core.read_fasta_contigs_core"]
     R_RGC["ref_gc.run_reference_gc"] --> GC_TBL["ref_gc.build_gc_track_table"]
     R_RGC --> PQ_WG["parquet.write_gc_track_parquet"]
     R_RGC --> QC_GC["qc.sample.build_ref_gc_qc_payload / qc.sample.write_qc_json"]
     R_RGC --> QC_FP
     GC_TBL --> TR_FC
+    GC_TBL --> TR_VFA
     GC_TBL --> C_FGC
+    GC_TBL --> C_FGCU["_core.scan_fasta_gc_unindexed"]
 ```
 
 ### 1.4 Reference Construction, Prenatal Fitting & Ref-QC Call DAG

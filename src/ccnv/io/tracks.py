@@ -45,11 +45,13 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "BUNDLED_HG38_CYTOBANDS_RESOURCE",
     "counts_to_gc_arrays",
+    "finalize_fasta_contigs",
     "load_cytobands_track",
     "load_default_cytobands_track",
     "load_gc_track",
     "load_mappability_track",
     "read_fasta_contigs",
+    "validate_uncompressed_fasta",
 ]
 
 BUNDLED_HG38_CYTOBANDS_RESOURCE: Final[str] = "cytoBand_hg38.gz"
@@ -932,13 +934,9 @@ def load_default_cytobands_track(
     )
 
 
-def read_fasta_contigs(
-    fasta_path: Path | str,
-    *,
-    all_contigs: bool = False,
-) -> dict[str, int]:
-    """Read contig names and lengths from a FASTA file and select canonical layout."""
-    fasta = _ensure_uncompressed_file(
+def validate_uncompressed_fasta(fasta_path: Path | str) -> Path:
+    """Validate that ``fasta_path`` exists and is not gzip-compressed."""
+    return _ensure_uncompressed_file(
         fasta_path,
         compressed_msg=(
             f"compressed FASTA {fasta_path} is not supported; decompress first"
@@ -946,23 +944,42 @@ def read_fasta_contigs(
         missing_msg="FASTA not found: {path}",
         missing_exc=ReferenceError,
     )
+
+
+def finalize_fasta_contigs(
+    pairs: Sequence[tuple[str, int]],
+    fasta_label: Path | str,
+    *,
+    all_contigs: bool = False,
+) -> dict[str, int]:
+    """Validate raw FASTA ``(contig, length)`` pairs and select target layout."""
+    if not pairs:
+        raise ReferenceError(f"{fasta_label} declares no contigs")
+    if any(length <= 0 for _, length in pairs):
+        raise ReferenceError(f"{fasta_label} contains non-positive contig lengths")
+    if len({name for name, _ in pairs}) != len(pairs):
+        raise ReferenceError(f"{fasta_label} declares duplicate contig names")
+    try:
+        selected = select_layout(pairs, all_contigs=all_contigs)
+    except ExtractError as error:
+        raise CovariateError(f"{fasta_label}: {error}") from error
+    if not selected:
+        raise ReferenceError(
+            f"{fasta_label} declares no canonical chromosomes; "
+            "pass --all-contigs to include every contig"
+        )
+    return dict(selected)
+
+
+def read_fasta_contigs(
+    fasta_path: Path | str,
+    *,
+    all_contigs: bool = False,
+) -> dict[str, int]:
+    """Read contig names and lengths from a FASTA file and select canonical layout."""
+    fasta = validate_uncompressed_fasta(fasta_path)
     try:
         pairs = read_fasta_contigs_core(str(fasta))
     except (CovariateError, OSError) as error:
         raise ReferenceError(f"failed to read FASTA {fasta}: {error}") from error
-    if not pairs:
-        raise ReferenceError(f"{fasta} declares no contigs")
-    if any(length <= 0 for _, length in pairs):
-        raise ReferenceError(f"{fasta} contains non-positive contig lengths")
-    if len({name for name, _ in pairs}) != len(pairs):
-        raise ReferenceError(f"{fasta} declares duplicate contig names")
-    try:
-        selected = select_layout(pairs, all_contigs=all_contigs)
-    except ExtractError as error:
-        raise CovariateError(f"{fasta}: {error}") from error
-    if not selected:
-        raise ReferenceError(
-            f"{fasta} declares no canonical chromosomes; "
-            "pass --all-contigs to include every contig"
-        )
-    return dict(selected)
+    return finalize_fasta_contigs(pairs, fasta, all_contigs=all_contigs)

@@ -64,6 +64,7 @@ class TestPackagingContracts(unittest.TestCase):
             "bin/maturin*",
             "libexec/gcc",
             "chmod -R a+rX",
+            "USER ubuntu",
         ):
             self.assertIn(pattern, dockerfile)
 
@@ -112,9 +113,22 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("command: build", ci)
         self.assertIn("command: sdist", ci)
         self.assertIn("2_28", ci)
+        self.assertIn("pixi run cargo test --no-default-features", ci)
+        self.assertIn("pixi run cargo clippy --no-default-features -- -D warnings", ci)
         self.assertIn("pixi run docs-build", ci)
 
         ci_yaml = yaml.safe_load(ci)
+        for job_name in ("wheel", "docker"):
+            verify_steps = [
+                step
+                for step in ci_yaml["jobs"][job_name].get("steps", [])
+                if step.get("name") == "Verify release tag and bundled gene provenance"
+            ]
+            self.assertEqual(len(verify_steps), 1)
+            self.assertIn(
+                "python3 scripts/verify_release.py", str(verify_steps[0].get("run"))
+            )
+            self.assertIn("RELEASE_TAG", verify_steps[0].get("env", {}))
         for job_cfg in ci_yaml["jobs"].values():
             for step in job_cfg.get("steps", []):
                 run_cmd = step.get("run")

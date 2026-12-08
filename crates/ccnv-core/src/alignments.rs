@@ -188,7 +188,7 @@ impl CramIndexData {
 }
 
 trait AlignmentBackend: Sync {
-    type Record: AlignmentRecord;
+    type Record<'a>: AlignmentRecord;
     type SeqReader;
     type TileState;
     type Index: Sync;
@@ -197,7 +197,7 @@ trait AlignmentBackend: Sync {
         &self,
         reader: Self::SeqReader,
         path: &Path,
-        on_record: impl FnMut(usize, &Self::Record) -> Result<(), String>,
+        on_record: impl for<'a> FnMut(usize, &Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String>;
 
     fn prepare_tiles(&self, _tiles: &[TileSpec], _targets: &[TargetContig]) {}
@@ -209,7 +209,7 @@ trait AlignmentBackend: Sync {
         index: &Self::Index,
         ref_id: usize,
         tile: &TileSpec,
-        on_record: impl FnMut(&Self::Record) -> Result<(), String>,
+        on_record: impl for<'a> FnMut(&Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String>;
 }
 
@@ -224,7 +224,7 @@ fn bam_ref_id(record: &bam::Record) -> Result<Option<usize>, String> {
 struct BamBackend;
 
 impl AlignmentBackend for BamBackend {
-    type Record = bam::Record;
+    type Record<'a> = bam::Record;
     type SeqReader = BamReader;
     type TileState = (BamReader, bam::Record);
     type Index = BamIndexData;
@@ -234,7 +234,7 @@ impl AlignmentBackend for BamBackend {
         &self,
         mut reader: Self::SeqReader,
         path: &Path,
-        mut on_record: impl FnMut(usize, &Self::Record) -> Result<(), String>,
+        mut on_record: impl for<'a> FnMut(usize, &Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut record = bam::Record::default();
         while reader
@@ -274,9 +274,14 @@ impl AlignmentBackend for BamBackend {
         index: &Self::Index,
         ref_id: usize,
         tile: &TileSpec,
-        mut on_record: impl FnMut(&Self::Record) -> Result<(), String>,
+        mut on_record: impl for<'a> FnMut(&Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let s = Position::try_from(tile.tile_start + 1).map_err(|e| e.to_string())?;
+        let s = Position::try_from(
+            tile.tile_start
+                .checked_add(1)
+                .ok_or_else(|| "tile_start coordinate overflow".to_owned())?,
+        )
+        .map_err(|e| e.to_string())?;
         let e = Position::try_from(tile.tile_end).map_err(|e| e.to_string())?;
         for chunk in index.query(ref_id, Interval::from(s..=e))? {
             reader
@@ -306,6 +311,16 @@ struct CramBackend<'a> {
     fasta: FastaSource,
 }
 
+#[inline(always)]
+fn cram_ref_id(
+    record: &cram::Record<'_>,
+    header: &sam::Header,
+) -> Result<Option<usize>, String> {
+    sam::alignment::Record::reference_sequence_id(record, header)
+        .transpose()
+        .map_err(|e| format!("invalid CRAM reference id: {e}"))
+}
+
 impl CramBackend<'_> {
     fn acquire_tile_repo(&self, ref_id: usize) -> Result<TileRepoGuard<'_>, String> {
         self.fasta
@@ -316,9 +331,8 @@ impl CramBackend<'_> {
         &self,
         container: &cram::io::reader::Container,
         repo: &noodles_fasta::Repository,
-        rec_buf: &mut sam::alignment::RecordBuf,
         mut after_slice: impl FnMut(bool, Option<usize>),
-        mut on_record: impl FnMut(&sam::alignment::RecordBuf) -> Result<(), String>,
+        mut on_record: impl for<'r> FnMut(Option<usize>, &cram::Record<'r>) -> Result<(), String>,
     ) -> Result<(), String> {
         let compression_header = container
             .compression_header()
@@ -339,15 +353,13 @@ impl CramBackend<'_> {
                 .map_err(|e| format!("CRAM slice decode error: {e}"))?;
             let mut saw_any = false;
             let mut last_ref_id: Option<usize> = None;
-            for rec in records {
-                rec_buf
-                    .try_clone_from_alignment_record(self.header, &rec)
-                    .map_err(|e| format!("CRAM record conversion error: {e}"))?;
+            for rec in &records {
                 saw_any = true;
-                if let Some(rid) = rec_buf.reference_sequence_id() {
-                    last_ref_id = Some(rid);
+                let rid = cram_ref_id(rec, self.header)?;
+                if rid.is_some() {
+                    last_ref_id = rid;
                 }
-                on_record(rec_buf)?;
+                on_record(rid, rec)?;
             }
             after_slice(saw_any, last_ref_id);
         }
@@ -356,13 +368,9 @@ impl CramBackend<'_> {
 }
 
 impl AlignmentBackend for CramBackend<'_> {
-    type Record = sam::alignment::RecordBuf;
+    type Record<'a> = cram::Record<'a>;
     type SeqReader = cram::io::Reader<File>;
-    type TileState = (
-        cram::io::Reader<File>,
-        cram::io::reader::Container,
-        sam::alignment::RecordBuf,
-    );
+    type TileState = (cram::io::Reader<File>, cram::io::reader::Container);
     type Index = CramIndexData;
 
     #[inline(always)]
@@ -370,11 +378,10 @@ impl AlignmentBackend for CramBackend<'_> {
         &self,
         mut reader: Self::SeqReader,
         path: &Path,
-        mut on_record: impl FnMut(usize, &Self::Record) -> Result<(), String>,
+        mut on_record: impl for<'a> FnMut(usize, &Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String> {
         let (seq_repo, handoff) = self.fasta.open_sequential();
         let mut container = cram::io::reader::Container::default();
-        let mut rec_buf = sam::alignment::RecordBuf::default();
         while reader
             .read_container(&mut container)
             .map_err(|e| format!("CRAM read error in {}: {e}", path.display()))?
@@ -383,7 +390,6 @@ impl AlignmentBackend for CramBackend<'_> {
             self.decode_container(
                 &container,
                 &seq_repo,
-                &mut rec_buf,
                 |saw_any, last_rid| {
                     let Some(h) = handoff.as_ref() else { return };
                     if saw_any && last_rid.is_none() {
@@ -395,7 +401,7 @@ impl AlignmentBackend for CramBackend<'_> {
                         evict_other_contigs_in_seq_repo(&seq_repo, h, keep_name);
                     }
                 },
-                |rec| match rec.reference_sequence_id() {
+                |rid, rec| match rid {
                     Some(ref_id) => on_record(ref_id, rec),
                     None => Ok(()),
                 },
@@ -424,17 +430,17 @@ impl AlignmentBackend for CramBackend<'_> {
 
     fn open_tile_state(&self, path: &Path) -> Result<Self::TileState, String> {
         let (r, _) = open_cram_reader(path)?;
-        Ok((r, Default::default(), Default::default()))
+        Ok((r, Default::default()))
     }
 
     #[inline(always)]
     fn for_each_in_tile(
         &self,
-        (reader, container, rec_buf): &mut Self::TileState,
+        (reader, container): &mut Self::TileState,
         index: &Self::Index,
         ref_id: usize,
         tile: &TileSpec,
-        mut on_record: impl FnMut(&Self::Record) -> Result<(), String>,
+        mut on_record: impl for<'a> FnMut(&Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String> {
         let tile_guard = self.acquire_tile_repo(ref_id)?;
         for offset in index.container_offsets_for_tile(ref_id, tile.tile_start, tile.tile_end) {
@@ -451,10 +457,9 @@ impl AlignmentBackend for CramBackend<'_> {
             self.decode_container(
                 container,
                 &tile_guard.repo,
-                rec_buf,
                 |_, _| {},
-                |rec| {
-                    if rec.reference_sequence_id() == Some(ref_id) {
+                |rid, rec| {
+                    if rid == Some(ref_id) {
                         on_record(rec)?;
                     }
                     Ok(())
@@ -481,7 +486,7 @@ fn run_backend<B: AlignmentBackend>(
     p: &ScanPlan<'_>,
 ) -> Result<GlobalScanOutput, String> {
     if p.threads == 1 {
-        let mut acc = TileAccumulator::new(0, 0, p.total_bins, p.filters.collect_bands);
+        let mut acc = TileAccumulator::new(0, 0, p.total_bins, p.filters.collect_bands)?;
         backend.for_each_sequential(seq_reader, p.path, |rid, rec| {
             if let Some(&Some(ti)) = p.ref_to_target.get(rid) {
                 process_record(rec, &p.targets[ti], p.bin_size, p.filters, None, &mut acc)?;
@@ -498,7 +503,7 @@ fn run_backend<B: AlignmentBackend>(
         .num_threads(p.threads)
         .build()
         .map_err(|e| format!("failed to build rayon thread pool: {e}"))?;
-    let mut genome = PreallocatedGenomeBins::new(p.total_bins, p.filters.collect_bands);
+    let mut genome = PreallocatedGenomeBins::new(p.total_bins, p.filters.collect_bands)?;
     let summary = pool.install(|| -> Result<WorkerSummary, String> {
         genome
             .split_lpt_jobs(&tiles)
@@ -517,7 +522,7 @@ fn run_backend<B: AlignmentBackend>(
                         t.local_bin_start,
                         t.local_n_bins,
                         p.filters.collect_bands,
-                    );
+                    )?;
                     backend.for_each_in_tile(state, &index, tgt.header_ref_id, &t, |rec| {
                         process_record(rec, tgt, p.bin_size, p.filters, bounds, &mut acc)
                     })?;
@@ -642,7 +647,10 @@ pub(crate) fn scan_alignment_bins<'py>(
                     bin_offset: total_bins,
                     role: classify_contig_role(cname),
                 });
-                total_bins += clen_u.div_ceil(bin_size);
+                let n_bins = clen_u.div_ceil(bin_size);
+                total_bins = total_bins
+                    .checked_add(n_bins)
+                    .ok_or_else(|| "total bin count overflow".to_owned())?;
             }
 
             let plan = ScanPlan {

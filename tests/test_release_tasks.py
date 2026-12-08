@@ -13,7 +13,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import textwrap
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -709,18 +708,26 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
             self.assertNotEqual(dev_proc.returncode, 0)
             self.assertIn("Development version", dev_proc.stderr)
 
-            wheel_steps = jobs["wheel"]["steps"]
-            verify_step = next(
+            for job_name in ("wheel", "docker"):
+                job_steps = jobs[job_name]["steps"]
+                verify_step = next(
+                    s
+                    for s in job_steps
+                    if s.get("name") == "Verify release tag and bundled gene provenance"
+                )
+                self.assertIn(
+                    "python3 scripts/verify_release.py", str(verify_step["run"])
+                )
+                self.assertIn("RELEASE_TAG", verify_step.get("env", {}))
+            docker_verify = next(
                 s
-                for s in wheel_steps
+                for s in jobs["docker"]["steps"]
                 if s.get("name") == "Verify release tag and bundled gene provenance"
             )
-            py_body = (
-                str(verify_step["run"])
-                .split("python - <<'PY'\n", 1)[1]
-                .rsplit("\nPY", 1)[0]
-            )
-            verify_py = textwrap.dedent(py_body)
+            self.assertEqual(docker_verify.get("if"), "github.event_name == 'release'")
+
+            verify_script = self.repo_root / "scripts" / "verify_release.py"
+            self.assertTrue(verify_script.is_file())
             work = Path(tmpdir) / "wheel_check"
             (work / "src" / "ccnv" / "io").mkdir(parents=True)
             gz_bytes = b"synthetic-gz"
@@ -734,7 +741,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 encoding="utf-8",
             )
             dev_py = subprocess.run(
-                [sys.executable, "-c", verify_py],
+                [sys.executable, str(verify_script)],
                 cwd=work,
                 env={**os.environ, "RELEASE_TAG": "v0.92.0dev"},
                 capture_output=True,
@@ -752,7 +759,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
                 encoding="utf-8",
             )
             ok_py = subprocess.run(
-                [sys.executable, "-c", verify_py],
+                [sys.executable, str(verify_script)],
                 cwd=work,
                 env={**os.environ, "RELEASE_TAG": "v1.2.0rc1"},
                 capture_output=True,
@@ -772,6 +779,7 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
             "libexec/gcc",
             "*-conda-linux-gnu-*",
             "chmod -R a+rX",
+            "USER ubuntu",
         ):
             self.assertIn(pattern, dockerfile)
 

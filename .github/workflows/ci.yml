@@ -46,6 +46,8 @@ jobs:
           restore-keys: |
             npm-docs-${{ runner.os }}-
       - run: pixi run lint
+      - run: pixi run cargo test --no-default-features
+      - run: pixi run cargo clippy --no-default-features -- -D warnings
       - run: pixi run docs-build
       - run: pixi run test
       - run: pixi run hooks
@@ -61,6 +63,11 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+      - name: Verify release tag and bundled gene provenance
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python3 scripts/verify_release.py
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -137,52 +144,7 @@ jobs:
       - name: Verify release tag and bundled gene provenance
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python - <<'PY'
-          import hashlib, json, os, pathlib, re, sys, tomllib
-
-          tag = os.environ["RELEASE_TAG"]
-          with pathlib.Path("pyproject.toml").open("rb") as fh:
-              version = tomllib.load(fh)["project"]["version"]
-          if re.search(r"(?:\ddev\d*$|-dev(?:$|\.))", version):
-              print(
-                  f"::error::Development version {version!r} cannot be published as a GitHub Release; "
-                  "run 'pixi run update-genes' and 'pixi run bump-version <X.Y.Z>' first",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          if not tag or tag.removeprefix("v") != version:
-              print(
-                  f"::error::Release tag {tag!r} does not match pyproject.toml project.version {version!r}",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          gz_path = pathlib.Path("src/ccnv/io/genes_hg38.tsv.gz")
-          prov_path = pathlib.Path("src/ccnv/io/genes_hg38_provenance.json")
-          if not gz_path.is_file() or not prov_path.is_file():
-              print(
-                  "::error::Missing bundled GRCh38 gene catalog or provenance report",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          prov = json.loads(prov_path.read_text(encoding="utf-8"))
-          actual_sha = hashlib.sha256(gz_path.read_bytes()).hexdigest()
-          if actual_sha != prov.get("bundle_sha256"):
-              print(
-                  "::error::Bundled GRCh38 genes SHA-256 does not match provenance report",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          if prov.get("release_version") != version:
-              print(
-                  f"::error::Bundled GRCh38 genes were not refreshed for release {version!r} "
-                  f"(found release_version={prov.get('release_version')!r}); "
-                  f"run 'pixi run update-genes' and 'pixi run bump-version {version}'",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          PY
+        run: python3 scripts/verify_release.py
       - name: Build sdist
         if: matrix.sdist
         uses: PyO3/maturin-action@v1

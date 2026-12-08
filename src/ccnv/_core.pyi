@@ -27,6 +27,7 @@ __all__ = [
     "scan_alignment_bins",
     "scan_bigwig_means",
     "scan_fasta_gc_counts",
+    "scan_fasta_gc_unindexed",
     "write_bgzf_indexed",
 ]
 
@@ -109,6 +110,17 @@ def scan_fasta_gc_counts(
     threads: int = 1,
 ) -> tuple[NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32]]:
     """Scan a FASTA file and return per-bin GC base counts, valid base counts, and 8-quantile window counts."""
+
+def scan_fasta_gc_unindexed(
+    fasta_path: str,
+    bin_size: int,
+) -> tuple[
+    list[tuple[str, int]],
+    NDArray[np.uint32],
+    NDArray[np.uint32],
+    NDArray[np.uint32],
+]:
+    """Stream an unindexed FASTA file once and return contig lengths plus per-bin GC and 8-quantile window counts."""
 
 def scan_bigwig_means(
     bw_path: str,

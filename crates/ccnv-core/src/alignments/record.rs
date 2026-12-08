@@ -1,4 +1,5 @@
 use noodles::bam;
+use noodles::cram;
 use noodles::sam;
 use noodles::sam::alignment::record::Cigar as CigarTrait;
 use noodles::sam::alignment::record::Flags;
@@ -132,8 +133,78 @@ impl SeqAccess for PackedNibbles<'_> {
     }
 }
 
+pub(super) struct CramSeq {
+    len: usize,
+    gc_total: u32,
+    valid_total: u32,
+    first4: [u8; 4],
+    last4: [u8; 4],
+}
+
+impl CramSeq {
+    #[inline(always)]
+    fn from_ascii_iter(bytes: impl Iterator<Item = u8>) -> Self {
+        let mut len = 0usize;
+        let mut gc_total = 0u32;
+        let mut valid_total = 0u32;
+        let mut first4 = [0xffu8; 4];
+        let mut last4 = [0xffu8; 4];
+        for ch in bytes {
+            let (gc, val) = ASCII_GC_LUT[usize::from(ch)];
+            gc_total += u32::from(gc);
+            valid_total += u32::from(val);
+            let b2 = ASCII_BASE2_LUT[usize::from(ch)];
+            if len < 4 {
+                first4[len] = b2;
+            }
+            last4[0] = last4[1];
+            last4[1] = last4[2];
+            last4[2] = last4[3];
+            last4[3] = b2;
+            len += 1;
+        }
+        Self {
+            len,
+            gc_total,
+            valid_total,
+            first4,
+            last4,
+        }
+    }
+
+    #[inline(always)]
+    fn from_cram_record(record: &cram::Record<'_>) -> Self {
+        Self::from_ascii_iter(sam::alignment::Record::sequence(record).iter())
+    }
+}
+
+impl SeqAccess for CramSeq {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline(always)]
+    fn base2_at(&self, idx: usize) -> u8 {
+        if idx < 4 && idx < self.len {
+            self.first4[idx]
+        } else if self.len >= 4 && idx >= self.len - 4 && idx < self.len {
+            self.last4[4 - (self.len - idx)]
+        } else {
+            0xff
+        }
+    }
+
+    #[inline(always)]
+    fn gc_and_valid_counts(&self) -> (u32, u32) {
+        (self.gc_total, self.valid_total)
+    }
+}
+
+#[cfg(test)]
 pub(super) struct AsciiBases<'a>(&'a [u8]);
 
+#[cfg(test)]
 impl SeqAccess for AsciiBases<'_> {
     #[inline(always)]
     fn len(&self) -> usize {
@@ -164,9 +235,9 @@ pub(super) trait AlignmentRecord {
         Self: 'a;
 
     fn alignment_start_0(&self) -> Result<Option<usize>, String>;
-    fn flags(&self) -> Flags;
-    fn mapq(&self) -> u8;
-    fn template_length(&self) -> i32;
+    fn flags(&self) -> Result<Flags, String>;
+    fn mapq(&self) -> Result<u8, String>;
+    fn template_length(&self) -> Result<i32, String>;
     fn cigar_summary(&self) -> Result<(usize, bool, bool), String>;
     fn seq(&self) -> Self::Seq<'_>;
 }
@@ -183,18 +254,18 @@ impl AlignmentRecord for bam::Record {
     }
 
     #[inline(always)]
-    fn flags(&self) -> Flags {
-        bam::Record::flags(self)
+    fn flags(&self) -> Result<Flags, String> {
+        Ok(bam::Record::flags(self))
     }
 
     #[inline(always)]
-    fn mapq(&self) -> u8 {
-        self.mapping_quality().map_or(255, u8::from)
+    fn mapq(&self) -> Result<u8, String> {
+        Ok(self.mapping_quality().map_or(255, u8::from))
     }
 
     #[inline(always)]
-    fn template_length(&self) -> i32 {
-        bam::Record::template_length(self)
+    fn template_length(&self) -> Result<i32, String> {
+        Ok(bam::Record::template_length(self))
     }
 
     #[inline(always)]
@@ -208,6 +279,51 @@ impl AlignmentRecord for bam::Record {
     }
 }
 
+impl AlignmentRecord for cram::Record<'_> {
+    type Seq<'a>
+        = CramSeq
+    where
+        Self: 'a;
+
+    #[inline(always)]
+    fn alignment_start_0(&self) -> Result<Option<usize>, String> {
+        sam::alignment::Record::alignment_start(self)
+            .transpose()
+            .map_err(|e| format!("invalid CRAM alignment start: {e}"))
+            .map(|opt| opt.map(|pos| usize::from(pos) - 1))
+    }
+
+    #[inline(always)]
+    fn flags(&self) -> Result<Flags, String> {
+        sam::alignment::Record::flags(self).map_err(|e| format!("invalid CRAM flags: {e}"))
+    }
+
+    #[inline(always)]
+    fn mapq(&self) -> Result<u8, String> {
+        sam::alignment::Record::mapping_quality(self)
+            .transpose()
+            .map_err(|e| format!("invalid CRAM mapping quality: {e}"))
+            .map(|opt| opt.map_or(255, u8::from))
+    }
+
+    #[inline(always)]
+    fn template_length(&self) -> Result<i32, String> {
+        sam::alignment::Record::template_length(self)
+            .map_err(|e| format!("invalid CRAM template length: {e}"))
+    }
+
+    #[inline(always)]
+    fn cigar_summary(&self) -> Result<(usize, bool, bool), String> {
+        cigar_info(sam::alignment::Record::cigar(self).as_ref())
+    }
+
+    #[inline(always)]
+    fn seq(&self) -> Self::Seq<'_> {
+        CramSeq::from_cram_record(self)
+    }
+}
+
+#[cfg(test)]
 impl AlignmentRecord for sam::alignment::RecordBuf {
     type Seq<'a> = AsciiBases<'a>;
 
@@ -217,18 +333,18 @@ impl AlignmentRecord for sam::alignment::RecordBuf {
     }
 
     #[inline(always)]
-    fn flags(&self) -> Flags {
-        sam::alignment::RecordBuf::flags(self)
+    fn flags(&self) -> Result<Flags, String> {
+        Ok(sam::alignment::RecordBuf::flags(self))
     }
 
     #[inline(always)]
-    fn mapq(&self) -> u8 {
-        self.mapping_quality().map_or(255, u8::from)
+    fn mapq(&self) -> Result<u8, String> {
+        Ok(self.mapping_quality().map_or(255, u8::from))
     }
 
     #[inline(always)]
-    fn template_length(&self) -> i32 {
-        sam::alignment::RecordBuf::template_length(self)
+    fn template_length(&self) -> Result<i32, String> {
+        Ok(sam::alignment::RecordBuf::template_length(self))
     }
 
     #[inline(always)]
@@ -337,7 +453,7 @@ fn check_filters(
 }
 
 #[inline]
-fn cigar_info<C: CigarTrait>(cigar: &C) -> Result<(usize, bool, bool), String> {
+fn cigar_info<C: CigarTrait + ?Sized>(cigar: &C) -> Result<(usize, bool, bool), String> {
     let mut ref_span = 0usize;
     let mut first_match = false;
     let mut last_match = false;
@@ -369,17 +485,18 @@ pub(super) fn process_record<R: AlignmentRecord>(
     let start_opt = record.alignment_start_0()?;
     if let Some((t_start, t_end)) = tile_bounds {
         match start_opt {
-            Some(s0) if s0 >= t_start && s0 < t_end => {}
+            Some(s0) if s0 >= t_start && (s0 < t_end || t_end == target.length) => {}
             None if t_start == 0 => {}
             _ => return Ok(()),
         }
     }
 
-    let flags = record.flags();
+    let flags = record.flags()?;
+    let mapq = record.mapq()?;
     let Some(start_0) = check_filters(
         flags,
         start_opt,
-        record.mapq(),
+        mapq,
         target.length,
         filters,
         &mut acc.qc,
@@ -387,7 +504,7 @@ pub(super) fn process_record<R: AlignmentRecord>(
         return Ok(());
     };
 
-    let tlen = record.template_length();
+    let tlen = record.template_length()?;
     let seq = record.seq();
     let is_rev = flags.is_reverse_complemented();
     if flags.is_segmented() {
@@ -610,7 +727,7 @@ mod tests {
             se_fragment_length: 120,
         };
 
-        let mut acc_bam = TileAccumulator::new(0, 0, 10, true);
+        let mut acc_bam = TileAccumulator::new(0, 0, 10, true).unwrap();
         let mut reader = bam::io::Reader::new(bam_bytes.as_slice());
         reader.read_header().unwrap();
         let mut bam_rec = bam::Record::default();
@@ -626,9 +743,29 @@ mod tests {
             .unwrap();
         }
 
-        let mut acc_ascii = TileAccumulator::new(0, 0, 10, true);
+        let mut acc_ascii = TileAccumulator::new(0, 0, 10, true).unwrap();
         for rec in &records {
             process_record(rec, &target, 100, filters, Some((0, 600)), &mut acc_ascii).unwrap();
+        }
+
+        for raw_seq in [
+            &b""[..],
+            &b"G"[..],
+            &b"ACG"[..],
+            &b"ACGT"[..],
+            &b"ACGTA"[..],
+            &b"CCGGATNCA"[..],
+            &b"TGNATCCGG"[..],
+        ] {
+            let cseq = super::CramSeq::from_ascii_iter(raw_seq.iter().copied());
+            let aseq = super::AsciiBases(raw_seq);
+            assert_eq!(super::gc_fraction(&cseq), super::gc_fraction(&aseq));
+            for is_rev in [false, true] {
+                assert_eq!(
+                    super::extract_motif(&cseq, is_rev, true, true),
+                    super::extract_motif(&aseq, is_rev, true, true)
+                );
+            }
         }
 
         let out_bam = reduce_tile_accumulators(vec![acc_bam], 10, true);
@@ -691,7 +828,7 @@ mod tests {
             collect_bands: false,
             se_fragment_length: 0,
         };
-        let mut acc = TileAccumulator::new(0, 0, 10, false);
+        let mut acc = TileAccumulator::new(0, 0, 10, false).unwrap();
         process_record(&r_fwd, &target, 100, filters, None, &mut acc).unwrap();
         process_record(&r_rev, &target, 100, filters, None, &mut acc).unwrap();
         let out = reduce_tile_accumulators(vec![acc], 10, false);
@@ -747,7 +884,7 @@ mod tests {
             collect_bands: true,
             se_fragment_length: 0,
         };
-        let mut acc = TileAccumulator::new(0, 0, 10, true);
+        let mut acc = TileAccumulator::new(0, 0, 10, true).unwrap();
         process_record(&r1, &target, 100, filters, None, &mut acc).unwrap();
         process_record(&r2, &target, 100, filters, None, &mut acc).unwrap();
         process_record(&r3, &target, 100, filters, None, &mut acc).unwrap();
@@ -758,5 +895,75 @@ mod tests {
         assert_eq!(out.count[1], 1);
         assert_eq!(out.count[2], 0);
         assert_eq!(out.count[3], 1);
+    }
+
+    #[test]
+    fn out_of_range_alignment_start_matches_between_single_and_multi_thread_tiles() {
+        let target = TargetContig {
+            header_ref_id: 0,
+            length: 1000,
+            bin_offset: 0,
+            role: ContigRole::Autosomal,
+        };
+        let filters = FilterSpec {
+            min_mapq: 1,
+            require_proper_pair: false,
+            exclude_duplicates: true,
+            exclude_secondary: true,
+            exclude_supplementary: true,
+            exclude_unmapped: true,
+            collect_bands: false,
+            se_fragment_length: 0,
+        };
+        // 1-based start 1001 => 0-based start_0 == 1000 == target.length (out of bounds).
+        let oob = make_record(
+            Flags::empty(),
+            Some(1001),
+            60,
+            0,
+            &[(CigarKind::Match, 8)],
+            b"ACGTACGT",
+        );
+
+        let mut acc_seq = TileAccumulator::new(0, 0, 10, false).unwrap();
+        process_record(&oob, &target, 100, filters, None, &mut acc_seq).unwrap();
+
+        let mut acc_single_tile = TileAccumulator::new(0, 0, 10, false).unwrap();
+        process_record(
+            &oob,
+            &target,
+            100,
+            filters,
+            Some((0, target.length)),
+            &mut acc_single_tile,
+        )
+        .unwrap();
+
+        let mut acc_tile0 = TileAccumulator::new(0, 0, 5, false).unwrap();
+        let mut acc_tile1 = TileAccumulator::new(1, 5, 5, false).unwrap();
+        process_record(&oob, &target, 100, filters, Some((0, 500)), &mut acc_tile0).unwrap();
+        process_record(
+            &oob,
+            &target,
+            100,
+            filters,
+            Some((500, target.length)),
+            &mut acc_tile1,
+        )
+        .unwrap();
+        let out_multi = reduce_tile_accumulators(vec![acc_tile0, acc_tile1], 10, false);
+
+        assert_eq!(acc_seq.qc.reads_seen, 1);
+        assert_eq!(acc_seq.qc.filter_no_start, 1);
+        assert_eq!(acc_seq.qc.reads_filtered, 1);
+        assert_eq!(acc_single_tile.qc.reads_seen, acc_seq.qc.reads_seen);
+        assert_eq!(
+            acc_single_tile.qc.filter_no_start,
+            acc_seq.qc.filter_no_start
+        );
+        assert_eq!(acc_single_tile.qc.reads_filtered, acc_seq.qc.reads_filtered);
+        assert_eq!(out_multi.qc.reads_seen, acc_seq.qc.reads_seen);
+        assert_eq!(out_multi.qc.filter_no_start, acc_seq.qc.filter_no_start);
+        assert_eq!(out_multi.qc.reads_filtered, acc_seq.qc.reads_filtered);
     }
 }
