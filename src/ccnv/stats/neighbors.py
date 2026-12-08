@@ -6,7 +6,9 @@ import logging
 import math
 import tempfile
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -20,6 +22,7 @@ from sklearn.cluster import MiniBatchKMeans
 from sklearn.exceptions import ConvergenceWarning
 from threadpoolctl import threadpool_limits
 
+from ccnv.models.buffers import close_memmap
 from ccnv.models.exceptions import InvalidInputError
 
 logger = logging.getLogger(__name__)
@@ -321,50 +324,130 @@ def compute_loco_prototype_support(
     return support, inv_keff
 
 
-def evaluate_loco_prototype_baseline(
-    values: NDArray[np.floating],
+@dataclass(frozen=True, slots=True)
+class _LocoGroupLayout:
+    """Precomputed sample-invariant prototype/contig sort layout for O(U) LOCO evaluation."""
+
+    u_count: int
+    n_contigs: int
+    n_protos: int
+    c_compact: NDArray[np.intp]
+    pids: NDArray[np.intp]
+    pw: NDArray[np.float64]
+    global_order: NDArray[np.intp]
+    sorted_prim: NDArray[np.intp]
+    sorted_c: NDArray[np.intp]
+    p_starts: NDArray[np.intp]
+    p_ends: NDArray[np.intp]
+    proto_runs: tuple[tuple[tuple[int, int, int], ...], ...]
+
+
+def _build_loco_group_layout(
     contig_ids: NDArray[np.integer],
     proto_ids: NDArray[np.uint16],
     proto_weights: NDArray[np.floating],
-) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
-    """Evaluate O(U) leave-one-contig-out prototype baselines and bin support counts."""
-    vals = np.asarray(values, dtype=np.float64)
+) -> _LocoGroupLayout:
     cids = np.asarray(contig_ids, dtype=np.int64)
     pids = np.asarray(proto_ids, dtype=np.intp)
     pw = np.asarray(proto_weights, dtype=np.float64)
-    u_count = vals.size
+    u_count = int(cids.size)
+    if u_count == 0 or pids.size == 0:
+        empty_i = np.empty(0, dtype=np.intp)
+        return _LocoGroupLayout(
+            u_count=u_count,
+            n_contigs=0,
+            n_protos=0,
+            c_compact=empty_i,
+            pids=pids,
+            pw=pw,
+            global_order=empty_i,
+            sorted_prim=empty_i,
+            sorted_c=empty_i,
+            p_starts=empty_i,
+            p_ends=empty_i,
+            proto_runs=(),
+        )
+    _, c_compact_raw = np.unique(cids, return_inverse=True)
+    c_compact = np.asarray(c_compact_raw, dtype=np.intp)
+    n_contigs = int(np.max(c_compact)) + 1
+    n_protos = int(np.max(pids)) + 1
+    prim = pids[:, 0]
+    global_order = np.asarray(np.lexsort((c_compact, prim)), dtype=np.intp)
+    sorted_prim = prim[global_order]
+    sorted_c = c_compact[global_order]
+    proto_range = np.arange(n_protos, dtype=np.intp)
+    p_starts = np.searchsorted(sorted_prim, proto_range, side="left")
+    p_ends = np.searchsorted(sorted_prim, proto_range, side="right")
+
+    runs_all: list[tuple[tuple[int, int, int], ...]] = []
+    for m in range(n_protos):
+        lo = int(p_starts[m])
+        hi = int(p_ends[m])
+        if hi <= lo:
+            runs_all.append(())
+            continue
+        c_m = sorted_c[lo:hi]
+        if n_contigs == 1 or c_m[0] == c_m[-1]:
+            runs_all.append(((0, hi - lo, int(c_m[0])),))
+            continue
+        cuts = (np.flatnonzero(c_m[1:] != c_m[:-1]) + 1).tolist()
+        runs_all.append(
+            tuple(
+                (r_lo, r_hi, int(c_m[r_lo]))
+                for r_lo, r_hi in zip([0, *cuts], [*cuts, hi - lo], strict=True)
+            )
+        )
+    return _LocoGroupLayout(
+        u_count=u_count,
+        n_contigs=n_contigs,
+        n_protos=n_protos,
+        c_compact=c_compact,
+        pids=pids,
+        pw=pw,
+        global_order=global_order,
+        sorted_prim=sorted_prim,
+        sorted_c=sorted_c,
+        p_starts=p_starts,
+        p_ends=p_ends,
+        proto_runs=tuple(runs_all),
+    )
+
+
+def _evaluate_loco_with_layout(
+    vals: NDArray[np.float64],
+    layout: _LocoGroupLayout,
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    u_count = layout.u_count
     if u_count == 0:
         return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
-
     elig = np.isfinite(vals) & (vals > 0.0)
-    if not np.any(elig) or pids.size == 0:
+    if not np.any(elig) or layout.pids.size == 0:
         return np.full(u_count, np.nan, dtype=np.float64), np.zeros(
             u_count, dtype=np.int64
         )
 
-    _, c_compact = np.unique(cids, return_inverse=True)
-    n_contigs = int(np.max(c_compact)) + 1
-    n_protos = int(np.max(pids)) + 1
-
-    e_idx = np.flatnonzero(elig)
-    e_prim = pids[e_idx, 0]
-    e_c = c_compact[e_idx]
-    e_v = vals[e_idx]
-
-    order = np.lexsort((e_c, e_prim))
-    s_prim = e_prim[order]
-    s_c = e_c[order]
-    s_v = e_v[order]
-
-    proto_range = np.arange(n_protos, dtype=np.intp)
-    p_starts = np.searchsorted(s_prim, proto_range, side="left")
-    p_ends = np.searchsorted(s_prim, proto_range, side="right")
+    n_contigs, n_protos = layout.n_contigs, layout.n_protos
+    c_compact, pids, pw = layout.c_compact, layout.pids, layout.pw
+    all_elig = bool(np.all(elig))
+    if all_elig:
+        s_c = layout.sorted_c
+        s_v = vals[layout.global_order]
+        p_starts, p_ends = layout.p_starts, layout.p_ends
+        e_c, e_v = c_compact, vals
+    else:
+        keep_ord = elig[layout.global_order]
+        s_prim = layout.sorted_prim[keep_ord]
+        s_c = layout.sorted_c[keep_ord]
+        s_v = vals[layout.global_order[keep_ord]]
+        proto_range = np.arange(n_protos, dtype=np.intp)
+        p_starts = np.searchsorted(s_prim, proto_range, side="left")
+        p_ends = np.searchsorted(s_prim, proto_range, side="right")
+        e_c, e_v = c_compact[elig], vals[elig]
 
     full_med = np.full(n_protos, np.nan, dtype=np.float64)
     full_cnt = (p_ends - p_starts).astype(np.int64)
     for m in range(n_protos):
-        lo = int(p_starts[m])
-        hi = int(p_ends[m])
+        lo, hi = int(p_starts[m]), int(p_ends[m])
         if hi > lo:
             full_med[m] = float(np.median(s_v[lo:hi]))
 
@@ -372,8 +455,7 @@ def evaluate_loco_prototype_baseline(
     loco_cnt = np.broadcast_to(full_cnt[:, np.newaxis], (n_protos, n_contigs)).copy()
 
     for m in range(n_protos):
-        lo = int(p_starts[m])
-        hi = int(p_ends[m])
+        lo, hi = int(p_starts[m]), int(p_ends[m])
         if hi <= lo:
             continue
         if n_contigs == 1:
@@ -381,21 +463,31 @@ def evaluate_loco_prototype_baseline(
                 loco_med[m, 0] = np.nan
                 loco_cnt[m, 0] = 0
             continue
-        c_m = s_c[lo:hi]
-        if c_m[0] == c_m[-1]:
-            ck_only = int(c_m[0])
-            loco_med[m, ck_only] = np.nan
-            loco_cnt[m, ck_only] = 0
-            continue
         v_m = s_v[lo:hi]
-        cuts = np.flatnonzero(c_m[1:] != c_m[:-1]) + 1
-        r_starts = [0, *cuts.tolist()]
-        r_ends = [*cuts.tolist(), int(v_m.size)]
-        for r_lo, r_hi in zip(r_starts, r_ends, strict=True):
-            ck = int(c_m[r_lo])
-            off_v = np.concatenate((v_m[:r_lo], v_m[r_hi:]))
-            loco_med[m, ck] = float(np.median(off_v))
-            loco_cnt[m, ck] = int(off_v.size)
+        if all_elig:
+            runs_m = layout.proto_runs[m]
+            if len(runs_m) == 1:
+                ck_only = runs_m[0][2]
+                loco_med[m, ck_only] = np.nan
+                loco_cnt[m, ck_only] = 0
+                continue
+            for r_lo, r_hi, ck in runs_m:
+                off_v = np.concatenate((v_m[:r_lo], v_m[r_hi:]))
+                loco_med[m, ck] = float(np.median(off_v))
+                loco_cnt[m, ck] = int(off_v.size)
+        else:
+            c_m = s_c[lo:hi]
+            if c_m[0] == c_m[-1]:
+                ck_only = int(c_m[0])
+                loco_med[m, ck_only] = np.nan
+                loco_cnt[m, ck_only] = 0
+                continue
+            cuts = (np.flatnonzero(c_m[1:] != c_m[:-1]) + 1).tolist()
+            for r_lo, r_hi in zip([0, *cuts], [*cuts, int(v_m.size)], strict=True):
+                ck = int(c_m[r_lo])
+                off_v = np.concatenate((v_m[:r_lo], v_m[r_hi:]))
+                loco_med[m, ck] = float(np.median(off_v))
+                loco_cnt[m, ck] = int(off_v.size)
 
     p_est = loco_med[pids, c_compact[:, np.newaxis]]
     p_cnt = loco_cnt[pids, c_compact[:, np.newaxis]]
@@ -451,6 +543,23 @@ def evaluate_loco_prototype_baseline(
             support[lso_rows] = 1
 
     return baselines, support
+
+
+def evaluate_loco_prototype_baseline(
+    values: NDArray[np.floating],
+    contig_ids: NDArray[np.integer],
+    proto_ids: NDArray[np.uint16],
+    proto_weights: NDArray[np.floating],
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """Evaluate O(U) leave-one-contig-out prototype baselines and bin support counts."""
+    vals = np.asarray(values, dtype=np.float64)
+    if vals.size == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
+    layout = _build_loco_group_layout(contig_ids, proto_ids, proto_weights)
+    return _evaluate_loco_with_layout(vals, layout)
+
+
+_ORIG_EVALUATE_LOCO = evaluate_loco_prototype_baseline
 
 
 def compute_kish_loco_inflation(
@@ -571,8 +680,11 @@ def calibrate_prototype_dispersion(
     kappa_frag: NDArray[np.floating] | None = None,
     max_batch_memory_mb: int = 256,
     scratch_dir: Path | None = None,
+    threads: int = 1,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Calibrate full-cohort null_mean and depth-decomposed EB bio_dispersion across all samples."""
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise InvalidInputError("threads must be a positive integer")
     counts_arr = counts if isinstance(counts, np.ndarray) else np.asarray(counts)
     exp_arr = (
         recon_expected
@@ -628,84 +740,143 @@ def calibrate_prototype_dispersion(
     else:
         kap_u = np.ones(u_count, dtype=np.float64)
 
-    shot_sum = np.zeros(u_count, dtype=np.float64)
-    lam_sum = np.zeros(u_count, dtype=np.float64)
-    shot_cnt = np.zeros(u_count, dtype=np.int32)
-    last_sup = np.zeros(u_count, dtype=np.int64)
+    loco_layout = (
+        _build_loco_group_layout(c_ids_u, pids_u, pw_u)
+        if evaluate_loco_prototype_baseline is _ORIG_EVALUATE_LOCO
+        else None
+    )
 
     def _populate_ratios(
         r_store: NDArray[np.float32], lam_store: NDArray[np.float32]
-    ) -> None:
-        nonlocal last_sup
-        for s_idx in range(n_samples):
-            c_s = np.asarray(counts_arr[u_idx, s_idx], dtype=np.float64)
-            lam_s = np.asarray(exp_arr[u_idx, s_idx], dtype=np.float64)
-            valid_in = (
-                np.isfinite(c_s) & (c_s >= 0.0) & np.isfinite(lam_s) & (lam_s > 0.0)
-            )
-            q_s = np.where(valid_in, (c_s + 0.5) / (lam_s + 0.5), np.nan)
-            base_s, sup_s = evaluate_loco_prototype_baseline(q_s, c_ids_u, pids_u, pw_u)
-            b_pos = valid_in & np.isfinite(base_s) & (base_s > 0.0) & (sup_s > 0)
-            if u_count >= 20 and int(np.count_nonzero(b_pos)) >= 8:
-                b_med = float(np.median(base_s[b_pos]))
-                if b_med > 0.0:
-                    base_s = base_s / b_med
-            last_sup = np.maximum(last_sup, sup_s)
-            ok = valid_in & np.isfinite(base_s) & (base_s > 0.0) & (sup_s > 0)
-            eff_lam = np.where(ok, lam_s * base_s, 1.0)
-            r_col = np.full(u_count, np.nan, dtype=np.float32)
-            r_unbiased = np.log2(
-                (c_s[ok] + 0.5) / (eff_lam[ok] + 0.5)
-            ) - exact_poisson_log2_jensen_bias(eff_lam[ok])
-            r_col[ok] = r_unbiased.astype(np.float32)
-            r_store[:, s_idx] = r_col
-            lam_col = np.full(u_count, np.nan, dtype=np.float32)
-            lam_col[ok] = eff_lam[ok].astype(np.float32)
-            lam_store[:, s_idx] = lam_col
-            shot_sum[ok] += kap_u[ok] * exact_poisson_log_variance(eff_lam[ok]) / LN2_SQ
-            lam_sum[ok] += eff_lam[ok]
-            shot_cnt[ok] += 1
+    ) -> tuple[
+        NDArray[np.int64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.int32],
+    ]:
+        use_fast_loco = (
+            loco_layout is not None
+            and evaluate_loco_prototype_baseline is _ORIG_EVALUATE_LOCO
+        )
+
+        def _run_sample_range(
+            bounds: tuple[int, int],
+        ) -> tuple[
+            NDArray[np.int64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.int32],
+        ]:
+            s_lo, s_hi = bounds
+            w_last_sup = np.zeros(u_count, dtype=np.int64)
+            w_shot_sum = np.zeros(u_count, dtype=np.float64)
+            w_lam_sum = np.zeros(u_count, dtype=np.float64)
+            w_shot_cnt = np.zeros(u_count, dtype=np.int32)
+            for s_idx in range(s_lo, s_hi):
+                c_s = np.asarray(counts_arr[u_idx, s_idx], dtype=np.float64)
+                lam_s = np.asarray(exp_arr[u_idx, s_idx], dtype=np.float64)
+                valid_in = (
+                    np.isfinite(c_s) & (c_s >= 0.0) & np.isfinite(lam_s) & (lam_s > 0.0)
+                )
+                q_s = np.where(valid_in, (c_s + 0.5) / (lam_s + 0.5), np.nan)
+                if use_fast_loco and loco_layout is not None:
+                    base_s, sup_s = _evaluate_loco_with_layout(q_s, loco_layout)
+                else:
+                    base_s, sup_s = evaluate_loco_prototype_baseline(
+                        q_s, c_ids_u, pids_u, pw_u
+                    )
+                b_pos = valid_in & np.isfinite(base_s) & (base_s > 0.0) & (sup_s > 0)
+                if u_count >= 20 and int(np.count_nonzero(b_pos)) >= 8:
+                    b_med = float(np.median(base_s[b_pos]))
+                    if b_med > 0.0:
+                        base_s = base_s / b_med
+                np.maximum(w_last_sup, sup_s, out=w_last_sup)
+                ok = valid_in & np.isfinite(base_s) & (base_s > 0.0) & (sup_s > 0)
+                eff_lam = np.where(ok, lam_s * base_s, 1.0)
+                r_col = np.full(u_count, np.nan, dtype=np.float32)
+                r_unbiased = np.log2(
+                    (c_s[ok] + 0.5) / (eff_lam[ok] + 0.5)
+                ) - exact_poisson_log2_jensen_bias(eff_lam[ok])
+                r_col[ok] = r_unbiased.astype(np.float32)
+                r_store[:, s_idx] = r_col
+                lam_col = np.full(u_count, np.nan, dtype=np.float32)
+                lam_col[ok] = eff_lam[ok].astype(np.float32)
+                lam_store[:, s_idx] = lam_col
+                w_shot_sum[ok] += (
+                    kap_u[ok] * exact_poisson_log_variance(eff_lam[ok]) / LN2_SQ
+                )
+                w_lam_sum[ok] += eff_lam[ok]
+                w_shot_cnt[ok] += 1
+            return w_last_sup, w_shot_sum, w_lam_sum, w_shot_cnt
+
+        workers = min(threads, n_samples)
+        if workers <= 1:
+            results = [_run_sample_range((0, n_samples))]
+        else:
+            sample_chunks = [
+                (w * n_samples // workers, (w + 1) * n_samples // workers)
+                for w in range(workers)
+            ]
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(_run_sample_range, sample_chunks))
+        out_sup = np.zeros(u_count, dtype=np.int64)
+        out_shot = np.zeros(u_count, dtype=np.float64)
+        out_lam = np.zeros(u_count, dtype=np.float64)
+        out_cnt = np.zeros(u_count, dtype=np.int32)
+        for w_sup, w_shot, w_lam, w_cnt in results:
+            np.maximum(out_sup, w_sup, out=out_sup)
+            out_shot += w_shot
+            out_lam += w_lam
+            out_cnt += w_cnt
+        return out_sup, out_shot, out_lam, out_cnt
 
     d_eb = float(max(1, n_samples - 1 - max(0, pca_rank)))
     ddof = float(n_samples) - d_eb if n_samples > 1 else 1.0
     mean_u = np.zeros(u_count, dtype=np.float64)
     obs_var_u = np.zeros(u_count, dtype=np.float64)
+    row_chunk = max(
+        256,
+        min(
+            _DISPERSION_ROW_CHUNK,
+            max(1, max_batch_memory_mb) * 1024 * 1024 // max(1, n_samples * 80),
+        ),
+    )
 
     with ExitStack() as stack:
-        if u_count * n_samples * 2 * 4 <= max(0, max_batch_memory_mb) * 1024 * 1024:
-            r_store: NDArray[np.float32] = np.empty(
-                (u_count, n_samples), dtype=np.float32
-            )
-            lam_store: NDArray[np.float32] = np.empty(
-                (u_count, n_samples), dtype=np.float32
-            )
-        else:
-            if scratch_dir is not None:
-                scratch_dir.mkdir(parents=True, exist_ok=True)
-            tmp_dir = stack.enter_context(
-                tempfile.TemporaryDirectory(prefix=".ccnv_disp_", dir=scratch_dir)
-            )
-            r_store = np.memmap(
-                Path(tmp_dir) / "loco_ratios.f32",
-                dtype=np.float32,
-                mode="w+",
-                shape=(u_count, n_samples),
-            )
-            lam_store = np.memmap(
-                Path(tmp_dir) / "loco_lams.f32",
-                dtype=np.float32,
-                mode="w+",
-                shape=(u_count, n_samples),
-            )
+        r_store: NDArray[np.float32] | None = None
+        lam_store: NDArray[np.float32] | None = None
         try:
-            _populate_ratios(r_store, lam_store)
+            if u_count * n_samples * 2 * 4 <= max(0, max_batch_memory_mb) * 1024 * 1024:
+                r_store = np.empty((u_count, n_samples), dtype=np.float32, order="F")
+                lam_store = np.empty((u_count, n_samples), dtype=np.float32, order="F")
+            else:
+                if scratch_dir is not None:
+                    scratch_dir.mkdir(parents=True, exist_ok=True)
+                tmp_dir = stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix=".ccnv_disp_", dir=scratch_dir)
+                )
+                r_store = np.memmap(
+                    Path(tmp_dir) / "loco_ratios.f32",
+                    dtype=np.float32,
+                    mode="w+",
+                    shape=(u_count, n_samples),
+                    order="F",
+                )
+                lam_store = np.memmap(
+                    Path(tmp_dir) / "loco_lams.f32",
+                    dtype=np.float32,
+                    mode="w+",
+                    shape=(u_count, n_samples),
+                    order="F",
+                )
+            last_sup, shot_sum, lam_sum, shot_cnt = _populate_ratios(r_store, lam_store)
             if isinstance(r_store, np.memmap):
                 r_store.flush()
             if isinstance(lam_store, np.memmap):
                 lam_store.flush()
             mean_lam_u = np.where(shot_cnt > 0, lam_sum / np.maximum(shot_cnt, 1), 1.0)
-            for c0 in range(0, u_count, _DISPERSION_ROW_CHUNK):
-                c1 = min(u_count, c0 + _DISPERSION_ROW_CHUNK)
+            for c0 in range(0, u_count, row_chunk):
+                c1 = min(u_count, c0 + row_chunk)
                 lam_chunk = np.asarray(lam_store[c0:c1], dtype=np.float64)
                 lam_chunk = np.where(
                     np.isfinite(lam_chunk), lam_chunk, mean_lam_u[c0:c1, np.newaxis]
@@ -719,7 +890,8 @@ def calibrate_prototype_dispersion(
                 mean_u[c0:c1] = m_c
                 obs_var_u[c0:c1] = v_c
         finally:
-            del r_store, lam_store
+            close_memmap(r_store)
+            close_memmap(lam_store)
 
     has_support = (shot_cnt > 0) & (last_sup > 0)
     null_mean[u_idx] = np.where(has_support, mean_u, 0.0).astype(np.float32)

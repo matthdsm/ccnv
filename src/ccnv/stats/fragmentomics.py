@@ -24,6 +24,7 @@ __all__ = [
     "align_histogram",
     "build_fragmentomic_feature_vector",
     "compute_band_fisher_weights",
+    "compute_band_weighted_sums",
     "compute_fragment_length_llr",
     "compute_helical_periodicity",
     "compute_motif_diversity_score",
@@ -528,6 +529,36 @@ def compute_band_fisher_weights(
     return w_24, mu_f_w, mu_m_w
 
 
+def compute_band_weighted_sums(
+    count: NDArray[np.floating] | NDArray[np.integer],
+    paired_count: NDArray[np.floating] | NDArray[np.integer],
+    frag_bands: NDArray[np.floating] | NDArray[np.integer],
+    w_24: NDArray[np.float64],
+    w_sq_24: NDArray[np.float64],
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]:
+    """Compute Fisher-weighted count, paired sum, and Kish variance sums in one 24-band matmul pass."""
+    bands_f64 = np.asarray(frag_bands, dtype=np.float64)
+    raw_f64 = np.asarray(count, dtype=np.float64)
+    paired_f64 = np.asarray(paired_count, dtype=np.float64)
+    w_stack = np.column_stack(
+        (np.asarray(w_24, dtype=np.float64), np.asarray(w_sq_24, dtype=np.float64))
+    )
+    moments = bands_f64 @ w_stack
+    w_paired = np.asarray(moments[..., 0], dtype=np.float64)
+    w_paired_sq = np.asarray(moments[..., 1], dtype=np.float64)
+    raw_unpaired = np.maximum(raw_f64 - paired_f64, 0.0)
+    w_counts = raw_unpaired + w_paired
+    has_p = paired_f64 > 0.0
+    w_tot_bin = np.where(has_p, w_counts, 0.0)
+    w_sq_bin = np.where(has_p, raw_unpaired + w_paired_sq, 0.0)
+    return w_counts, w_paired, w_tot_bin, w_sq_bin
+
+
 def evaluate_band_weighted_counts(
     frag_bands: ArrayLike,
     raw_counts: ArrayLike,
@@ -535,21 +566,19 @@ def evaluate_band_weighted_counts(
     band_weights_24: ArrayLike,
 ) -> tuple[NDArray[np.float64], NDArray[np.float32]]:
     """Evaluate Fisher-weighted coverage and compound-Poisson variance dispersion factor from 24 frag_bands."""
-    bands_f64 = np.asarray(frag_bands, dtype=np.float64)
-    raw_f64 = np.asarray(raw_counts, dtype=np.float64)
-    paired_f64 = np.asarray(paired_counts, dtype=np.float64)
     w_24 = np.asarray(band_weights_24, dtype=np.float64)
+    w_counts, _, w_tot_bin, w_sq_bin = compute_band_weighted_sums(
+        np.asarray(raw_counts, dtype=np.float64),
+        np.asarray(paired_counts, dtype=np.float64),
+        np.asarray(frag_bands, dtype=np.float64),
+        w_24,
+        np.square(w_24),
+    )
+    has_reads = w_tot_bin > 0.0
 
-    w_paired = bands_f64 @ w_24
-    raw_unpaired = np.maximum(raw_f64 - paired_f64, 0.0)
-    w_counts = raw_unpaired + w_paired
-
-    tot_w_sq = raw_unpaired + (bands_f64 @ np.square(w_24))
-    has_reads = (w_counts > 0.0) & (paired_f64 > 0.0)
-
-    kappa = np.ones(raw_f64.shape, dtype=np.float32)
+    kappa = np.ones(w_counts.shape, dtype=np.float32)
     kappa[has_reads] = np.maximum(
-        tot_w_sq[has_reads] / np.maximum(w_counts[has_reads], 1e-12),
+        w_sq_bin[has_reads] / np.maximum(w_tot_bin[has_reads], 1e-12),
         1e-6,
     ).astype(np.float32)
 

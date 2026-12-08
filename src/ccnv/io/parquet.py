@@ -12,14 +12,21 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 
 from ccnv.models import (
+    NUM_FRAG_BANDS,
+    SAMPLE_SCHEMA,
     ArtifactKind,
     GcTrackMetadata,
     ReferenceMetadata,
     SampleBuffers,
+    SampleMetadata,
+    SchemaError,
     canonical_dictionary_array,
+    decode_metadata,
     validate_gc_track_table,
+    validate_metadata,
     validate_reference_table,
     validate_sample_table,
     validate_schema,
@@ -28,6 +35,7 @@ from ccnv.models import (
 __all__ = [
     "filter_reference_branches",
     "read_gc_track_parquet",
+    "read_pruned_cohort_sample",
     "read_reference_parquet",
     "read_sample_buffers",
     "write_gc_track_parquet",
@@ -92,6 +100,102 @@ def read_sample_buffers(path: Path | str) -> SampleBuffers:
     """Read and validate a sample Parquet artifact directly into SampleBuffers."""
     return SampleBuffers.from_table(
         pq.read_table(Path(path).expanduser()), validate=True
+    )
+
+
+_PRUNED_COHORT_SAMPLE_COLS: tuple[str, str, str, str] = (
+    "count",
+    "paired_count",
+    "frag_len_sum",
+    "endpoint_count",
+)
+
+
+def read_pruned_cohort_sample(
+    path: Path | str,
+) -> tuple[
+    SampleMetadata,
+    dict[str, object],
+    NDArray[np.uint32],
+    NDArray[np.uint32],
+    NDArray[np.uint64],
+    NDArray[np.uint32],
+    bool,
+]:
+    """Validate a sample Parquet footer and read only the 4 scalar cohort assembly columns."""
+    resolved = Path(path).expanduser()
+    pf = pq.ParquetFile(resolved)
+    validate_schema(pf.schema_arrow, ArtifactKind.SAMPLE)
+    raw_meta = decode_metadata(pf.schema_arrow.metadata)
+    sample_meta = validate_metadata(raw_meta, ArtifactKind.SAMPLE)
+    expected_rows = sample_meta.expected_num_bins
+    if pf.metadata.num_rows != expected_rows:
+        raise SchemaError(
+            f"sample row count {pf.metadata.num_rows} is outside expected grid size "
+            f"{expected_rows} for bin_size={sample_meta.bin_size}"
+        )
+
+    bands_col_idx = pf.schema_arrow.get_field_index("frag_bands")
+    has_frag_bands = False
+    for rg_idx in range(pf.num_row_groups):
+        rg_meta = pf.metadata.row_group(rg_idx)
+        n_rg = int(rg_meta.num_rows)
+        if n_rg <= 0:
+            continue
+        for ci in range(bands_col_idx):
+            c_meta = rg_meta.column(ci)
+            c_stats = c_meta.statistics if c_meta.is_stats_set else None
+            if (
+                c_stats is not None
+                and c_stats.has_null_count
+                and c_stats.null_count > 0
+            ):
+                raise SchemaError(
+                    f"column {SAMPLE_SCHEMA.field(ci).name!r} contains unexpected null values"
+                )
+        col_meta = rg_meta.column(bands_col_idx)
+        stats = col_meta.statistics if col_meta.is_stats_set else None
+        if stats is not None and stats.has_null_count:
+            non_null_rows = (int(col_meta.num_values) - n_rg) // (NUM_FRAG_BANDS - 1)
+            if int(stats.null_count) > n_rg - non_null_rows:
+                raise SchemaError("column 'frag_bands' contains null list elements")
+            if int(stats.null_count) < int(col_meta.num_values):
+                has_frag_bands = True
+        elif int(col_meta.num_values) > n_rg:
+            has_frag_bands = True
+
+    tbl = pf.read(columns=list(_PRUNED_COHORT_SAMPLE_COLS))
+    if tbl.num_rows != expected_rows:
+        raise SchemaError(
+            f"sample row count {tbl.num_rows} is outside expected grid size "
+            f"{expected_rows} for bin_size={sample_meta.bin_size}"
+        )
+    for col_name in _PRUNED_COHORT_SAMPLE_COLS:
+        if tbl.column(col_name).null_count > 0:
+            raise SchemaError(f"column {col_name!r} contains unexpected null values")
+
+    return (
+        sample_meta,
+        raw_meta,
+        np.asarray(
+            tbl.column("count").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.uint32,
+        ),
+        np.asarray(
+            tbl.column("paired_count").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.uint32,
+        ),
+        np.asarray(
+            tbl.column("frag_len_sum").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.uint64,
+        ),
+        np.asarray(
+            tbl.column("endpoint_count")
+            .combine_chunks()
+            .to_numpy(zero_copy_only=False),
+            dtype=np.uint32,
+        ),
+        has_frag_bands,
     )
 
 

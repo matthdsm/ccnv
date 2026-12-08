@@ -53,7 +53,9 @@ if TYPE_CHECKING:
     from ccnv.models.buffers import (
         BranchFitArrays,
         SampleBuffers,
+        alloc_f32_matrix,
         assemble_reference_table,
+        close_memmap,
     )
     from ccnv.models.results import (
         ActiveFFSource,
@@ -123,7 +125,9 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS: Final[dict[str, str]] = {
     "BranchFitArrays": "buffers",
     "SampleBuffers": "buffers",
+    "alloc_f32_matrix": "buffers",
     "assemble_reference_table": "buffers",
+    "close_memmap": "buffers",
     "ActiveFFSource": "results",
     "BinResult": "results",
     "BranchQCStatus": "results",
@@ -271,10 +275,12 @@ __all__ = [
     "SexBranch",
     "TwinResult",
     "TwinSexPair",
+    "alloc_f32_matrix",
     "assemble_reference_table",
     "available_cpu_count",
     "build_reference_schema",
     "canonical_dictionary_array",
+    "close_memmap",
     "decode_dictionary_contigs",
     "decode_metadata",
     "encode_metadata",

@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import mmap
+import tempfile
+import threading
+import weakref
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Final, Literal
 
 import numpy as np
 import pyarrow as pa
@@ -27,8 +34,93 @@ from ccnv.models.validation import validate_sample_table
 __all__ = [
     "BranchFitArrays",
     "SampleBuffers",
+    "alloc_f32_matrix",
     "assemble_reference_table",
+    "close_memmap",
 ]
+
+_MEMMAP_LOCK: Final[threading.Lock] = threading.Lock()
+_MEMMAP_CLEANUPS: Final[dict[int, weakref.finalize]] = {}
+
+
+def _release_memmap_resources(
+    obj_id: int,
+    raw_mmap: mmap.mmap | None,
+    fh: IO[bytes] | None,
+) -> None:
+    with _MEMMAP_LOCK:
+        cur = _MEMMAP_CLEANUPS.get(obj_id)
+        if cur is not None and cur.peek() is None:
+            _MEMMAP_CLEANUPS.pop(obj_id, None)
+    try:
+        if raw_mmap is not None and not raw_mmap.closed:
+            raw_mmap.close()
+    finally:
+        if fh is not None and not fh.closed:
+            fh.close()
+
+
+def alloc_f32_matrix(
+    n_rows: int,
+    n_cols: int,
+    max_batch_memory_mb: int,
+    *,
+    scratch_dir: Path | None = None,
+    order: Literal["C", "F"] = "F",
+    zero_init: bool = False,
+) -> NDArray[np.float32]:
+    """Allocate a float32 matrix in RAM or spill to an anonymous TemporaryFile memmap above budget."""
+    if (
+        n_rows > 0
+        and n_cols > 0
+        and n_rows * n_cols * 4 > max(0, max_batch_memory_mb) * 1024 * 1024
+    ):
+        if scratch_dir is not None:
+            scratch_dir.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as stack:
+            fh = stack.enter_context(tempfile.TemporaryFile(dir=scratch_dir))
+            mmap_arr = np.memmap(
+                fh,
+                dtype=np.float32,
+                mode="w+",
+                shape=(n_rows, n_cols),
+                order=order,
+            )
+            stack.pop_all()
+        raw_mmap = getattr(mmap_arr, "_mmap", None)
+        mm_obj = raw_mmap if isinstance(raw_mmap, mmap.mmap) else None
+        obj_id = id(mmap_arr)
+        stale_fin: weakref.finalize | None = None
+        with _MEMMAP_LOCK:
+            stale_fin = _MEMMAP_CLEANUPS.pop(obj_id, None)
+            _MEMMAP_CLEANUPS[obj_id] = weakref.finalize(
+                mmap_arr, _release_memmap_resources, obj_id, mm_obj, fh
+            )
+        if stale_fin is not None:
+            stale_fin()
+        return mmap_arr
+    if zero_init:
+        return np.zeros((n_rows, n_cols), dtype=np.float32, order=order)
+    return np.empty((n_rows, n_cols), dtype=np.float32, order=order)
+
+
+def close_memmap(arr: object) -> None:
+    """Deterministically close mmap and backing TemporaryFile handles for spilled or path-backed memmaps."""
+    if arr is None:
+        return
+    fin: weakref.finalize | None = None
+    with _MEMMAP_LOCK:
+        cand = _MEMMAP_CLEANUPS.get(id(arr))
+        if cand is not None:
+            peeked = cand.peek()
+            if peeked is not None and peeked[0] is arr:
+                _MEMMAP_CLEANUPS.pop(id(arr), None)
+                fin = cand
+    if fin is not None:
+        fin()
+    raw_mmap = getattr(arr, "_mmap", None)
+    if isinstance(raw_mmap, mmap.mmap) and not raw_mmap.closed:
+        raw_mmap.close()
 
 
 @dataclass(frozen=True, slots=True)

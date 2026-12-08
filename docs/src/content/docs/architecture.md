@@ -131,7 +131,9 @@ flowchart LR
     R_REF --> LC["_load_cohort"]
     LC --> CH_ASM["cohort.load_and_assemble_cohort"]
     LC --> CH_FA["cohort.cohort_from_fasta"]
-    CH_ASM --> REB_BUF["rebinning.rebin_sample_buffers"]
+    CH_ASM --> PQ_PRUNE["parquet.read_pruned_cohort_sample"]
+    CH_ASM --> REB_MOM["rebinning._coarsen_moment_channels"]
+    CH_ASM --> BF_MEM["buffers.alloc_f32_matrix / buffers.close_memmap"]
     R_REF --> B_REF["reference.build_reference_table"]
     B_REF --> TR_LOAD["tracks.load_gc_track / tracks.load_mappability_track"]
     B_REF --> R_CR["_resolve_contig_roles"]
@@ -142,7 +144,9 @@ flowchart LR
     B_REF --> PR_FIT["prenatal.fit_prenatal_models"]
     B_REF --> PX_CAL["prenatal_chrx.calibrate_female_chrx_cov_mean"]
     B_REF --> CH_FW["cohort.build_fisher_weighted_cohort"]
-    CH_FW --> REB_MOM["rebinning._coarsen_moment_channels"]
+    CH_FW --> REB_MOM
+    CH_FW --> BF_MEM
+    CH_FW --> ST_BWS["stats.fragmentomics.compute_band_weighted_sums"]
     PR_FIT --> PR_TRN["prenatal_train._fit_chry_ffy_stage / prenatal_train._fit_auto_ffa_stage / prenatal_train._fit_frag_size_stage"]
     PR_TRN --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
     PR_TRN --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
@@ -155,8 +159,10 @@ flowchart LR
     FIT_BR --> BR_FIT["_fit_branch"]
     BR_FIT --> SB_EST["superblocks.estimate_superblock_scales"]
     BR_FIT --> REG_POI["regression.fit_poisson_covariate_trends"]
+    REG_POI --> BF_MEM
     BR_FIT --> PCA_FIT["pca.fit_whitened_pca"]
     BR_FIT --> NBR_FIT["neighbors.fit_prototype_graph / neighbors.calibrate_prototype_dispersion"]
+    NBR_FIT --> BF_MEM
     B_REF --> BF_ASM["buffers.assemble_reference_table"]
     R_REF --> PQ_WR["parquet.write_reference_parquet"]
     R_REF --> QC_R["qc.reference.run_reference_qc_on_table"]

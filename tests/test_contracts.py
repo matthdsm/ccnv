@@ -607,6 +607,7 @@ class TestStatsPackageExports(unittest.TestCase):
             "classify_twin_pregnancy",
             "compute_autosomal_density",
             "compute_band_fisher_weights",
+            "compute_band_weighted_sums",
             "compute_fragment_length_llr",
             "compute_helical_periodicity",
             "compute_kish_loco_inflation",

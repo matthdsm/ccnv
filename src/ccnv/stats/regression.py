@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 import numpy as np
@@ -20,6 +21,7 @@ from sklearn.model_selection import KFold
 from sklearn.preprocessing import SplineTransformer
 
 from ccnv._core import GC_QUANTILE_EDGES
+from ccnv.models.buffers import alloc_f32_matrix, close_memmap
 from ccnv.models.exceptions import InvalidInputError
 
 _MIN_VARIANCE_STD: Final[float] = 1e-6
@@ -654,6 +656,8 @@ def fit_poisson_covariate_trends(
     fit_mask: NDArray[np.bool_] | None = None,
     max_fit_bins: int = 65_536,
     threads: int = 1,
+    max_batch_memory_mb: int | None = None,
+    scratch_dir: Path | None = None,
 ) -> NDArray[np.float32]:
     """Fit strided zero-inclusive log-link Poisson trends and evaluate full genome via BLAS."""
     if (
@@ -701,9 +705,19 @@ def fit_poisson_covariate_trends(
     if design.size > 0 and not np.all(np.isfinite(design)):
         raise InvalidInputError("design_usable must contain only finite values")
 
-    trends = np.zeros((n_bins, n_samples), dtype=np.float32)
     if n_usable == 0 or n_samples == 0:
-        return trends
+        return (
+            np.zeros((n_bins, n_samples), dtype=np.float32)
+            if max_batch_memory_mb is None
+            else alloc_f32_matrix(
+                n_bins,
+                n_samples,
+                max_batch_memory_mb,
+                scratch_dir=scratch_dir,
+                order="F",
+                zero_init=True,
+            )
+        )
 
     usable_idx = np.flatnonzero(mask)
     exp_usable = exp_arr[usable_idx]
@@ -722,62 +736,78 @@ def fit_poisson_covariate_trends(
     else:
         cand_rel = np.arange(n_usable, dtype=np.int64)
 
-    n_fit = min(int(cand_rel.size), max_fit_bins)
-    fit_rel_idx = cand_rel[
-        np.linspace(0, int(cand_rel.size) - 1, n_fit, dtype=np.int64)
-    ]
-    fit_abs_idx = usable_idx[fit_rel_idx]
-    exp_fit = exp_usable[fit_rel_idx]
-    x_fit = np.ascontiguousarray(design[fit_rel_idx], dtype=np.float64)
-    n_features = x_fit.shape[1]
-
-    workers = min(threads, n_samples)
-    worker_suppress = workers > 1 and bool(
-        getattr(sys.flags, "context_aware_warnings", 0)
+    trends = (
+        np.zeros((n_bins, n_samples), dtype=np.float32)
+        if max_batch_memory_mb is None
+        else alloc_f32_matrix(
+            n_bins,
+            n_samples,
+            max_batch_memory_mb,
+            scratch_dir=scratch_dir,
+            order="F",
+            zero_init=True,
+        )
     )
+    try:
+        n_fit = min(int(cand_rel.size), max_fit_bins)
+        fit_rel_idx = cand_rel[
+            np.linspace(0, int(cand_rel.size) - 1, n_fit, dtype=np.int64)
+        ]
+        fit_abs_idx = usable_idx[fit_rel_idx]
+        exp_fit = exp_usable[fit_rel_idx]
+        x_fit = np.ascontiguousarray(design[fit_rel_idx], dtype=np.float64)
+        n_features = x_fit.shape[1]
 
-    def _fit_idx(s_idx: int) -> tuple[float, NDArray[np.float64]]:
-        c_col = np.asarray(counts_2d[fit_abs_idx, s_idx], dtype=np.float64)
-        return _fit_single_sample_poisson(
-            c_col,
-            float(sf_arr[s_idx]),
-            exp_fit,
-            x_fit,
-            suppress_warnings=worker_suppress,
+        workers = min(threads, n_samples)
+        worker_suppress = workers > 1 and bool(
+            getattr(sys.flags, "context_aware_warnings", 0)
         )
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", ConvergenceWarning)
-        if workers <= 1:
-            fitted = [_fit_idx(s_idx) for s_idx in range(n_samples)]
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                fitted = list(pool.map(_fit_idx, range(n_samples)))
+        def _fit_idx(s_idx: int) -> tuple[float, NDArray[np.float64]]:
+            c_col = np.asarray(counts_2d[fit_abs_idx, s_idx], dtype=np.float64)
+            return _fit_single_sample_poisson(
+                c_col,
+                float(sf_arr[s_idx]),
+                exp_fit,
+                x_fit,
+                suppress_warnings=worker_suppress,
+            )
 
-    intercepts = np.array([pair[0] for pair in fitted], dtype=np.float64)
-    if n_features == 0:
-        rates = np.exp(intercepts)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            if workers <= 1:
+                fitted = [_fit_idx(s_idx) for s_idx in range(n_samples)]
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    fitted = list(pool.map(_fit_idx, range(n_samples)))
+
+        intercepts = np.array([pair[0] for pair in fitted], dtype=np.float64)
+        if n_features == 0:
+            rates = np.exp(intercepts)
+            for r0 in range(0, n_usable, _GEMM_ROW_CHUNK):
+                r1 = min(n_usable, r0 + _GEMM_ROW_CHUNK)
+                block = exp_usable[r0:r1, np.newaxis] * rates[np.newaxis, :]
+                trends[usable_idx[r0:r1], :] = np.maximum(
+                    block.astype(np.float32), np.float32(1e-30)
+                )
+            return trends
+
+        coefs = np.column_stack([pair[1] for pair in fitted])
         for r0 in range(0, n_usable, _GEMM_ROW_CHUNK):
             r1 = min(n_usable, r0 + _GEMM_ROW_CHUNK)
-            block = exp_usable[r0:r1, np.newaxis] * rates[np.newaxis, :]
-            trends[usable_idx[r0:r1], :] = np.maximum(
-                block.astype(np.float32), np.float32(1e-30)
-            )
+            x_block = design[r0:r1]
+            exp_block = exp_usable[r0:r1, np.newaxis]
+            u_block = usable_idx[r0:r1]
+            for s0 in range(0, n_samples, _GEMM_SAMPLE_BATCH):
+                s1 = min(n_samples, s0 + _GEMM_SAMPLE_BATCH)
+                lin_block = intercepts[np.newaxis, s0:s1] + x_block @ coefs[:, s0:s1]
+                np.clip(lin_block, -_POISSON_EXP_CLIP, _POISSON_EXP_CLIP, out=lin_block)
+                np.exp(lin_block, out=lin_block)
+                lin_block *= exp_block
+                trends[u_block, s0:s1] = np.maximum(
+                    lin_block.astype(np.float32), np.float32(1e-30)
+                )
         return trends
-
-    coefs = np.column_stack([pair[1] for pair in fitted])
-    for r0 in range(0, n_usable, _GEMM_ROW_CHUNK):
-        r1 = min(n_usable, r0 + _GEMM_ROW_CHUNK)
-        x_block = design[r0:r1]
-        exp_block = exp_usable[r0:r1, np.newaxis]
-        u_block = usable_idx[r0:r1]
-        for s0 in range(0, n_samples, _GEMM_SAMPLE_BATCH):
-            s1 = min(n_samples, s0 + _GEMM_SAMPLE_BATCH)
-            lin_block = intercepts[np.newaxis, s0:s1] + x_block @ coefs[:, s0:s1]
-            np.clip(lin_block, -_POISSON_EXP_CLIP, _POISSON_EXP_CLIP, out=lin_block)
-            np.exp(lin_block, out=lin_block)
-            lin_block *= exp_block
-            trends[u_block, s0:s1] = np.maximum(
-                lin_block.astype(np.float32), np.float32(1e-30)
-            )
-    return trends
+    except BaseException:
+        close_memmap(trends)
+        raise
