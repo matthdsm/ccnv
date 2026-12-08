@@ -45,6 +45,7 @@ from ccnv.stats.neighbors import (
 from ccnv.stats.pca import project_huber_pca_wave
 from ccnv.stats.prenatal_math import (
     compute_autosomal_density,
+    effective_ffa_sigma,
     fuse_active_fetal_fraction_student_t4,
 )
 
@@ -608,7 +609,10 @@ def resolve_chry_anchor_ff(
     else:
         off_ests = [float(prenatal_result.ffa), float(prenatal_result.ffx)]
         off_ses = [
-            max(float(pm.ffa_std), 0.01),
+            max(
+                effective_ffa_sigma(float(pm.ffa_std), pm.olm_weights, has_alt_ff=True),
+                0.01,
+            ),
             max(2.0 * float(pm.female_chrx_ratio_std), 0.015),
         ]
         if prenatal_result.ff_size is not None and math.isfinite(

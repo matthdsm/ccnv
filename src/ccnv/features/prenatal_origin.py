@@ -469,6 +469,7 @@ def annotate_prenatal_origin_and_lod(
     sys_var_per_mb: float = 0.0001,
     z_threshold: float = 3.0,
     twin_min_ff: float | None = None,
+    twin_fetal_sexes: tuple[str, str] | None = None,
     sizing_shift_bp: float = 0.0,
 ) -> tuple[tuple[SegmentResult, ...], PrenatalLoDMetrics]:
     """Annotate segments with expected ratio, implied FF, discordance, 5-state origin, and LoD."""
@@ -490,28 +491,12 @@ def annotate_prenatal_origin_and_lod(
     lod_metrics = PrenatalLoDMetrics(lod_ff_35mb=lod_ff_35mb, lod_ff_3mb=lod_ff_3mb)
 
     uniform_24 = np.full(NUM_FRAG_BANDS, 1.0 / NUM_FRAG_BANDS, dtype=np.float64)
-    p_f24 = (
-        _to_24_band_density(p_fetal_density, sizing_shift_bp=sizing_shift_bp)
-        if p_fetal_density is not None
-        else uniform_24
-    )
-    if p_maternal_density is not None:
+    if p_fetal_density is None or p_maternal_density is None:
+        p_f24 = p_m24 = p0_plasma = uniform_24
+    else:
+        p_f24 = _to_24_band_density(p_fetal_density, sizing_shift_bp=sizing_shift_bp)
         p_m24 = _to_24_band_density(p_maternal_density, sizing_shift_bp=sizing_shift_bp)
         p0_plasma = f_act * p_f24 + (1.0 - f_act) * p_m24
-    elif sample_bands is not None and sample_bands.size > 0:
-        usable_idx = (
-            np.flatnonzero(bin_usable)
-            if bin_usable is not None
-            else np.arange(sample_bands.shape[0])
-        )
-        sum_bands = np.sum(sample_bands[usable_idx], axis=0, dtype=np.float64)
-        total_k = float(np.sum(sum_bands))
-        p0_plasma = sum_bands / max(total_k, 1.0) if total_k > 0 else uniform_24
-        p_m_raw = np.clip(p0_plasma - f_act * p_f24, 1e-8, None)
-        p_m24 = p_m_raw / float(np.sum(p_m_raw))
-    else:
-        p0_plasma = uniform_24
-        p_m24 = uniform_24
 
     mu_f = max(float(mu_fetal_w), 1e-4)
     mu_m = max(float(mu_maternal_w), 1e-4)
@@ -567,11 +552,17 @@ def annotate_prenatal_origin_and_lod(
                     x_base_by_dir[d_key] = r_val
                     break
 
+    is_mm_twin = twin_fetal_sexes == ("M", "M")
+    is_hemi_x_context = sca_call == "XY" and (twin_min_ff is None or is_mm_twin)
+    f_whole_x_eff = f_eff if is_mm_twin else f_min_eff
+
     xy_base_offset = 0.0
-    if sca_call == "XY" and twin_min_ff is None and "loss" in x_base_by_dir:
+    if is_hemi_x_context and "loss" in x_base_by_dir:
         xy_loss_base = x_base_by_dir["loss"]
         exp_xy_hemi = (
-            math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff)) if f_min_eff > 0.0 else 0.0
+            math.log2(max(1e-6, 1.0 - 0.5 * f_whole_x_eff))
+            if f_whole_x_eff > 0.0
+            else 0.0
         )
         xy_clamped = min(20.0, max(-20.0, xy_loss_base))
         imp_xy = _eff_to_bio_ff(2.0 * abs(2.0**xy_clamped - 1.0))
@@ -624,17 +615,15 @@ def annotate_prenatal_origin_and_lod(
                 whole_x_call = not is_focal_x_dev
             fetal_baseline_cn = (
                 1
-                if (
-                    norm_contig == "X"
-                    and sca_call == "XY"
-                    and twin_min_ff is None
-                    and not whole_x_call
-                )
+                if (norm_contig == "X" and is_hemi_x_context and not whole_x_call)
                 else 2
             )
             base_offset = xy_base_offset if fetal_baseline_cn == 1 else 0.0
             ratio_rel = seg.ratio - base_offset
-            if f_min_eff <= 0.0:
+            x_loss_eff = (
+                f_whole_x_eff if (whole_x_call and sca_call == "XY") else f_min_eff
+            )
+            if f_min_eff <= 0.0 and x_loss_eff <= 0.0:
                 exp_rel = 0.0
             elif fetal_baseline_cn == 1:
                 b0_min = max(1e-6, 2.0 - f_min_eff)
@@ -646,7 +635,7 @@ def annotate_prenatal_origin_and_lod(
             elif ratio_rel >= 0.0:
                 exp_rel = math.log2(1.0 + 0.5 * f_min_eff)
             else:
-                exp_rel = math.log2(max(1e-6, 1.0 - 0.5 * f_min_eff))
+                exp_rel = math.log2(max(1e-6, 1.0 - 0.5 * x_loss_eff))
             exp_val = base_offset + exp_rel
             expected_ratio = float(exp_val)
 
@@ -805,6 +794,7 @@ def annotate_sample_prenatal_segments(
         sample_depth_per_mb=depth_per_mb,
         z_threshold=z_threshold,
         twin_min_ff=f_twin_min,
+        twin_fetal_sexes=prenatal_result.fetal_sexes,
         sizing_shift_bp=(
             bufs.meta.fragmentomics.sizing_shift_bp
             if bufs.meta.fragmentomics is not None

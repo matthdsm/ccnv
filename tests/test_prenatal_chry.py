@@ -713,7 +713,7 @@ class TestPrenatalCalibrationAndGridRegressions(unittest.TestCase):
                 )
             )
         with patch(
-            "ccnv.features.prenatal.pca_irlba_numpy", wraps=pca_irlba_numpy
+            "ccnv.features.prenatal_train.pca_irlba_numpy", wraps=pca_irlba_numpy
         ) as mock_pca:
             meta, _, _ = fit_prenatal_models(
                 samples, entries, prenatal_bin_size=100_000, seed=42
