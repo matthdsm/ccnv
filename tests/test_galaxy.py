@@ -49,6 +49,7 @@ from helpers import write_synthetic_sample, write_test_bam
 
 import ccnv
 from ccnv.cli import app
+from ccnv.io.parquet import read_gc_track_parquet
 from ccnv.io.samplesheet import load_samplesheet
 
 _CONTIGS: tuple[tuple[str, int], ...] = (
@@ -164,6 +165,10 @@ def _command_cases(
     dat_sample = _GalaxyDataset(store / "sample_ccnv.dat", "parquet")
     dat_ref = _GalaxyDataset(store / "ref_ccnv.dat", "parquet")
     fa_none = _AttrDict(fasta_select="none")
+    fa_history = _AttrDict(
+        fasta_select="history",
+        fasta_history=_GalaxyDataset(store / "ref_fa.dat", "fasta"),
+    )
     fa_cached = _AttrDict(
         fasta_select="cached",
         fasta_cached=_AttrDict(fields=_AttrDict(path=str(store / "ref_fa.dat"))),
@@ -230,6 +235,14 @@ def _command_cases(
         fasta_cond=fa_cached,
         filters=flt_max,
     )
+    g0 = _ad(
+        "bin_size=5000;all_contigs=;checksum=--checksum;loglevel=WARNING",
+        fasta_cond=fa_history,
+    )
+    g1 = _ad(
+        "bin_size=1000;all_contigs=--all-contigs;checksum=--no-checksum;loglevel=INFO",
+        fasta_cond=fa_cached,
+    )
     r0 = _ad(
         "bin_size=5000;checksum=--checksum;loglevel=WARNING",
         source_cond=src_min,
@@ -284,6 +297,8 @@ def _command_cases(
     return [
         ("extract_min", "ccnv_extract.xml", "extract", e0, "input.bam.bai"),
         ("extract_max_csi", "ccnv_extract.xml", "extract", e1, "input.bam.csi"),
+        ("ref_gc_min", "ccnv_ref_gc.xml", "ref-gc", g0, None),
+        ("ref_gc_max", "ccnv_ref_gc.xml", "ref-gc", g1, None),
         ("reference_min", "ccnv_reference.xml", "reference", r0, None),
         ("reference_max", "ccnv_reference.xml", "reference", r1, None),
         ("reference_dash_contigs", "ccnv_reference.xml", "reference", r_dash, None),
@@ -466,6 +481,12 @@ class TestGalaxyToolSuite(unittest.TestCase):
             ]
 
         extract_outputs = _outputs("ccnv_extract.xml")
+        ref_gc_outputs = {
+            d.attrib["name"]: d.attrib["from_work_dir"]
+            for d in ET.parse(_GALAXY_DIR / "ccnv_ref_gc.xml")
+            .getroot()
+            .findall("./outputs/data")
+        }
         ref_outputs = _outputs("ccnv_reference.xml")
         ref_qc_outputs = _outputs("ccnv_ref_qc.xml")
         predict_outputs = _outputs("ccnv_predict.xml")
@@ -474,6 +495,38 @@ class TestGalaxyToolSuite(unittest.TestCase):
             root = Path(tmpdir)
             galaxy_store = root / "galaxy_datasets"
             galaxy_store.mkdir()
+
+            dat_fasta = galaxy_store / "dataset_fasta.dat"
+            dat_fasta.write_text(
+                "".join(
+                    f">{cname}\n" + ("GCAT" * (clen // 4)) + "\n"
+                    for cname, clen in _CONTIGS
+                ),
+                encoding="utf-8",
+            )
+            ref_gc_work = root / "work_ref_gc"
+            ref_gc_work.mkdir()
+            (ref_gc_work / "reference.fa").symlink_to(dat_fasta)
+            proc_gc = _run_ccnv(
+                ref_gc_work,
+                "ref-gc",
+                "reference.fa",
+                "--prefix=out",
+                f"--bin-size={_BIN_SIZE}",
+                "--threads=1",
+            )
+            self.assertEqual(proc_gc.returncode, 0, msg=proc_gc.stderr)
+            gc_track_file = ref_gc_work / ref_gc_outputs["gc_track"]
+            ref_gc_qc_file = ref_gc_work / ref_gc_outputs["qc_json"]
+            self.assertTrue(gc_track_file.is_file())
+            self.assertTrue(ref_gc_qc_file.is_file())
+            gc_tbl, gc_meta = read_gc_track_parquet(gc_track_file)
+            self.assertEqual(gc_meta.bin_size, _BIN_SIZE)
+            self.assertGreater(gc_tbl.num_rows, 0)
+            ref_gc_qc = json.loads(ref_gc_qc_file.read_text(encoding="utf-8"))
+            self.assertEqual(ref_gc_qc["bin_size"], _BIN_SIZE)
+            dat_gc_track = galaxy_store / "dataset_gc_track.dat"
+            shutil.copy2(gc_track_file, dat_gc_track)
 
             source_bam = galaxy_store / "dataset_bam.bam"
             _write_paired_bam(source_bam, _CONTIGS)
@@ -568,12 +621,14 @@ class TestGalaxyToolSuite(unittest.TestCase):
             loaded_col = load_samplesheet(collection_json)
             self.assertEqual(len(loaded_col), 10)
 
+            (ref_work / "gc.gc.ccnv").symlink_to(dat_gc_track)
             proc_ref = _run_ccnv(
                 ref_work,
                 "reference",
                 "--samplesheet=samplesheet.json",
                 "--prefix=out_ref",
                 f"--bin-size={_BIN_SIZE}",
+                "--gc=gc.gc.ccnv",
                 "--min-cohort-size=10",
                 "--min-sex-group-size=2",
                 "--threads=1",
@@ -667,6 +722,48 @@ class TestGalaxyToolSuite(unittest.TestCase):
         self.assertNotIn("wig", formats)
         self.assertNotRegex(gc_params[0].attrib.get("help", ""), r"(?i)\bwig\b")
 
+    def test_galaxy_gc_macro_supports_parquet_gc_ccnv_and_ref_gc_wrapper_exists(
+        self,
+    ) -> None:
+        tokens, xml_macros = _load_macros()
+        cov_macro = xml_macros["covariate_tracks_macro"]
+        gc_param = next(
+            p for p in cov_macro.iter("param") if p.attrib.get("argument") == "--gc"
+        )
+        formats = {
+            f.strip().lower()
+            for f in gc_param.attrib.get("format", "").split(",")
+            if f.strip()
+        }
+        self.assertIn("parquet", formats)
+        self.assertIn("gc.gc.ccnv", tokens["@STAGE_COVARIATE_TRACKS@"])
+
+        self.assertEqual(_TOOL_SUBCOMMANDS.get("ccnv_ref_gc.xml"), "ref-gc")
+        ref_gc_xml = _GALAXY_DIR / "ccnv_ref_gc.xml"
+        self.assertTrue(ref_gc_xml.is_file())
+        root = ET.parse(ref_gc_xml).getroot()
+        self.assertEqual(root.attrib.get("id"), "ccnv_ref_gc")
+        used_macros = _expand_macros_in_tree(root, xml_macros)
+        self.assertIn("checksum_param", used_macros)
+
+        shed_txt = (_GALAXY_DIR / ".shed.yml").read_text(encoding="utf-8")
+        self.assertIn("ccnv ref-gc", shed_txt)
+        self.assertIn("ccnv_ref_gc", shed_txt)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = Path(tmpdir) / "store"
+            store.mkdir()
+            cases = {c[0]: c[3] for c in _command_cases(store)}
+            self.assertIn("ref_gc_min", cases)
+            self.assertIn("ref_gc_max", cases)
+            pq_gc = _GalaxyDataset(store / "gc_pq.dat", "parquet")
+            ref_ctx = _AttrDict(
+                cases["reference_min"],
+                covariates=_AttrDict(mappability=None, gc=pq_gc, min_mappability="0.5"),
+            )
+            rendered = _render_cheetah_command("ccnv_reference.xml", ref_ctx)
+            self.assertIn("gc.gc.ccnv", rendered)
+
     def test_all_tool_commands_execute_minimal_maximal_and_detect_csi_index(
         self,
     ) -> None:
@@ -694,6 +791,7 @@ class TestGalaxyToolSuite(unittest.TestCase):
                     self.assertNotIn("", argv)
                     if label in {
                         "extract_min",
+                        "ref_gc_min",
                         "reference_min",
                         "ref_qc_min",
                         "predict_min",
@@ -701,11 +799,14 @@ class TestGalaxyToolSuite(unittest.TestCase):
                         self.assertIn("--checksum", argv)
                     if label in {
                         "extract_max_csi",
+                        "ref_gc_max",
                         "reference_max",
                         "ref_qc_max",
                         "predict_max_csi",
                     }:
                         self.assertIn("--no-checksum", argv)
+                    if label == "ref_gc_max":
+                        self.assertTrue((work_dir / "reference.fa.fai").is_symlink())
                     if xml_name == "ccnv_reference.xml":
                         self.assertGreaterEqual(
                             len(load_samplesheet(work_dir / "samplesheet.json")), 1

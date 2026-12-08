@@ -15,6 +15,7 @@ from pathlib import Path
 GALAXY_DIR = Path(__file__).resolve().parent.parent / "galaxy"
 TOOL_SUBCOMMANDS: dict[str, str] = {
     "ccnv_extract.xml": "extract",
+    "ccnv_ref_gc.xml": "ref-gc",
     "ccnv_reference.xml": "reference",
     "ccnv_ref_qc.xml": "ref-qc",
     "ccnv_predict.xml": "predict",

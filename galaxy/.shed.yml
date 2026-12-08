@@ -5,7 +5,7 @@ long_description: |
   ccnv is an independent Python/Rust bioinformatics toolkit for Copy Number Variation (CNV)
   detection in whole-genome sequencing (WGS) data at any coverage, building on published
   within-sample reference normalization methodology. This suite provides Galaxy wrappers for
-  ccnv extract, ccnv reference, ccnv ref-qc, and ccnv predict across germline and prenatal
+  ccnv extract, ccnv ref-gc, ccnv reference, ccnv ref-qc, and ccnv predict across germline and prenatal
   cell-free DNA analysis modes.
 homepage_url: https://matthdsm.github.io/ccnv/
 remote_repository_url: https://github.com/matthdsm/ccnv/tree/master/galaxy
@@ -27,7 +27,7 @@ suite:
   name: suite_ccnv
   description: Complete ccnv pipeline suite for germline and prenatal WGS copy-number analysis.
   long_description: |
-    Installs all four ccnv Galaxy tools (ccnv_extract, ccnv_reference, ccnv_ref_qc, and
+    Installs all five ccnv Galaxy tools (ccnv_extract, ccnv_ref_gc, ccnv_reference, ccnv_ref_qc, and
     ccnv_predict) for end-to-end germline constitutional and prenatal cell-free DNA
     whole-genome sequencing copy-number variation analysis.
   type: repository_suite_definition

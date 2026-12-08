@@ -150,7 +150,7 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
             root_p = Path(root_dir)
             for fname in sorted(filenames):
                 if fname == "test_release_tasks.py" or not fname.endswith(
-                    (".py", ".md")
+                    (".py", ".md", ".mmd")
                 ):
                     continue
                 path = root_p / fname
