@@ -1,4 +1,4 @@
-FROM ghcr.io/prefix-dev/pixi:0.85.0 AS build
+FROM ghcr.io/prefix-dev/pixi:0.86.0 AS build
 
 WORKDIR /app
 COPY pyproject.toml pixi.lock Cargo.toml Cargo.lock README.md LICENSE.md ./
