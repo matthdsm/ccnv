@@ -157,21 +157,21 @@ Refreshing this catalog via `pixi run update-genes` is a mandatory release gate 
 | Field | Value |
 | :--- | :--- |
 | **Genome Build** | `GRCh38` |
-| **Updated Date (UTC)** | `2026-12-03` |
-| **Stamped Release Version** | `1.3.0` |
+| **Updated Date (UTC)** | `2026-12-10` |
+| **Stamped Release Version** | `1.4.0` |
 | **License** | `CC0-1.0 / Public Domain` |
 | **Bundle Resource** | `src/ccnv/io/genes_hg38.tsv.gz` |
-| **Bundle Gzip Size** | `84607` bytes |
-| **Bundle SHA-256** | `9ae46ee259f65f085ede05e4d025c3729f4ac11928bef6efff4afa16a5849441` |
-| **Total Gene Intervals** | `5956` |
-| **Unique HGNC Gene Symbols** | `5952` |
+| **Bundle Gzip Size** | `84621` bytes |
+| **Bundle SHA-256** | `8ae9512a4a3eb2ee455d3cd714a540c65a4368be9323aecbd840ca91ab871a4c` |
+| **Total Gene Intervals** | `5957` |
+| **Unique HGNC Gene Symbols** | `5953` |
 
 ### 4.2 Curation & Coordinate Inclusion Criteria
 
 - **Approved Protein-Coding Vocabulary**: Symbols and `HGNC` identifiers are normalized against the approved HGNC `protein-coding gene` nomenclature set, excluding pseudogenes, non-coding RNAs, and withdrawn symbols.
-- **ClinGen Dosage Sensitivity (`1180` genes)**: Genes with haploinsufficiency or triplosensitivity evidence scores in `1` (Little), `2` (Emerging), `3` (Sufficient), or `30` (Autosomal Recessive).
-- **ClinGen Gene-Disease Validity (`2869` genes)**: Genes carrying `Definitive`, `Strong`, `Moderate`, or `Limited` gene-disease validity classifications (excluding `Disputed`, `Refuted`, and `No Known Disease Relationship`).
-- **Gene Curation Coalition / GenCC (`5896` genes)**: Genes carrying `Definitive`, `Strong`, `Moderate`, `Limited`, or `Supportive` classifications across member clinical curation panels.
+- **ClinGen Dosage Sensitivity (`1183` genes)**: Genes with haploinsufficiency or triplosensitivity evidence scores in `1` (Little), `2` (Emerging), `3` (Sufficient), or `30` (Autosomal Recessive).
+- **ClinGen Gene-Disease Validity (`2874` genes)**: Genes carrying `Definitive`, `Strong`, `Moderate`, or `Limited` gene-disease validity classifications (excluding `Disputed`, `Refuted`, and `No Known Disease Relationship`).
+- **Gene Curation Coalition / GenCC (`5897` genes)**: Genes carrying `Definitive`, `Strong`, `Moderate`, `Limited`, or `Supportive` classifications across member clinical curation panels.
 - **Male-Specific `chrY` MSY Protein-Coding Genes (`43` genes)**: Approved `Yp`/`Yq` protein-coding genes ensuring complete microdeletion locus coverage (`SRY`, `AZFa`/`AZFb`/`AZFc`) in germline male and male-fetus prenatal profiles.
 - **GRCh38 Coordinate Mapping**: Primary 0-based half-open gene spans are resolved from UCSC `ncbiRefSeqSelect` (MANE Select / RefSeq Select canonical transcripts) on `chr1`–`chr22`, `chrX`, and `chrY` (retaining both `chrX` and `chrY` pseudoautosomal `PAR1`/`PAR2` homologs), with fallback to longest curated `NM_` transcripts in `ncbiRefSeqCurated` and ClinGen GRCh38 coordinates.
 
@@ -179,9 +179,9 @@ Refreshing this catalog via `pixi run update-genes` is a mandatory release gate 
 
 | Source | License | Records Parsed | Bytes | Last-Modified | SHA-256 |
 | :--- | :--- | ---: | ---: | :--- | :--- |
-| [ClinGen Dosage Sensitivity Gene Curation List (GRCh38)](https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv) | `CC0-1.0` | 1,541 | 250,000 | `Thu, 03 Dec 2026 08:32:24 GMT` | `a63b02da3c7c0281d1da3407549694969785a645a1a60f118dd2a33f09c7ff47` |
-| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,741 | 1,142,450 | `Thu, 03 Dec 2026 12:19:37 GMT` | `ed7ad0971de24294f4b2ce67d8dab51e7ca7e749f969cd290e76b6d86b1e9d11` |
-| [Gene Curation Coalition (GenCC) Curated Submissions](https://search.thegencc.org/download/action/submissions-export-tsv) | `CC0-1.0` | 31,856 | 27,536,251 | `Sun, 29 Nov 2026 06:03:30 GMT` | `21367bbba6500e0910bd76330fd479a3d77a4ba965de959029c3669d3b152830` |
-| [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,585 | 17,062,111 | `Tue, 01 Dec 2026 14:38:35 GMT` | `93072525b78fe9af096a1ce20faf94aaa2f82344ee45bf690bd7111cf8937d6f` |
+| [ClinGen Dosage Sensitivity Gene Curation List (GRCh38)](https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv) | `CC0-1.0` | 1,545 | 250,620 | `Thu, 10 Dec 2026 08:32:24 GMT` | `83f0572074722fc520e59a878277d7b14b848a6a167c4071224517b31c418caf` |
+| [ClinGen Gene-Disease Validity Curations](https://search.clinicalgenome.org/kb/gene-validity/download) | `CC0-1.0` | 3,747 | 1,144,266 | `Thu, 10 Dec 2026 11:12:20 GMT` | `a171e175d9c71ea5cbb996dc1ca347bd9df17a4c4ca064f2e58dd0ba825adefb` |
+| [Gene Curation Coalition (GenCC) Curated Submissions](https://search.thegencc.org/download/action/submissions-export-tsv) | `CC0-1.0` | 31,868 | 27,552,037 | `Sun, 06 Dec 2026 06:03:06 GMT` | `9f09e9e5472295cc5598a6a817ae022f229677656f2c3fe39e354887e1adf663` |
+| [HGNC Complete Approved Human Gene Nomenclature Set](https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt) | `CC0-1.0` | 45,632 | 17,074,053 | `Tue, 08 Dec 2026 16:14:41 GMT` | `806c55f9a3527fe220c9d99846677181534529f1231c76e97c015eaa51b96eed` |
 | [UCSC GRCh38 NCBI RefSeq Select / MANE Select Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqSelect.txt.gz) | `Public Domain` | 22,438 | 2,521,395 | `Wed, 13 Aug 2025 15:30:41 GMT` | `c57ad06a75bf02c48a69ea233fa814e9f7d653b9b586d7f81435729cc1f49828` |
 | [UCSC GRCh38 NCBI RefSeq Curated Transcripts](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/ncbiRefSeqCurated.txt.gz) | `Public Domain` | 105,019 | 4,801,131 | `Wed, 13 Aug 2025 15:30:40 GMT` | `67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca` |
