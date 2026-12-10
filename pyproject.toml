@@ -80,17 +80,17 @@ channels = ["conda-forge", "bioconda"]
 platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
 
 [tool.pixi.dependencies]
+gcc = ">=16.2.0,<16.3"
+jinja2 = ">=3.1.6,<4"
+maturin = ">=1.8,<2.0"
 numpy = ">=2.5,<3"
 pyarrow = ">=26,<27"
 python = ">=3.12,<4"
+pyyaml = ">=6.0"
+rust = "*"
 scikit-learn = ">=1.9,<2"
 scipy = ">=1.18,<2"
 typer = ">=0.29,<0.30"
-jinja2 = ">=3.1.6,<4"
-gcc = ">=16.2.0,<16.3"
-pyyaml = ">=6.0"
-rust = "*"
-maturin = ">=1.8,<2.0"
 
 [tool.pixi.target.linux.dependencies]
 binutils = "*"
