@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Higher Default Segment Z-Score Threshold (`--z-threshold 5.0`)**: Raised the default `ccnv predict` segment calling cutoff from `3.0` to `5.0` across the CLI, Python API, and Galaxy wrapper to suppress false-positive off-target calls while preserving clinical sensitivity.
 - **Leaner Runtime Dependencies & Galaxy `ref-gc` Wrapper**: Replaced `polars` with `pyarrow` and streaming NumPy/Python I/O for BED/VCF reports and BED GC tracks, and added a Galaxy ToolShed wrapper for `ccnv ref-gc`.
 
 ### Fixed

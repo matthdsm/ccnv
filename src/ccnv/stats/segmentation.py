@@ -606,7 +606,7 @@ def segment_and_score_genome(
     penalty: float | None = None,
     sensitivity: float = 1.0,
     mode: AnalysisMode = "germline",
-    z_threshold: float = 3.0,
+    z_threshold: float = 5.0,
     ratio_threshold: float | None = None,
     min_size: int = 2,
     jump: int = 1,

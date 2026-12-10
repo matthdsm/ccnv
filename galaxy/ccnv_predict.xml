@@ -124,7 +124,7 @@
         <expand macro="covariate_tracks_macro"/>
         <section name="calling" title="Segmentation and calling options" expanded="false">
             <param argument="--penalty" type="float" value="1.0" min="0.000001" label="Breakpoint penalty multiplier (gamma)" help="Multiplier on calibrated mBIC segmentation penalty."/>
-            <param argument="--z-threshold" type="float" value="3.0" min="0.000001" label="Absolute segment Z-score cutoff" help="Minimum |Z| threshold for calling gains and losses."/>
+            <param argument="--z-threshold" type="float" value="5.0" min="0.000001" label="Absolute segment Z-score cutoff" help="Minimum |Z| threshold for calling gains and losses."/>
             <param argument="--ratio-threshold" type="float" optional="true" value="" min="0.000001" label="Absolute log2-ratio cutoff (optional)" help="When set, overrides --z-threshold with an absolute log2-ratio threshold."/>
             <param argument="--min-reference-bins" type="integer" value="3" min="1" label="Minimum within-sample reference prototypes"/>
             <param argument="--mask-repeats" type="integer" value="3" min="1" label="Within-sample outlier masking iterations"/>

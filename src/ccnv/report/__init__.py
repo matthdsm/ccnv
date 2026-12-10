@@ -114,7 +114,7 @@ def write_outputs(
     threads: int = 1,
     cytobands: Sequence[Cytoband] | None = None,
     genes: Sequence[GeneInterval] | None = None,
-    z_threshold: float = 3.0,
+    z_threshold: float = 5.0,
     ratio_threshold: float | None = None,
     prenatal_result: FetalFractionResult | None = None,
     mode: AnalysisMode = "germline",

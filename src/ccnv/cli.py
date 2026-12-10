@@ -648,7 +648,7 @@ def predict(
             callback=_require_positive_float,
             help="Absolute segment z call cutoff",
         ),
-    ] = 3.0,
+    ] = 5.0,
     ratio_threshold: Annotated[
         float | None,
         typer.Option(

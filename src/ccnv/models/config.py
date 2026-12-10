@@ -414,7 +414,7 @@ class PredictConfig:
     prefix: Path
     sex: SexBranch | Literal["autosomal", "female", "male"] = SexBranch.autosomal
     penalty: float = 1.0
-    z_threshold: float = 3.0
+    z_threshold: float = 5.0
     ratio_threshold: float | None = None
     min_reference_bins: int = 3
     mask_repeats: int = 3

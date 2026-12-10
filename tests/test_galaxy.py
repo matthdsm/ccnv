@@ -205,7 +205,7 @@ def _command_cases(
         "pca_components=8;max_batch_memory_mb=512;min_cohort_size=12;min_sex_group_size=4;cohort_qc_action=warn;qc_report=--no-qc-report"
     )
     call_min = _ad(
-        "penalty=1.0;z_threshold=3.0;ratio_threshold=;min_reference_bins=3;mask_repeats=3;max_blacklist_gap=2000000"
+        "penalty=1.0;z_threshold=5.0;ratio_threshold=;min_reference_bins=3;mask_repeats=3;max_blacklist_gap=2000000"
     )
     call_max = _ad(
         "penalty=1.2;z_threshold=3.5;ratio_threshold=0.15;min_reference_bins=4;mask_repeats=2;max_blacklist_gap=1500000"

@@ -127,7 +127,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `-t`, `--threads` | CPU count | Total CPU budget for alignment streaming, projection, and segmentation. |
 | `--sex` | `autosomal` | Branch selection: `autosomal` (infers sex when sex branches exist), `female`, or `male`. (In `prenatal` mode, `chrX` always normalizes against the diploid `XX` female branch, and $5\text{ kb}$ `chrY` normalizes via `prenatal_ffy` when `fetal_sex == "M"` and is omitted when `fetal_sex == "F"`). |
 | `--penalty` | `1.0` | Breakpoint penalty multiplier $\gamma$ for mBIC segmentation over euchromatic arm blocks. |
-| `--z-threshold` | `3.0` | Absolute precision-weighted segment Z-score threshold for calling gains and losses. |
+| `--z-threshold` | `5.0` | Absolute precision-weighted segment Z-score threshold for calling gains and losses. |
 | `--ratio-threshold` | unset | Absolute $\log_2$ ratio call threshold (overrides `--z-threshold` when set). |
 | `--min-reference-bins` | `3` | Minimum within-sample reference prototypes required to normalize a target bin. |
 | `--mask-repeats` | `3` | Outlier-masking iterations during within-sample normalization. |

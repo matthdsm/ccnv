@@ -268,7 +268,7 @@ def render_genome_plot(
     *,
     cytobands: Sequence[Cytoband] | None = None,
     genes: Sequence[GeneInterval] | None = None,
-    z_threshold: float = 3.0,
+    z_threshold: float = 5.0,
     ratio_threshold: float | None = None,
     sample_name: str | None = None,
     prenatal_result: FetalFractionResult | None = None,

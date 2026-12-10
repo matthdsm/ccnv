@@ -706,7 +706,7 @@ def annotate_prenatal_origin_and_lod(
     sca_call: SCACall = "XX",
     sample_depth_per_mb: float = 10000.0,
     sys_var_per_mb: float = 0.0001,
-    z_threshold: float = 3.0,
+    z_threshold: float = 5.0,
     twin_min_ff: float | None = None,
     twin_fetal_sexes: tuple[str, str] | None = None,
     sizing_shift_bp: float = 0.0,
@@ -821,7 +821,7 @@ def annotate_sample_prenatal_segments(
     bin_usable: NDArray[np.bool_] | None = None,
     prenatal_meta: PrenatalModelMetadata | None = None,
     prenatal_result: FetalFractionResult,
-    z_threshold: float = 3.0,
+    z_threshold: float = 5.0,
 ) -> tuple[tuple[SegmentResult, ...], PrenatalLoDMetrics | None]:
     """Annotate sample segments using prenatal model metadata and sample band prefix sums."""
     bufs = SampleBuffers.coerce(sample)
