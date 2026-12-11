@@ -3,7 +3,7 @@ title: ccnv
 description: Copy-number analysis for whole-genome sequencing
 ---
 
-[![PyPI Version](https://img.shields.io/pypi/v/ccnv.svg)](https://pypi.org/project/ccnv/) [![Bioconda Version](https://img.shields.io/conda/vn/bioconda/ccnv.svg)](https://anaconda.org/bioconda/ccnv) [![Galaxy Toolshed - Tool Version](https://img.shields.io/galaxytoolshed/v/ccnv_predict/matthdsm/ccnv_predict)](https://toolshed.g2.bx.psu.edu/repositories/aa0380be26a4eb0a) [![nf-core modules](https://img.shields.io/badge/nf--core-modules-green?logo=nf-core&logoColor=green)](https://nf-co.re/modules/) [![DOI](https://zenodo.org/badge/github/1340649924.svg)](https://doi.org/10.5281/zenodo.24390872)
+[![PyPI Version](https://img.shields.io/pypi/v/ccnv.svg)](https://pypi.org/project/ccnv/) [![Bioconda Version](https://img.shields.io/conda/vn/bioconda/ccnv.svg)](https://anaconda.org/bioconda/ccnv) [![Galaxy Toolshed - Tool Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftoolshed.g2.bx.psu.edu%2Fapi%2Fga4gh%2Ftrs%2Fv2%2Ftools%2Fmatthdsm~ccnv_predict~ccnv_predict%2Fversions&query=%24%5B-1%3A%5D.id&label=galaxytoolshed&prefix=v&color=007ec6)](https://toolshed.g2.bx.psu.edu/repositories/aa0380be26a4eb0a) [![nf-core modules](https://img.shields.io/badge/nf--core-modules-green?logo=nf-core&logoColor=green)](https://nf-co.re/modules/) [![DOI](https://zenodo.org/badge/github/1340649924.svg)](https://doi.org/10.5281/zenodo.24390872)
 
 `ccnv` is an independent Python 3.12+ bioinformatics toolkit for copy-number variation (CNV) detection in whole-genome sequencing (WGS) data at any coverage, building on published within-sample reference normalization methodology (Straver et al., *Nucleic Acids Research*, 2014; Raman et al., *Nucleic Acids Research*, 2019).
 
