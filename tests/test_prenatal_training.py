@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -240,6 +241,54 @@ class TestPrenatalTraining(unittest.TestCase):
         self.assertEqual(int(np.count_nonzero(auto_m)), 50)
         self.assertEqual(int(np.count_nonzero(chrx_m)), 30)
         self.assertEqual(int(np.count_nonzero(chry_m)), 15)
+
+    def test_fit_prenatal_models_zero_count_autosomal_gap_emits_no_runtime_warning(
+        self,
+    ) -> None:
+        contig_lengths = {
+            "chr1": 1_000_000,
+            "chr2": 1_000_000,
+            "chrX": 1_000_000,
+            "chrY": 15_000,
+        }
+        samples: list[SampleBuffers] = []
+        entries: list[SamplesheetEntry] = []
+        for idx in range(6):
+            is_male = idx >= 3
+            sample = _make_prenatal_sample(
+                contig_lengths,
+                is_male=is_male,
+                ff=0.14 if is_male else 0.0,
+                seed=300 + idx,
+            )
+            sample.count[:20] = 0
+            samples.append(sample)
+            entries.append(
+                SamplesheetEntry(
+                    filepath=Path(f"gap_{idx}.ccnv"),
+                    sex="M" if is_male else "F",
+                )
+            )
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
+            _, fits, _ = fit_prenatal_models(
+                samples,
+                entries,
+                prenatal_bin_size=100_000,
+                seed=42,
+            )
+
+        runtime_warnings = [
+            str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)
+        ]
+        self.assertEqual(runtime_warnings, [])
+        auto_fit = next(f for f in fits if f.branch == BRANCH_PRENATAL_AUTOSOMAL)
+        self.assertTrue(bool(auto_fit.masked[0]))
+        if auto_fit.null_mean is None:
+            self.fail("expected non-None null_mean on prenatal_autosomal")
+        self.assertEqual(float(auto_fit.null_mean[0]), 0.0)
+        self.assertTrue(bool(np.all(np.isfinite(auto_fit.null_mean))))
 
 
 if __name__ == "__main__":

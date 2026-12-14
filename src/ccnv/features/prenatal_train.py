@@ -360,20 +360,26 @@ def _fit_auto_ffa_stage(
     clean_rows = (
         ~quarantined if np.any(~quarantined) else np.ones(n_samples, dtype=np.bool_)
     )
-    auto_masked = np.mean(np.isfinite(log2_ratios_100k[clean_rows]), axis=0) < 0.99
+    finite_ratios = np.isfinite(log2_ratios_100k)
+    clean_finite = finite_ratios[clean_rows]
+    clean_counts = np.sum(clean_finite, axis=0)
+    auto_masked = (clean_counts / max(1, clean_finite.shape[0])) < 0.99
     if np.all(auto_masked):
         auto_masked[:] = False
 
-    raw_ratios = np.where(np.isfinite(log2_ratios_100k), log2_ratios_100k, np.nan)
-    del log2_ratios_100k
-    with np.errstate(all="ignore"):
-        mean_features = np.nan_to_num(
-            np.nanmean(raw_ratios[clean_rows], axis=0), nan=0.0
-        )
-    x_autosomal = np.where(
-        np.isnan(raw_ratios), mean_features[np.newaxis, :], raw_ratios
+    clean_sums = np.sum(
+        np.where(clean_finite, log2_ratios_100k[clean_rows], 0.0), axis=0
     )
-    del raw_ratios
+    mean_features = np.divide(
+        clean_sums,
+        clean_counts,
+        out=np.zeros(n_auto_100k, dtype=np.float64),
+        where=clean_counts > 0,
+    )
+    x_autosomal = np.where(
+        finite_ratios, log2_ratios_100k, mean_features[np.newaxis, :]
+    )
+    del log2_ratios_100k, finite_ratios
 
     unmasked_cols = ~auto_masked
     n_unmasked = int(np.count_nonzero(unmasked_cols))

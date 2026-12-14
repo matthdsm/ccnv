@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prenatal Reference Empty-Slice Warning**: Fixed a spurious NumPy `Mean of empty slice` `RuntimeWarning` during `ccnv reference --mode prenatal` on zero-coverage 100 kb autosomal gap and centromere bins.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added
