@@ -118,7 +118,7 @@ See the [CLI Reference](https://matthdsm.github.io/ccnv/cli/) for all options an
 
 WGS read depth fluctuates across chromosomes even in diploid samples: GC-rich and AT-rich regions amplify unevenly, repetitive regions lose uniquely mapped reads, and each library carries its own fragment-length, DNA extraction, and sequencing batch effects. Comparing a test sample only against a static control average leaves sample-specific "genomic waves" behind whenever a new library differs slightly from the training panel.
 
-`ccnv` solves this with two complementary normalization steps. First, **between-sample modeling** removes library-level GC, mappability, fragment-size, and cohort batch trends learned from normal controls. Second, **within-sample normalization** groups genomic windows that co-vary across controls into reference sets on *other* chromosomes. Each window in a test sample is then scored against its matched off-chromosome windows in that same sample, canceling sample-specific technical waves while preventing a gain or loss on one chromosome from biasing its own baseline.
+`ccnv` solves this with two complementary normalization steps. First, **between-sample modeling** removes library-level GC, mappability, fragment-size, and cohort batch trends learned from normal controls. Second, **within-sample normalization** groups genomic windows that co-vary across controls into reference clusters on *other* chromosomes. Each window in a test sample is then scored against its matched off-chromosome windows in that same sample, canceling sample-specific technical waves while preventing a gain or loss on one chromosome from biasing its own baseline.
 
 ![ccnv pipeline overview metro map](docs/assets/readme-pipeline.svg)
 

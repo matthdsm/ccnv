@@ -31,11 +31,7 @@ ccnv extract ALIGNMENT [--prefix PREFIX] [options]
 | `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
 
-By default, only canonical chromosomes (positive integer chromosomes `>= 1` plus `X` and `Y`, with or without a `chr` prefix) are binned; mitochondrial, decoy, random, unplaced, ALT, and EBV contigs are skipped. Pass `--all-contigs` for non-numeric chromosome naming schemes or custom scaffolds.
-
-:::caution
-**Human GRCh38 `*_alt` Scaffolds & `--all-contigs`**: Do not pass `--all-contigs` on human assemblies containing `*_alt`, decoy, or unplaced scaffolds, as each scaffold is binned as a separate chromosome instead of being merged onto canonical chromosomes. For human GRCh38 analysis, use `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware pipeline across all reference and test samples), and never mix `no_alt` and `*_alt` alignments between `ccnv reference` and `ccnv predict` or pair an ALT-aligned sample with a `--fasta` flat reference.
-:::
+By default, only canonical chromosomes (positive integer chromosomes `>= 1` plus `X` and `Y`, with or without a `chr` prefix) are binned; mitochondrial, decoy, random, unplaced, ALT, and EBV contigs are skipped. Pass `--all-contigs` for non-numeric chromosome naming schemes or custom scaffolds (see [Coordinate & Storage Formats](pipeline.md#coordinate--storage-formats) for GRCh38 alternate-contig guidance).
 
 ![ccnv extract command flow metro map](/ccnv/diagrams/cli-extract.svg)
 

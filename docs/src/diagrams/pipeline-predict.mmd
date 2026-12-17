@@ -26,7 +26,7 @@ graph LR
     subgraph norm_sec [Prenatal Pre-Norm & Projection]
         pren_ff[FF, 4D SCA, Twin & Fisher Weighting]
         proj[DESeq2, GC & Huber PCA]
-        proto[Prototype log2 Ratio]
+        proto[Ref-Cluster log2 Ratio]
         eb_w[MAPQ & EB Weights (+ 5 kb chrY)]
         pren_ff -->|prenatal| proj
         proj -->|germline,prenatal| proto
@@ -34,7 +34,7 @@ graph LR
     end
 
     subgraph call_sec [Segmentation & Calling]
-        pelt[Arm Split & Rust PELT]
+        pelt[Arm Split & Segmentation]
         blue[BLUE Z-Scores]
         germ_call[Integer CN & Mosaic Calls]
         pren_ann[5-State Origin, LoD_FF & Chaos Guard]

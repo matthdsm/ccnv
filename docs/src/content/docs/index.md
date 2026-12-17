@@ -128,7 +128,7 @@ run_predict(
 - [Outputs & Visualization](outputs/index.md): Canonical reference for Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, interactive HTML genome viewer, and bundled gene track provenance.
 - [Architecture & Call Graphs](architecture.md): Module dependency tiers and AST-verified pipeline call-graph DAGs.
 - [API Reference](/ccnv/api/ccnv/): Module-by-module Python and compiled Rust API reference.
-- [Mathematical Methodology](methodology.md): Statistical models, assumptions, model selections, and constant provenance.
+- [Mathematical Methodology](methodology.md): Statistical models, assumptions, model selections, and default parameters.
 - **Machine-Readable LLM Indexes**: [Site `llms.txt`](/ccnv/llms.txt), [Full Prose `llms-full.txt`](/ccnv/llms-full.txt), and [API `llms.txt`](/ccnv/api/ccnv/llms.txt) (every page also exposes a raw `.md` twin).
 
 ---

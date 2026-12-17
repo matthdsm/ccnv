@@ -13,7 +13,7 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 | :--- | :--- | :--- | :--- |
 | `extract` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `3.0.0` sample Parquet with 9 binned count, MAPQ, fragmentomic, and 5' motif channels plus header metadata. |
 | `extract` | `<prefix>.ccnv.extract_qc.json` | always | MultiQC-compatible stage QC report with read filter counters, fragmentomics, and `"run"` provenance ([QC Reports](qc-reports.md#extract)). |
-| `reference` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `3.0.0` reference Parquet with 18-column autosomal-anchored branch models, PCA loadings, prototypes, and optional prenatal models. |
+| `reference` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `3.0.0` reference Parquet with 18-column autosomal-anchored branch models, PCA loadings, reference clusters, and optional prenatal models. |
 | `reference` | `<prefix>.ccnv.reference_qc.json` | `--qc-report` (default) | MultiQC-compatible reference audit report with branch verdicts and `"run"` provenance; disable with `--no-qc-report` ([QC Reports](qc-reports.md#reference--ref-qc)). |
 | `ref-gc` | `<prefix>.gc.ccnv` | always | Zstandard-compressed Schema `3.0.0` pre-parsed GC track Parquet storing additive per-bin GC, valid-base, and 200 bp quantile counts for fast `--gc` loading. |
 | `ref-gc` | `<prefix>.ccnv.ref_gc_qc.json` | always | MultiQC-compatible GC track preparation report with bin counts, mean GC, and `"run"` provenance ([QC Reports](qc-reports.md#ref-gc)). |
@@ -31,7 +31,7 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 
 - **0-Based Half-Open Coordinates**: All internal bins, `.ccnv` Parquet tables, and BED deliverables use 0-based half-open `[start, end)` intervals. VCFv4.2 deliverables use 1-based closed coordinates per the VCFv4.2 specification.
 - **Natural Contig Ordering**: Output records in BED, VCF, and HTML reports follow natural contig sort order (`chr1`–`chr22`, `chrX`, `chrY`, or organism-specific header contigs). Sample `.ccnv` Parquet files preserve exact alignment header contig order and partial final bin bounds.
-- **Single-Pass BGZF & Automatic `.tbi` / `.csi` Indexing**: BED and VCF files are written in a single streaming pass via the compiled Rust `ccnv._core` writer (`noodles-bgzf`, `noodles-tabix`, `noodles-csi`). Standard Tabix (`.tbi`) indexes are emitted by default, switching automatically to `.csi` whenever any contig exceeds `512 MiB` ($2^{29} = 536{,}870{,}912\text{ bp}$).
+- **Single-Pass BGZF & Automatic `.tbi` / `.csi` Indexing**: BED and VCF files are written in a single streaming pass via the compiled Rust [`ccnv._core`](https://github.com/matthdsm/ccnv/blob/master/crates/ccnv-core/src/bgzf_index.rs) writer (`noodles-bgzf`, `noodles-tabix`, `noodles-csi`). Standard Tabix (`.tbi`) indexes are emitted by default, switching automatically to `.csi` whenever any contig exceeds `512 MiB` ($2^{29} = 536{,}870{,}912\text{ bp}$).
 
 ## Parquet Artifacts (`<prefix>.ccnv`)
 
@@ -69,9 +69,9 @@ Reference tables store 18 columns partitioned by `branch` (`autosomal`, `female_
 | `gc_quantiles` | `fixed_size_list<float32, 8>` (nullable) | 8-quantile `200 bp` sub-bin GC profile for coarse-grid Poisson bias correction. |
 | `ref_frag_len`, `ref_ep_rate` | `float32` | Cohort reference mean fragment length and endpoint rate covariates (`-1.0` sentinel when missing or non-finite). |
 | `pca_mean`, `pca_loadings` | `float32`, `fixed_size_list<float32, pca_rank>` (nullable when `pca_rank == 0`) | Cohort variance-whitened PCA baseline mean and SVHT principal component loadings (cross-projected onto autosomal scores for `female_sex`/`male_sex`). |
-| `proto_ids`, `proto_weights` | `fixed_size_list<uint16, 4>`, `fixed_size_list<float16, 4>` | $k=4$ nearest off-chromosome prototype indices (indexing `autosomal` prototypes on `female_sex`/`male_sex`) and normalized inverse-distance weights. |
-| `mean_distance` | `float32` | Mean weighted distance to assigned prototypes (used by `ref-qc`). |
-| `null_mean`, `bio_dispersion` | `float32` | Empirical Bayes (`squeeze_var`) null log-ratio offset and depth-decomposed biological dispersion. |
+| `proto_ids`, `proto_weights` | `fixed_size_list<uint16, 4>`, `fixed_size_list<float16, 4>` | $k=4$ nearest off-chromosome reference cluster indices (indexing `autosomal` clusters on `female_sex`/`male_sex`) and normalized inverse-distance weights. |
+| `mean_distance` | `float32` | Mean weighted distance to assigned reference clusters (used by `ref-qc`). |
+| `null_mean`, `bio_dispersion` | `float32` | Empirical Bayes ([`squeeze_var`](https://github.com/matthdsm/ccnv/blob/master/src/ccnv/stats/neighbors.py)) null log-ratio offset and depth-decomposed biological dispersion. |
 | `ref_mean_mapq` | `float32` | Post-QC cohort-pooled mean capped MAPQ (`-1.0` sentinel on masked bins, flat FASTA references, zero-MAPQ inputs, and prenatal summary branches). |
 
 ### GC Track Parquet (`ref-gc`)
@@ -97,7 +97,7 @@ All BED outputs are bgzipped, tab-delimited, 0-based half-open, and indexed with
 | `ratio` | Within-sample normalized $\log_2$ copy-number ratio. |
 | `zscore` | Per-bin standardized Z-score. |
 | `weight` | Depth-decomposed Empirical Bayes inverse-variance precision weight. |
-| `reference_size` | Number of off-chromosome reference prototypes used to normalize the bin. |
+| `reference_size` | Number of off-chromosome reference bins (across matched reference clusters) used to normalize the bin. |
 | `masked` | Boolean mask flag (`true` / `false`). |
 | `branch` | Reference branch applied to the bin (`autosomal`, `female_sex`, `male_sex`, or `prenatal_ffy`). |
 
@@ -131,7 +131,7 @@ Generated by default (`--vcf`; disable with `--no-vcf`). `_segments.vcf.gz` cont
 | `INFO/MOSAIC_FRAC`, `INFO/MOSAIC_CI` | `_segments`, `_calls` (germline & prenatal) | `Float` (`1`, `2`) | Posterior mean mosaic fraction (4 decimals) and 95% credible interval `[low, high]` (`Number=2`, emitted when finite). |
 | `INFO/ISCN` | `_calls` | `String` | ISCN 2020/2024 copy-number notation when cytobands match (spaces percent-encoded as `%20` per VCFv4.2). |
 | `FORMAT/LOG2R`, `FORMAT/ZSCORE`, `FORMAT/WEIGHT` | all VCFs | `Float` | Normalized $\log_2$ ratio, Z-score, and precision weight. |
-| `FORMAT/REF_SIZE` | `_bins` | `Integer` | Number of within-sample reference prototypes used. |
+| `FORMAT/REF_SIZE` | `_bins` | `Integer` | Number of within-sample reference bins used to normalize the bin. |
 | `FORMAT/BINS` | `_segments`, `_calls` | `Integer` | Number of unmasked bins spanning the segment. |
 | `##fetalSex`, `##fetalFraction`, `##scaCall` | prenatal `_segments`, `_calls` | Header meta | Sample-level inferred fetal sex, `active_ff`, and SCA classification. |
 | `INFO/DISCORDANT`, `INFO/DISC_REASON` | prenatal `_segments`, `_calls` | `Flag`, `String` | Prenatal dosage discordance flag and reason code. |

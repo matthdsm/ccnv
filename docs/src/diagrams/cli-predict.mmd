@@ -12,7 +12,7 @@ graph LR
         stream[Stream & Branch Select]
         pren_ff[FF, 4D SCA, Twin & Fisher Weighting]
         cov[GC & Huber PCA]
-        proto[Prototype Norm & EB (+ 5 kb chrY)]
+        proto[Ref-Cluster Norm & EB (+ 5 kb chrY)]
         in_smp -->|germline,prenatal| stream
         stream -->|germline| cov
         stream -->|prenatal| pren_ff

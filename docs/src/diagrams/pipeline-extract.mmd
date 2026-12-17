@@ -22,7 +22,7 @@ graph LR
         hdr -->|bam,cram| canon
     end
 
-    subgraph scan_sec [Rust ccnv._core Streaming]
+    subgraph scan_sec [Alignment Streaming]
         idx_chk[Verify Index]
         tile_scan[50 Mb Parallel Tiles]
         no_idx[No Index Needed]
