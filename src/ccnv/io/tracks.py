@@ -704,7 +704,7 @@ def load_gc_track(
     starts: NDArray[np.int64],
     ends: NDArray[np.int64],
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float32] | None]:
-    """Load per-bin GC content in [0, 1], N-base mask, and optional FASTA GC quantiles."""
+    """Load per-bin GC content in [0, 1], N-base mask, and optional 8-band GC quantiles."""
     kind = _classify_gc_source(path)
     gc_quantiles: NDArray[np.float32] | None = None
     if kind == "ccnv":

@@ -7,6 +7,10 @@
 %%metro file: smp_in | BAM/CRAM/.ccnv | Test Sample
 %%metro file: ref_in | Parquet | Reference .ccnv
 %%metro file: out_files | BED/VCF/HTML | BED, VCF, QC & HTML
+%%metro grid: load_sec | 0,0
+%%metro grid: norm_sec | 1,0
+%%metro grid: call_sec | 2,0
+%%metro grid: out_sec | 3,0
 
 graph LR
     subgraph load_sec [Load & Compatibility]
@@ -19,19 +23,21 @@ graph LR
         compat -->|germline,prenatal,ref| branch
     end
 
-    subgraph norm_sec [Projection & Normalization]
+    subgraph norm_sec [Prenatal Pre-Norm & Projection]
+        pren_ff[FF, 4D SCA, Twin & Fisher Weighting]
         proj[DESeq2, GC & Huber PCA]
-        proto[Prototype log2 Ratio]
-        eb_w[Masking & EB Weights]
+        proto[Ref-Cluster log2 Ratio]
+        eb_w[MAPQ & EB Weights (+ 5 kb chrY)]
+        pren_ff -->|prenatal| proj
         proj -->|germline,prenatal| proto
         proto -->|germline,prenatal| eb_w
     end
 
     subgraph call_sec [Segmentation & Calling]
-        pelt[Arm Split & Rust PELT]
+        pelt[Arm Split & Segmentation]
         blue[BLUE Z-Scores]
-        germ_call[Integer CN (0-4+)]
-        pren_ann[SCA, active_ff & Origin]
+        germ_call[Integer CN & Mosaic Calls]
+        pren_ann[5-State Origin, LoD_FF & Chaos Guard]
         pelt -->|germline,prenatal| blue
         blue -->|germline| germ_call
         blue -->|prenatal| pren_ann
@@ -41,7 +47,8 @@ graph LR
         out_files[ ]
     end
 
-    branch -->|germline,prenatal| proj
+    branch -->|germline| proj
+    branch -->|prenatal| pren_ff
     eb_w -->|germline,prenatal| pelt
     germ_call -->|germline| out_files
     pren_ann -->|prenatal| out_files

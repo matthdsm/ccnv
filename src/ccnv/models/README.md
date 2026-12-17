@@ -6,7 +6,7 @@ The `ccnv.models` package defines pure domain types, frozen configuration contai
 
 ## Interface
 
-- [`buffers.py:SampleBuffers`](./buffers.py), [`BranchFitArrays`](./buffers.py), & [`assemble_reference_table`](./buffers.py): Zero-copy NumPy-backed sample buffer containers (`SampleBuffers.from_table`, `SampleBuffers.coerce`, `SampleBuffers.to_table`, including `mapq_sum` and `motif_groups`) and 18-column reference branch table builders (`ref_mean_mapq`).
+- [`buffers.py:SampleBuffers`](./buffers.py), [`BranchFitArrays`](./buffers.py), [`assemble_reference_table`](./buffers.py), [`alloc_f32_matrix`](./buffers.py), & [`close_memmap`](./buffers.py): Zero-copy NumPy-backed sample buffer containers (`SampleBuffers.from_table`, `SampleBuffers.coerce`, `SampleBuffers.to_table`, including `mapq_sum` and `motif_groups`), 18-column reference branch table builders (`ref_mean_mapq`), and RAM/temporary-memmap `float32` matrix allocation and deterministic cleanup helpers.
 - [`config.py:ExtractConfig`](./config.py), [`ReferenceConfig`](./config.py), [`ReferenceGCConfig`](./config.py), [`ReferenceQCConfig`](./config.py), [`PredictConfig`](./config.py), [`CohortQcAction`](./config.py), & [`CohortQcThresholds`](./config.py): Frozen configuration dataclasses (including `PredictConfig.mosaic = True` and `min_mosaic_fraction = 0.15`) and cohort screening policy/threshold models for CLI and programmatic entry points, alongside `DEFAULT_BIN_SIZE` (`5000`), `DEFAULT_MIN_MAPPABILITY` (`0.5`), `AnalysisMode`, `SexBranch`, `gc_track_path`, and `parquet_path`.
 - [`config.py:ReadFilters`](./config.py): Alignment filtering rules (`min_mapping_quality = 1`, `exclude_duplicates = True`, `exclude_secondary = True`, `exclude_supplementary = True`, `exclude_unmapped = True`, `require_proper_pair = True`).
 - [`domain.py:ContigLookup`](./domain.py), [`Cytoband`](./domain.py), [`GeneInterval`](./domain.py), [`SamplesheetEntry`](./domain.py): Immutable genomic layout records and $`O(1)`$ normalized chromosome resolvers.
@@ -24,11 +24,11 @@ The `ccnv.models` package defines pure domain types, frozen configuration contai
 
 - [`validation.py:validate_sample_table`](./validation.py), [`validate_gc_track_table`](./validation.py), & [`validate_reference_table`](./validation.py): Enforce exact `SAMPLE_SCHEMA` (9 coordinate-free per-bin columns with $`\sum_g \text{motif\_groups}[b,g] \le \text{endpoint\_count}[b]`$), `GC_TRACK_SCHEMA` (3 coordinate-free additive per-bin count columns), or `REFERENCE_SCHEMA` (18 columns including non-nullable `ref_mean_mapq`) field types, `SCHEMA_VERSION = "3.0.0"`, and `0-based-half-open` coordinate bounds $`0 \le \text{start} \lt \text{end} \le \text{length}`$.
 - [`config.py:ReadFilters`](./config.py): `min_mapping_quality` is an integer threshold and flag filters are strict booleans.
-- [`domain.py:natural_sort_key`](./domain.py): Tokenizes stripped chromosome names so numeric chunks sort before case-folded text chunks (`1..22` before `M`, `X`, `Y`).
+- [`domain.py:natural_sort_key`](./domain.py): Tokenizes contig names so numeric chunks sort before case-folded text chunks (`1..22` before `M`, `X`, `Y`).
 
 ## Side Effects
 
-- None
+- [`buffers.py:alloc_f32_matrix`](./buffers.py): Spills `float32` matrices exceeding `max_batch_memory_mb` to anonymous `tempfile.TemporaryFile`-backed `np.memmap` files (creating `scratch_dir` when provided only on spill, not for in-memory allocations; deterministically released via [`close_memmap`](./buffers.py) or weakref finalizers).
 
 ## Verification
 

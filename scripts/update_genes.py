@@ -400,7 +400,7 @@ def render_gene_provenance_markdown(prov: Mapping[str, object]) -> str:
     lines = [
         "## 4. Bundled Gene Track Provenance",
         "",
-        "This section documents the upstream open-license curations, cryptographic digests, and filtering criteria backing the bundled GRCh38 clinical gene annotation track (`src/ccnv/io/genes_hg38.tsv.gz`) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).",
+        f"This section documents the upstream open-license curations, cryptographic digests, and filtering criteria backing the bundled GRCh38 clinical gene annotation track ([`{BUNDLE_REL_PATH}`](https://github.com/matthdsm/ccnv/blob/master/{BUNDLE_REL_PATH})) rendered inside `<prefix>_plot.html` (overridable via `--genes` in [CLI Reference](../cli.md)).",
         "",
         ":::note",
         "Refreshing this catalog via `pixi run update-genes` is a mandatory release gate enforced by `pixi run bump-version` and the GitHub Actions release pipeline.",
@@ -414,7 +414,7 @@ def render_gene_provenance_markdown(prov: Mapping[str, object]) -> str:
         f"| **Updated Date (UTC)** | `{prov.get('updated_date', '')}` |",
         f"| **Stamped Release Version** | {rel_disp} |",
         f"| **License** | `{prov.get('license', 'CC0-1.0 / Public Domain')}` |",
-        f"| **Bundle Resource** | `{prov.get('bundle_resource', BUNDLE_REL_PATH)}` |",
+        f"| **Bundle Resource** | [`{prov.get('bundle_resource', BUNDLE_REL_PATH)}`](https://github.com/matthdsm/ccnv/blob/master/{prov.get('bundle_resource', BUNDLE_REL_PATH)}) |",
         f"| **Bundle Gzip Size** | `{prov.get('bundle_gzip_bytes', 0)}` bytes |",
         f"| **Bundle SHA-256** | `{prov.get('bundle_sha256', '')}` |",
         f"| **Total Gene Intervals** | `{prov.get('gene_count', 0)}` |",

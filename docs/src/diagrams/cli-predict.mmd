@@ -10,18 +10,21 @@ graph LR
     subgraph norm_sec [Streaming & Normalization]
         in_smp[ ]
         stream[Stream & Branch Select]
+        pren_ff[FF, 4D SCA, Twin & Fisher Weighting]
         cov[GC & Huber PCA]
-        proto[Prototype Norm & EB]
+        proto[Ref-Cluster Norm & EB (+ 5 kb chrY)]
         in_smp -->|germline,prenatal| stream
-        stream -->|germline,prenatal| cov
+        stream -->|germline| cov
+        stream -->|prenatal| pren_ff
+        pren_ff -->|prenatal| cov
         cov -->|germline,prenatal| proto
     end
 
     subgraph seg_sec [Segmentation & Calling]
         pelt[PELT + mBIC]
         call[BLUE Z-Scores]
-        germ[Integer CN Calls]
-        pren[SCA, Twin & Origin]
+        germ[Integer CN & Mosaic Calls]
+        pren[5-State Origin, LoD_FF & Chaos Guard]
         pelt -->|germline,prenatal| call
         call -->|germline| germ
         call -->|prenatal| pren

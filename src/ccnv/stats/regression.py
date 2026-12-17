@@ -1,4 +1,4 @@
-"""Exogenous log-link Poisson covariate regression, super-block scaling, logit ensembles, and robust location estimators."""
+"""Exogenous log-link Poisson covariate regression, logit ensembles, and robust location estimators."""
 
 from __future__ import annotations
 

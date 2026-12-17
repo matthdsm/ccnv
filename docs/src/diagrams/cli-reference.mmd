@@ -9,30 +9,39 @@
 %%metro file: out_ref | Parquet/JSON | Ref .ccnv & QC
 
 graph LR
-    subgraph load_sec [Input & Rebinning]
+    subgraph load_sec [Input & Screening]
         in_ss[ ]
-        in_fa[ ]
         val[Validate & Rebin]
+        cqc[Cohort QC Screen]
+        in_fa[ ]
+        flat_init[Uniform Depth & Covariate Mask]
         in_ss -->|cohort,prenatal| val
-        in_fa -->|flat| val
+        val -->|cohort,prenatal| cqc
+        in_fa -->|flat| flat_init
     end
 
-    subgraph norm_sec [Scaling & Branching]
+    subgraph pre_sec [Sex & Prenatal Pre-Fit]
+        sex[2D Sex Inference]
+        pren[FFY, 100 kb FFA/FFX, FF_size & Fisher/DM]
+    end
+
+    subgraph fit_sec [CNV Branch Fitting & Output]
         cov[DESeq2 & Poisson GC]
-        sex[Sex & Branching]
-        cov -->|cohort,flat,prenatal| sex
-    end
-
-    subgraph fit_sec [Modeling & Output]
         pca[SVHT PCA]
-        proto[Prototypes & EB Nulls]
-        pren[FFY, FFA, FFX & Fisher]
+        proto[Reference Cluster Graph]
+        eb[EB Nulls & Arm Var]
+        write_ref[Schema 3.0.0]
         out_ref[ ]
-        pca -->|cohort,flat,prenatal| proto
-        proto -->|cohort,flat,prenatal| out_ref
-        pren -->|prenatal| out_ref
+        cov -->|cohort,prenatal| pca
+        pca -->|cohort,prenatal| proto
+        proto -->|cohort,prenatal| eb
+        eb -->|cohort,prenatal| write_ref
+        proto -->|flat| write_ref
+        write_ref -->|cohort,flat,prenatal| out_ref
     end
 
-    val -->|cohort,flat,prenatal| cov
-    sex -->|cohort,flat,prenatal| pca
-    sex -->|prenatal| pren
+    cqc -->|cohort| sex
+    cqc -->|prenatal| pren
+    sex -->|cohort| cov
+    pren -->|prenatal| cov
+    flat_init -->|flat| proto

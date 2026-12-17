@@ -19,11 +19,11 @@ flowchart TD
         H --> I["ccnv.models.schemas: REFERENCE_SCHEMA Parquet (.ccnv)"]
     end
     subgraph Inference["Sample Inference & Segmentation"]
-        A -.-> J["ccnv.predict: extract_for_predict, normalize_branch & normalize_prenatal_chry"]
+        A -.-> J["ccnv.predict: extract_for_predict & normalize_branch / ccnv.features.prenatal: normalize_prenatal_chry"]
         I --> J
         C --> J
         J --> K["ccnv.stats.segmentation: Pre-Split Euchromatic Segmentation (Compiled Rust PELT + mBIC)"]
-        K --> L["ccnv.stats.segmentation: Multi-Scale BLUE Scoring & Integer CN Bayes Factor Calling"]
+        K --> L["ccnv.stats.segmentation: Multi-Scale BLUE Scoring, Integer CN & Continuous Mosaic Bayes Factor Calling"]
     end
     subgraph Reporting["Artifact Generation"]
         L --> M["ccnv.report: write_outputs (BED.gz / VCF.gz / Tabix via ccnv._core)"]
@@ -35,7 +35,7 @@ flowchart TD
 
 #### 1. Binned Read Counting, 24-Band Fragmentomics, Cleavage Motifs, and Coordinate Contracts
 
-Alignments are processed contig-by-contig with high-performance tile streaming using the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`). Reads failing quality criteria (unmapped, missing reference start, secondary, supplementary, duplicate, improper pair on paired reads when `--require-proper-pair` is active, or below `--min-mapq`) are excluded. Target contigs are partitioned into 0-based half-open intervals $`[s_i, e_i)`$ of width $`w`$ (default $`5{,}000\text{ bp}`$), truncating the terminal bin to contig length $`L`$. Properly paired upstream templates (`TLEN > 0`) are binned at their fragment midpoint (`start + TLEN // 2`) across nine channels (`count: uint32`, `paired_count: uint32`, `frag_len_sum: uint64`, `short_frag_count: uint32` for $`[80, 150]\text{ bp}`$ inserts, `endpoint_count: uint32`, `frag_gc_sum: float32`, 24 fixed-edge piecewise-uniform fragment length bands `frag_bands`, capped primary-template `mapq_sum: uint32`, and 8-channel 5' dinucleotide cleavage `motif_groups`) alongside sample-level $`5'`$ 4-mer motifs and 1-bp length histograms (`ccnv.fragmentomics`, exposing `(380, 600] bp` `ultra_hmw_fraction`), while single-end reads bin by 0-based `reference_start` and record `motif_groups` at exact 5' cleavage bins. Contained integer-multiple coarsening uses a vectorized NumPy `np.add.reduceat` fast path aggregating all channels, whereas non-nested rebinning uses cumulative count knot interpolation preserving `count` and `mapq_sum` (clearing fragmentomic channels and `ccnv.fragmentomics` metadata).
+Alignments are processed contig-by-contig with high-performance tile streaming using the compiled Rust `ccnv._core` scanner (`noodles-bam` and `noodles-cram`). Reads failing quality criteria (unmapped, missing reference start, secondary, supplementary, duplicate, improper pair on paired reads unless `--allow-improper-pairs` is set via `ReadFilters.require_proper_pair`, or below `--min-mapq`) are excluded. Target contigs are partitioned into 0-based half-open intervals $`[s_i, e_i)`$ of width $`w`$ (default $`5{,}000\text{ bp}`$), truncating the terminal bin to contig length $`L`$. Properly paired upstream templates (`TLEN > 0`) are binned at their fragment midpoint (`start + TLEN // 2`) across nine channels (`count: uint32`, `paired_count: uint32`, `frag_len_sum: uint64`, `short_frag_count: uint32` for $`[80, 150]\text{ bp}`$ inserts, `endpoint_count: uint32`, `frag_gc_sum: float32`, 24 fixed-edge piecewise-uniform fragment length bands `frag_bands`, capped primary-template `mapq_sum: uint32`, and 8-channel 5' dinucleotide cleavage `motif_groups`) alongside sample-level $`5'`$ 4-mer motifs and 1-bp length histograms (`ccnv.fragmentomics`, exposing `(380, 600] bp` `ultra_hmw_fraction`), while single-end reads bin by 0-based `reference_start` and record `motif_groups` at exact 5' cleavage bins. Contained integer-multiple coarsening uses a vectorized NumPy `np.add.reduceat` fast path aggregating all channels, whereas non-nested rebinning uses cumulative count knot interpolation preserving `count` and `mapq_sum` (clearing fragmentomic channels and `ccnv.fragmentomics` metadata).
 
 #### 2. 1 Mb Super-Block DESeq2 Scaling & Zero-Inclusive PoissonRegressor Covariate Normalization
 
@@ -58,7 +58,7 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 ### Subpackages & Contracts
 
 - `features`: [features/README.md](./features/README.md) - Binning, dynamic rebinning, pre-reference cohort anomaly screening, 1 Mb super-block DESeq2 cohort normalization, covariate masking, sex inference, fragmentomics feature transforms, and prenatal inference workflows.
-- `io`: [io/README.md](./io/README.md) - High-performance tile streaming via `ccnv._core`, external track ingestion (FASTA, BigWig, BED/WIG/TSV, custom and bundled GRCh38 cytobands), samplesheet validation, and versioned Parquet I/O.
+- `io`: [io/README.md](./io/README.md) - High-performance tile streaming via `ccnv._core`, external track ingestion (`.gc.ccnv`, FASTA, BigWig, BED/bedGraph/TSV, custom and bundled GRCh38 cytobands, and BED/TSV/GTF/GFF3 or bundled GRCh38 clinical gene tracks), samplesheet validation, and versioned Parquet I/O.
 - `models`: [models/README.md](./models/README.md) - Domain types, configuration containers, result dataclasses, zero-copy `SampleBuffers` and `BranchFitArrays`, Arrow `3.0.0` schemas, metadata and prenatal metadata models, validation routines, and exceptions.
 - `qc`: [qc/README.md](./qc/README.md) - Sample read accounting, ultra-HMW lysis QC, reference usability auditing (`PASS`/`WARN`/`FAIL`), and atomic JSON QC payload writers.
 - `report`: [report/README.md](./report/README.md) - Single-pass atomic bgzipped/tabix BED and VCFv4.2 serializers via `ccnv._core` (with mosaic fractions/CIs and ISCN) and self-contained offline Plotly HTML genome viewer (`plotly-gl2d-2.35.2.min.js.gz`) with a collapsible aberrations table and TSV export.
@@ -82,7 +82,7 @@ Contigs are pre-split at masked gaps $`\gt 2\text{ Mb}`$ into contiguous euchrom
 - [`features/cohort.py:validate_cohort`](./features/cohort.py): Cohort samples must share identical contig order, contig lengths, bin intervals, and homogeneous sequencing pairing (all paired-end or all single-end).
 - [`features/covariates.py:validate_min_mappability`](./features/covariates.py): Minimum mappability must be a finite float in $`[0.0, 1.0]`$.
 - [`stats/neighbors.py:fit_prototype_graph`](./stats/neighbors.py): Builds global signal-space Prototype Graph clusters ($`M \le 2{,}048`$), while [`evaluate_loco_prototype_baseline`](./stats/neighbors.py) and [`compute_loco_prototype_support`](./stats/neighbors.py) enforce leave-one-contig-out (LOCO) donor exclusion so same-contig donor bins are never used.
-- [`stats/segmentation.py:segment_and_score_genome`](./stats/segmentation.py): Bins must be sorted and non-overlapping ($`\text{start}_{i+1} \ge \text{end}_i`$) with finite positive penalty and $`\text{jump} \ge 1`$.
+- [`stats/segmentation.py:segment_and_score_genome`](./stats/segmentation.py): Bins must be sorted and non-overlapping ($`\text{start}_{i+1} \ge \text{end}_i`$) with finite positive penalty or sensitivity and $`\text{jump} \ge 1`$.
 - [`features/normalization.py:normalize_branch`](./features/normalization.py): Requires at least `min_reference_bins` surviving prototype references per bin.
 
 ## Side Effects

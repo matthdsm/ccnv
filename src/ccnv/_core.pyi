@@ -93,7 +93,7 @@ def scan_alignment_bins(
         min_mapq: Minimum mapping quality threshold.
         require_proper_pair: Require SAM proper-pair flag for paired-end fragment midpoint binning.
         threads: Worker thread budget for parallel tile scanning and decompression.
-        fasta_path: Reference FASTA path (required for CRAM decoding and fragment GC).
+        fasta_path: Reference FASTA path (required for CRAM decoding).
         collect_bands: Populate the 24-band per-bin fragment length histogram matrix.
         se_fragment_length: Optional single-end fragment extension length in base pairs.
         exclude_duplicates: Skip PCR/optical duplicate reads.
@@ -103,7 +103,7 @@ def scan_alignment_bins(
         collect_motifs: Populate the 8-channel per-bin 5' dinucleotide cleavage-motif matrix.
 
     Returns:
-        Structured dictionary of per-bin count, capped MAPQ sum (``mapq_sum``), 8-channel 5' cleavage-motif (``motif_groups``), and fragmentomic arrays, histograms, 256-mer motifs, and QC tallies.
+        Structured dictionary of per-bin count, capped MAPQ sum (``mapq_sum``), 8-channel 5' cleavage-motif (``motif_groups``), and fragmentomic arrays, length histograms, 256 5' 4-mer motif counts, and QC tallies.
     """
 
 def read_fasta_contigs_core(fasta_path: str) -> list[tuple[str, int]]:
@@ -126,7 +126,7 @@ def scan_fasta_gc_unindexed(
     NDArray[np.uint32],
     NDArray[np.uint32],
 ]:
-    """Stream an unindexed FASTA file once and return contig lengths plus per-bin GC and 8-quantile window counts."""
+    """Stream an unindexed FASTA file once and return contig lengths plus per-bin GC base counts, valid base counts, and 8-quantile window counts."""
 
 def scan_bigwig_means(
     bw_path: str,

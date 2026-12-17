@@ -150,7 +150,7 @@ def read_pruned_cohort_sample(
     bool,
     bool,
 ]:
-    """Validate a sample Parquet footer and read only the 5 scalar cohort assembly columns."""
+    """Validate a sample Parquet footer and return metadata, 5 scalar cohort columns, and band/motif presence flags."""
     resolved = Path(path).expanduser()
     pf = pq.ParquetFile(resolved)
     validate_schema(pf.schema_arrow, ArtifactKind.SAMPLE)

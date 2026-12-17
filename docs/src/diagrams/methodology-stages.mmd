@@ -4,40 +4,46 @@
 %%metro line: core | Core CNV Model (S1-S7) | #2db572
 %%metro line: prenatal | Prenatal cfDNA Model (S8-S9) | #9b59b6
 %%metro grid: prep_sec | 0,0
-%%metro grid: ref_sec | 1,0
 %%metro grid: pren_sec | 1,1
-%%metro grid: inf_sec | 2,0
+%%metro grid: ref_sec | 2,0
+%%metro grid: call_sec | 3,0
 
 graph LR
     subgraph prep_sec [Binning, Scaling & Sex]
-        s1[S1. 24-Band Binning]
+        s1[S1. 9-Channel Binning]
         s2[S2. DESeq2 & Poisson GC]
         s3[S3. Sex Inference]
         s1 -->|core,prenatal| s2
         s2 -->|core,prenatal| s3
     end
 
-    subgraph ref_sec [Germline Modeling & Calling]
-        s4[S4. SVHT PCA & Huber]
-        s5[S5. Prototypes & EB]
-        s6[S6. Norm & Weights]
-        s7[S7. PELT & CN Calls]
-        s4 -->|core| s5
-        s5 -->|core| s6
-        s6 -->|core| s7
-    end
-
-    subgraph pren_sec [Prenatal Reference]
-        s8a[S8a. MSY FFY & FFA]
-        s8b[S8b. RX & Fisher]
+    subgraph pren_sec [Prenatal Calibration & Pre-Norm]
+        s8a[S8.1-8.2 FFY, FFX & FFA]
+        s8b[S8.3 Fisher, FF_size & DM]
+        s9a[S9.1-9.2 FF, 4D SCA, Twin & Fisher Weighting]
         s8a -->|prenatal| s8b
+        s8b -->|prenatal| s9a
     end
 
-    subgraph inf_sec [Prenatal Inference]
-        s9[S9. SCA, active_ff & Origin]
+    subgraph ref_sec [Branch Modeling & Normalization]
+        s4[S4. SVHT PCA & Huber]
+        s5[S5. Reference Clusters & EB]
+        s6[S6. Norm & Weights (+ 5 kb chrY)]
+        s4 -->|core,prenatal| s5
+        s5 -->|core,prenatal| s6
+    end
+
+    subgraph call_sec [Segmentation & Calling]
+        s7a[S7. PELT & BLUE Z-Scores]
+        s7b[Germline Integer CN & Mosaic]
+        s7y[chrY Pooled Integer CN]
+        s9b[S9.4 5-State Origin, LoD_FF & Chaos Guard]
+        s7a -->|core| s7b
+        s7a -->|prenatal| s7y
+        s7a -->|prenatal| s9b
     end
 
     s3 -->|core| s4
     s3 -->|prenatal| s8a
-    s7 -->|core| s9
-    s8b -->|prenatal| s9
+    s9a -->|prenatal| s4
+    s6 -->|core,prenatal| s7a
