@@ -16,7 +16,7 @@ graph LR
         hdr -->|reads,qc| ctg
     end
 
-    subgraph core_sec [Rust ccnv._core]
+    subgraph core_sec [Alignment Scanning & Binning]
         stream[Sequential / Tile Stream]
         flt[Flag & MAPQ Filter]
         bin[Midpoint & 24-Band Bin]
