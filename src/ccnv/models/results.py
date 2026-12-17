@@ -43,6 +43,8 @@ class ScanAlignmentResult(TypedDict):
     endpoint_count: NDArray[np.uint32]
     frag_gc_sum: NDArray[np.float32]
     frag_bands: NDArray[np.uint32] | None
+    mapq_sum: NDArray[np.uint32]
+    motif_groups: NDArray[np.uint32] | None
     hist_autosomal: NDArray[np.uint64]
     hist_chrx: NDArray[np.uint64]
     hist_chry: NDArray[np.uint64]
@@ -95,6 +97,17 @@ class SegmentResult:
     mosaic_fraction: float | None = None
     mosaic_ci: tuple[float, float] | None = None
     iscn: str | None = None
+    baseline_ploidy: int = 2
+
+    @property
+    def mosaic_ci_low(self) -> float | None:
+        """Lower bound of the 95% mosaic fraction credible interval, or None if absent."""
+        return None if self.mosaic_ci is None else float(self.mosaic_ci[0])
+
+    @property
+    def mosaic_ci_high(self) -> float | None:
+        """Upper bound of the 95% mosaic fraction credible interval, or None if absent."""
+        return None if self.mosaic_ci is None else float(self.mosaic_ci[1])
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +207,10 @@ class FetalFractionResult:
                 )
             if not isinstance(self.fetal_sexes, tuple):
                 object.__setattr__(self, "fetal_sexes", sex_pair)
+        if self.gestation not in ("singleton", "twin"):
+            raise ValueError(
+                f"gestation must be 'singleton' or 'twin', got {self.gestation!r}"
+            )
         if self.twin is not None:
             if (
                 self.twin.is_twin
@@ -227,10 +244,6 @@ class FetalFractionResult:
                         object.__setattr__(self, "male_ff", self.twin.male_ff)
                     if self.female_ff is None:
                         object.__setattr__(self, "female_ff", self.twin.female_ff)
-        if self.gestation not in ("singleton", "twin"):
-            raise ValueError(
-                f"gestation must be 'singleton' or 'twin', got {self.gestation!r}"
-            )
         if not isinstance(self.warnings, tuple):
             object.__setattr__(self, "warnings", tuple(self.warnings))
 

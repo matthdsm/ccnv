@@ -111,7 +111,7 @@ def _build_synthetic_gc_cohort(
 
 
 class TestRefGcTrack(unittest.TestCase):
-    """Verify ``ccnv ref-gc`` generation, Schema v2.0.0 contract, coarsening, and parity."""
+    """Verify ``ccnv ref-gc`` generation, Schema v3.0.0 contract, coarsening, and parity."""
 
     def _sample_sequences(self) -> dict[str, str]:
         return {
@@ -676,10 +676,11 @@ class TestRefGcTrack(unittest.TestCase):
         with self.assertRaises(SchemaError):
             GcTrackMetadata.from_dict(missing_order_meta)
 
-        old_ver_meta = dict(meta.to_metadata())
-        old_ver_meta["schema_version"] = "1.0.0"
-        with self.assertRaises(SchemaVersionError):
-            validate_metadata(old_ver_meta, ArtifactKind.GC_TRACK)
+        for old_ver in ("1.0.0", "2.0.0"):
+            old_ver_meta = dict(meta.to_metadata())
+            old_ver_meta["schema_version"] = old_ver
+            with self.assertRaises(SchemaVersionError):
+                validate_metadata(old_ver_meta, ArtifactKind.GC_TRACK)
 
         # bin_size exceeding uint32 bounds rejected with SchemaError (not OverflowError).
         with self.assertRaises(SchemaError):
@@ -866,6 +867,7 @@ class TestRefGcTrack(unittest.TestCase):
             self.assertTrue(qc_path.is_file())
 
             qc_data = json.loads(qc_path.read_text(encoding="utf-8"))
+            self.assertEqual(qc_data["schema_version"], "3.0.0")
             self.assertEqual(qc_data["bin_size"], 500)
             self.assertEqual(qc_data["contigs"], 2)
             self.assertEqual(qc_data["num_bins"], 40)

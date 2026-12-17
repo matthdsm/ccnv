@@ -365,7 +365,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
 
         empty_tbl = make_sample_table([10], starts=[0], ends=[5000], bin_size=5000)
         seg = SegmentResult("chr1", 0, 5000, math.log2(1.05), 4.0, 10.0, 1, "gain")
-        annotated, _lod = annotate_prenatal_origin_and_lod(
+        annotated, _lod, _ = annotate_prenatal_origin_and_lod(
             [seg],
             prefix_sums=BandPrefixSums.from_sample_table(empty_tbl),
             p_fetal_density=p_fet,
@@ -415,7 +415,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
 
         if meta.ff_frag_weights is None:
             self.fail("expected ff_frag_weights")
-        self.assertEqual(len(meta.ff_frag_weights), 36)
+        self.assertEqual(len(meta.ff_frag_weights), 35)
         self.assertIsNotNone(meta.ff_frag_bias)
 
         ref_table = assemble_reference_table([auto_fit, ffy_fit])
@@ -633,15 +633,17 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         meta, _, _ = fit_prenatal_models(tables, entries, prenatal_bin_size=100_000)
         if meta.ff_frag_weights is None:
             self.fail("Expected unlabeled paired-end cohort to train ff_frag_weights")
-        self.assertEqual(len(meta.ff_frag_weights), 36)
+        self.assertEqual(len(meta.ff_frag_weights), 35)
 
         bp = np.arange(FRAG_MIN_LEN, FRAG_MIN_LEN + FRAG_NUM_BINS, dtype=np.float64)
         raw_hist = np.exp(-0.5 * ((bp - 166.0) / 10.0) ** 2) * 10_000.0
         shifted_hist = sf.align_histogram(raw_hist, -3.0)
         motifs = np.full(256, 100.0, dtype=np.float64)
-        feat_can = sf.build_fragmentomic_feature_vector(raw_hist, motifs, 166.0, 0.0)
+        feat_can = sf.build_fragmentomic_feature_vector(
+            raw_hist, motifs, sizing_shift_bp=0.0
+        )
         feat_shf = sf.build_fragmentomic_feature_vector(
-            shifted_hist, motifs, 166.0, 3.0
+            shifted_hist, motifs, sizing_shift_bp=3.0
         )
         np.testing.assert_allclose(feat_shf, feat_can, rtol=1e-2, atol=1e-2)
 
@@ -680,7 +682,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         )
         self.assertEqual(fetal_xo.call, "XO")
         maternal_45x = classify_sca_ray_4d(
-            -0.06, 0.008, 0.0, 0.01, 0.12, 0.015, ff_size=0.12, chrx_llr_fetal=-10.0
+            -0.06, 0.008, 0.0, 0.01, 0.12, 0.015, ff_size=0.12, chrx_dm_log_bf=-10.0
         )
         self.assertEqual(maternal_45x.call, "DISCORDANT_MIXED")
         self.assertAlmostEqual(sum(maternal_45x.posteriors.values()), 1.0, places=6)
@@ -713,7 +715,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         )
         ff_vals = ("F", 0.10, "FFA", None, 0.10, 0.10, 1.0, 0.0, 1e-4)
         ff_res = FetalFractionResult(*ff_vals, SCAResult("XX", False, 0.99, 0.0))
-        ann_segs, _ = annotate_sample_prenatal_segments(
+        ann_segs, _, _ = annotate_sample_prenatal_segments(
             (seg,), pe_bufs, prenatal_meta=meta, prenatal_result=ff_res
         )
         self.assertAlmostEqual(
@@ -723,10 +725,9 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         )
 
         ps = BandPrefixSums.from_sample_table(pe_bufs)
-        ann_clamped, _ = annotate_prenatal_origin_and_lod(
+        ann_clamped, _, _ = annotate_prenatal_origin_and_lod(
             (seg,),
             prefix_sums=ps,
-            sample_bands=bands,
             active_ff=1.5,
             active_ff_se=0.01,
             sca_call="XX",

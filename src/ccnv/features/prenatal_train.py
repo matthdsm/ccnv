@@ -11,19 +11,30 @@ import scipy.special
 from numpy.typing import NDArray
 from sklearn.model_selection import KFold
 
+from ccnv.features.binning import compute_bin_exposure
 from ccnv.features.cohort import Cohort, rebin_cohort
+from ccnv.features.cohort_prenatal import (
+    PrenatalDmCalibration,
+    calibrate_prenatal_dm_from_samples,
+    stream_single_end_motif_blocks,
+)
+from ccnv.features.covariates import mask_covariates
 from ccnv.features.fragmentomics import (
     CohortFragmentomicsFit,
     extract_sample_fragmentomics,
     fit_cohort_fragmentomics_model,
 )
-from ccnv.features.prenatal_chrx import build_100k_chrx_usable_mask_from_cohort
+from ccnv.features.prenatal_chrx import (
+    SampleTrackOverrides,
+    coarsen_covariates_to_100k,
+    fit_100k_exogenous_expected,
+)
 from ccnv.features.prenatal_grid import (
-    _build_cohort_5k_msy_exposure,
     _ContigRoles,
-    _TrackOverrides,
     compute_100k_profiles,
     estimate_msy_bio_dispersion,
+    fit_sample_gc_exponent,
+    prepare_covariate_multipliers,
     resolve_contig_masks,
     shrink_msy_bin_yield,
 )
@@ -31,14 +42,17 @@ from ccnv.models import (
     BRANCH_PRENATAL_AUTOSOMAL,
     BRANCH_PRENATAL_FFY,
     BranchFitArrays,
+    PrenatalModelMetadata,
     SampleBuffers,
     SamplesheetEntry,
     decode_metadata,
+    normalize_chr,
 )
 from ccnv.stats.fragmentomics import compute_band_fisher_weights
 from ccnv.stats.pca import pca_irlba_numpy
 from ccnv.stats.prenatal_math import (
     PoissonFFYModel,
+    compute_autosomal_density,
     evaluate_poisson_msy_ffy,
     fit_forward_ffx_model,
     fit_msy_sex_mixture,
@@ -50,6 +64,8 @@ __all__ = [
     "_AutoFfaFit",
     "_ChryFfyFit",
     "_FragSizeFit",
+    "_assemble_prenatal_metadata",
+    "_calibrate_standalone_dm",
     "_fit_auto_ffa_stage",
     "_fit_chry_ffy_stage",
     "_fit_frag_size_stage",
@@ -81,6 +97,7 @@ class _AutoFfaFit:
     alpha_1: float
     sigma_x_sys: float
     auto_branch_fit: BranchFitArrays
+    ffa_oof_r2: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +108,72 @@ class _FragSizeFit:
     band_fisher_weights: list[float] | None
     mu_fetal_w: float | None
     mu_maternal_w: float | None
+
+
+def _build_cohort_5k_msy_exposure(
+    counts_5k: NDArray[np.floating],
+    grid_5k: tuple[Sequence[str], NDArray[np.int64], NDArray[np.int64], int],
+    tracks: SampleTrackOverrides,
+    min_mappability: float,
+    auto_mask_5k: NDArray[np.bool_],
+    chry_mask_5k: NDArray[np.bool_],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float32]]:
+    """Compute 5 kb MSY counts, GC/autosomal-calibrated exposure matrix, and chrY mappability."""
+    contigs_5k, starts_5k, ends_5k, bin_size_5k = grid_5k
+    cohort_gc, cohort_mappability, eff_n_mask = (
+        tracks.gc,
+        tracks.mappability,
+        tracks.n_mask,
+    )
+    n_samples = int(counts_5k.shape[1])
+    uniq_raw, raw_inv = np.unique(
+        np.asarray(contigs_5k, dtype=object), return_inverse=True
+    )
+    _, norm_inv = np.unique(
+        [normalize_chr(str(c)) for c in uniq_raw], return_inverse=True
+    )
+    c_ids_5k = np.asarray(norm_inv[raw_inv], dtype=np.intp)
+    c_ids_i32 = c_ids_5k.astype(np.int32)
+    n_contigs_5k = int(c_ids_5k.max()) + 1 if c_ids_5k.size > 0 else 0
+    exp_5k = compute_bin_exposure(starts_5k, ends_5k, bin_size_5k)
+    if eff_n_mask is None and cohort_gc is not None:
+        raw_gc_arr = np.asarray(cohort_gc, dtype=np.float64)
+        if np.any(np.isfinite(raw_gc_arr) & (raw_gc_arr >= 0.0) & (raw_gc_arr <= 1.0)):
+            eff_n_mask = ~np.isfinite(raw_gc_arr)
+    gc_5k, map_5k = prepare_covariate_multipliers(
+        cohort_gc, cohort_mappability, eff_n_mask, min_mappability, len(contigs_5k)
+    )
+    gc_5k_clipped = np.maximum(gc_5k, 1e-3)
+    r_auto_5k = np.zeros(n_samples, dtype=np.float64)
+    sample_gc_betas = np.ones(n_samples, dtype=np.float64)
+    for idx in range(n_samples):
+        col_i = counts_5k[:, idx].astype(np.float64)
+        beta_i = fit_sample_gc_exponent(col_i, exp_5k, map_5k, gc_5k, auto_mask_5k)
+        sample_gc_betas[idx] = beta_i
+        gc_i = (
+            np.power(gc_5k_clipped, beta_i).astype(np.float32)
+            if beta_i != 1.0
+            else gc_5k
+        )
+        r_auto_5k[idx] = compute_autosomal_density(
+            col_i,
+            c_ids_i32,
+            exp_5k,
+            map_5k,
+            gc_i,
+            auto_mask_5k,
+            contig_inv=c_ids_5k,
+            n_contigs=n_contigs_5k,
+        )
+    msy_counts = counts_5k[chry_mask_5k, :].astype(np.float64)
+    map_y = map_5k[chry_mask_5k]
+    gc_y_base = np.maximum(gc_5k[chry_mask_5k].astype(np.float64), 1e-3)
+    msy_exposure = (
+        (exp_5k[chry_mask_5k] * map_y).astype(np.float64)[:, np.newaxis]
+        * np.power(gc_y_base[:, np.newaxis], sample_gc_betas[np.newaxis, :])
+        * r_auto_5k[np.newaxis, :]
+    )
+    return msy_counts, msy_exposure, map_y
 
 
 def _compute_ffy_std(
@@ -113,7 +196,7 @@ def _compute_ffy_std(
 def _fit_chry_ffy_stage(
     counts_5k: NDArray[np.floating],
     grid_5k: tuple[Sequence[str], NDArray[np.int64], NDArray[np.int64], int],
-    tracks: _TrackOverrides,
+    tracks: SampleTrackOverrides,
     min_mappability: float,
     auto_mask_5k: NDArray[np.bool_],
     chry_mask_5k: NDArray[np.bool_],
@@ -122,7 +205,7 @@ def _fit_chry_ffy_stage(
 ) -> _ChryFfyFit:
     """Fit 5 kb MSY sex mixture, palindrome-pruned Poisson FFY model, and prenatal_ffy branch."""
     c_5k, s_5k, e_5k, _ = grid_5k
-    cohort_gc, cohort_mappability, _ = tracks
+    cohort_gc, cohort_mappability = tracks.gc, tracks.mappability
     n_samples = int(counts_5k.shape[1])
     n_chry_bins = int(np.count_nonzero(chry_mask_5k))
     ffy_null_mean = np.zeros(n_chry_bins, dtype=np.float64)
@@ -291,6 +374,7 @@ def _fit_chry_ffy_stage(
         mappability=(
             cohort_mappability[chry_idx] if cohort_mappability is not None else None
         ),
+        ref_mean_mapq=np.full(n_chry_bins, -1.0, dtype=np.float32),
     )
     return _ChryFfyFit(
         is_male_arr=is_male_arr,
@@ -314,6 +398,8 @@ def _fit_auto_ffa_stage(
     prenatal_bin_size: int,
     roles: _ContigRoles,
     seed: int,
+    *,
+    cohort_gc_q: NDArray[np.float32] | None = None,
 ) -> _AutoFfaFit:
     """Fit 100 kb autosomal PCA + logit-link FFA ensemble and forward FFX baseline."""
     n_samples = int(cohort_5k.counts.shape[1])
@@ -331,19 +417,42 @@ def _fit_auto_ffa_stage(
         sex_contigs=roles[1],
         sex_signal_contig=roles[2],
     )
-    x_u_100k = build_100k_chrx_usable_mask_from_cohort(
-        c_5k,
-        s_5k,
-        e_5k,
-        cohort_gc,
-        cohort_mappability,
-        cohort_n_mask,
+    usable_100k, gc_100k, gc_q_100k, map_100k = coarsen_covariates_to_100k(
         c_100k,
         s_100k,
         e_100k,
+        src_contigs=c_5k,
+        src_starts=s_5k,
+        src_ends=e_5k,
+        gc=cohort_gc,
+        gc_quantiles=cohort_gc_q,
+        mappability=cohort_mappability,
+        n_mask=cohort_n_mask,
         min_mappability=min_mappability,
     )
-    full_log2_100k, chrx_ratios = compute_100k_profiles(
+    if n_samples >= 2:
+        all_zero = np.all(
+            np.asarray(cohort_100k.counts, dtype=np.float64) == 0.0, axis=1
+        )
+        if np.any(all_zero) and np.any(usable_100k & ~all_zero):
+            usable_100k = usable_100k & ~all_zero
+
+    expected_100k, rx_100k = fit_100k_exogenous_expected(
+        cohort_100k.counts,
+        usable_100k,
+        c_100k,
+        gc_100k,
+        gc_q_100k,
+        map_100k,
+        starts_100k=s_100k,
+        ends_100k=e_100k,
+        bin_size=prenatal_bin_size,
+        min_mappability=min_mappability,
+        autosomes=roles[0],
+        sex_contigs=roles[1],
+        sex_signal_contig=roles[2],
+    )
+    full_log2_100k, _ = compute_100k_profiles(
         cohort_100k.counts,
         c_100k,
         s_100k,
@@ -351,7 +460,8 @@ def _fit_auto_ffa_stage(
         prenatal_bin_size,
         auto_m_100k,
         chrx_m_100k,
-        x_u_100k,
+        usable_100k,
+        expected_100k=expected_100k,
     )
     log2_ratios_100k = full_log2_100k[:, auto_m_100k]
     del full_log2_100k
@@ -406,6 +516,7 @@ def _fit_auto_ffa_stage(
         pca_center[unmasked_cols] = np.mean(x_pca, axis=0)
 
     ffa_valid = (~quarantined) & np.isfinite(ff_targets)
+    ffa_oof_r2: float = 0.0
     if int(np.count_nonzero(ffa_valid)) >= 3:
         v_idx = np.flatnonzero(ffa_valid)
         y_cv = np.clip(ff_targets[v_idx], 0.005, 0.85)
@@ -413,11 +524,18 @@ def _fit_auto_ffa_stage(
         ens_fit = fit_logit_linear_ensemble(
             scores[v_idx],
             ff_targets[v_idx],
+            standardize=True,
             l1_ratios=(0.1, 0.5),
             seed=seed,
             compute_oof=not run_outer_cv,
         )
-        w_ens, b_ens, sigma_ffa = ens_fit.weights, ens_fit.intercept, ens_fit.oof_rmse
+        safe_std = np.where(ens_fit.feat_std > 1e-12, ens_fit.feat_std, 1.0)
+        w_ens = ens_fit.weights / safe_std
+        b_ens = float(
+            ens_fit.intercept
+            - float(np.dot(ens_fit.feat_mean / safe_std, ens_fit.weights))
+        )
+        sigma_ffa = ens_fit.oof_rmse
         if run_outer_cv:
             oof_p = np.empty(v_idx.size, dtype=np.float64)
             kf = KFold(n_splits=min(5, v_idx.size), shuffle=True, random_state=seed)
@@ -433,12 +551,18 @@ def _fit_auto_ffa_stage(
                 ffit = fit_logit_linear_ensemble(
                     s_tr,
                     ff_targets[tr_a],
+                    standardize=True,
                     l1_ratios=(0.1, 0.5),
                     seed=seed,
                     compute_oof=False,
                 )
-                oof_p[va_r] = scipy.special.expit(s_va @ ffit.weights + ffit.intercept)
-            sigma_ffa = max(float(np.sqrt(np.mean(np.square(oof_p - y_cv)))), 0.005)
+                f_std = np.where(ffit.feat_std > 1e-12, ffit.feat_std, 1.0)
+                z_va = (s_va - ffit.feat_mean) / f_std
+                oof_p[va_r] = scipy.special.expit(z_va @ ffit.weights + ffit.intercept)
+            ss_res = float(np.sum(np.square(oof_p - y_cv)))
+            ss_tot = float(np.sum(np.square(y_cv - float(np.mean(y_cv)))))
+            sigma_ffa = max(float(np.sqrt(ss_res / max(int(v_idx.size), 1))), 0.005)
+            ffa_oof_r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 1e-12 else 0.0
     else:
         w_ens = np.zeros(scores.shape[1], dtype=np.float64)
         mean_ff = float(np.mean(ff_targets[ffa_valid])) if np.any(ffa_valid) else 0.05
@@ -447,7 +571,7 @@ def _fit_auto_ffa_stage(
 
     f_rx = np.where(is_male_arr, ff_targets, 0.0)
     alpha_0, raw_alpha_1, sigma_x_sys = fit_forward_ffx_model(
-        chrx_ratios, f_rx, (~quarantined) & np.isfinite(chrx_ratios) & np.isfinite(f_rx)
+        rx_100k, f_rx, (~quarantined) & np.isfinite(rx_100k) & np.isfinite(f_rx)
     )
     alpha_1 = float(raw_alpha_1) if raw_alpha_1 < -1e-6 else -0.5
 
@@ -461,6 +585,7 @@ def _fit_auto_ffa_stage(
         pca_mean=pca_center,
         pca_loadings=np.asarray(pca_rotation, dtype=np.float32),
         null_mean=mean_features,
+        ref_mean_mapq=np.full(n_auto_100k, -1.0, dtype=np.float32),
     )
     return _AutoFfaFit(
         olm_weights=[float(x) for x in w_ens],
@@ -470,6 +595,7 @@ def _fit_auto_ffa_stage(
         alpha_1=alpha_1,
         sigma_x_sys=float(sigma_x_sys),
         auto_branch_fit=auto_branch_fit,
+        ffa_oof_r2=ffa_oof_r2,
     )
 
 
@@ -510,4 +636,99 @@ def _fit_frag_size_stage(
         band_fisher_weights=band_w_list,
         mu_fetal_w=mu_f_val,
         mu_maternal_w=mu_m_val,
+    )
+
+
+def _calibrate_standalone_dm(
+    cohort: Cohort,
+    entries: Sequence[SamplesheetEntry],
+    auto_mask: NDArray[np.bool_],
+    tracks: SampleTrackOverrides,
+    min_mappability: float,
+    ff_targets: NDArray[np.float64],
+    threads: int,
+) -> PrenatalDmCalibration:
+    """Calibrate within-sample DM concentrations and 8-motif densities for standalone calls."""
+    n_samples = int(cohort.counts.shape[1])
+    usable = mask_covariates(
+        auto_mask,
+        gc=tracks.gc,
+        mappability=tracks.mappability,
+        n_mask=tracks.n_mask,
+        min_mappability=min_mappability,
+    )
+    if n_samples >= 2 and np.any(
+        usable & (nz := ~np.all(cohort.counts == 0.0, axis=1))
+    ):
+        usable &= nz
+    order = tuple(dict.fromkeys(cohort.contigs))
+    if len(cohort.in_memory_tables) == n_samples:
+        return calibrate_prenatal_dm_from_samples(
+            cohort.in_memory_tables,
+            contig_order=order,
+            contig_lengths=cohort.contig_lengths,
+            target_bin_size=cohort.bin_size,
+            usable_mask=usable,
+            ff_targets=ff_targets,
+        )
+    paths = (
+        cohort.paths
+        if len(cohort.paths) == n_samples and all(p.is_file() for p in cohort.paths)
+        else tuple(e.filepath for e in entries)
+    )
+    if len(paths) == n_samples and all(p.is_file() for p in paths):
+        return stream_single_end_motif_blocks(
+            paths,
+            contig_order=order,
+            contig_lengths=cohort.contig_lengths,
+            target_bin_size=cohort.bin_size,
+            usable_mask=usable,
+            ff_targets=ff_targets,
+            threads=threads,
+        )
+    return PrenatalDmCalibration()
+
+
+def _assemble_prenatal_metadata(
+    chry_fit: _ChryFfyFit,
+    auto_fit: _AutoFfaFit,
+    frag_stage: _FragSizeFit,
+    dm: PrenatalDmCalibration,
+    prenatal_bin_size: int,
+) -> PrenatalModelMetadata:
+    """Assemble ``PrenatalModelMetadata`` from the fitted training stages."""
+    frag_fit = frag_stage.frag_fit
+    q_list = [int(x) for x in np.flatnonzero(chry_fit.quarantined)] or None
+    return PrenatalModelMetadata(
+        prenatal_bin_size=prenatal_bin_size,
+        yfrac_threshold=float(chry_fit.yfrac_threshold),
+        ffy_slope=float(chry_fit.ffy_slope),
+        olm_weights=auto_fit.olm_weights,
+        olm_bias=auto_fit.olm_bias,
+        female_chrx_ratio_mean=auto_fit.alpha_0,
+        female_chrx_ratio_std=auto_fit.sigma_x_sys,
+        alpha_1=auto_fit.alpha_1,
+        ffy_std=float(chry_fit.ffy_std),
+        ffa_std=auto_fit.ffa_std,
+        ffa_logit_mode=True,
+        p_fetal_density=frag_fit.p_fetal_density if frag_fit else None,
+        p_maternal_density=frag_fit.p_maternal_density if frag_fit else None,
+        ff_frag_weights=frag_fit.ff_frag_weights if frag_fit else None,
+        ff_frag_bias=frag_fit.ff_frag_bias if frag_fit else None,
+        ff_frag_feature_mean=frag_fit.ff_frag_feature_mean if frag_fit else None,
+        ff_frag_feature_scale=frag_fit.ff_frag_feature_scale if frag_fit else None,
+        ff_size_std=float(frag_fit.ff_size_std) if frag_fit else 0.018,
+        msy_bg_rate=float(chry_fit.poisson_model.pooled_bg_rate),
+        clean_msy_bins=[int(x) for x in chry_fit.poisson_model.clean_bin_indices],
+        quarantined_samples=q_list,
+        band_fisher_weights=frag_stage.band_fisher_weights,
+        mu_fetal_w=frag_stage.mu_fetal_w,
+        mu_maternal_w=frag_stage.mu_maternal_w,
+        ffa_oof_r2=auto_fit.ffa_oof_r2,
+        alpha_dm_frag=float(dm.alpha_dm_frag),
+        alpha_dm_motif=float(dm.alpha_dm_motif),
+        p_fetal_motif_8=list(dm.p_fetal_motif_8) if dm.p_fetal_motif_8 else None,
+        p_maternal_motif_8=(
+            list(dm.p_maternal_motif_8) if dm.p_maternal_motif_8 else None
+        ),
     )

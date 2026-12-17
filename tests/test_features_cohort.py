@@ -33,6 +33,7 @@ from ccnv.features.cohort import (
     load_and_assemble_cohort,
     mask_low_coverage_per_contig,
     rebin_cohort,
+    subset_cohort,
     validate_cohort,
 )
 from ccnv.features.rebinning import rebin_sample_buffers
@@ -40,6 +41,7 @@ from ccnv.io.parquet import read_sample_buffers, write_sample_parquet
 from ccnv.models import (
     FRAGMENTOMICS_METADATA_KEY,
     NUM_FRAG_BANDS,
+    NUM_MOTIF_GROUPS,
     SAMPLE_SCHEMA,
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_VERSIONS,
@@ -175,6 +177,25 @@ class TestBinEdges(unittest.TestCase):
         starts, ends = bin_intervals(250, 100)
         exp = compute_bin_exposure(starts, ends, 100)
         np.testing.assert_allclose(exp, [1.0, 1.0, 0.5])
+        with self.assertRaises(ValueError):
+            bin_intervals(0, 100)
+        with self.assertRaises(ValueError):
+            bin_intervals(100, 0)
+
+    def test_compute_bin_exposure_handles_partial_terminal_bins_and_validates(
+        self,
+    ) -> None:
+        starts = np.array([0, 1000, 2000], dtype=np.uint32)
+        ends = np.array([1000, 2000, 2350], dtype=np.uint32)
+        exp = compute_bin_exposure(starts, ends, 1000)
+        self.assertEqual(exp.dtype, np.float32)
+        np.testing.assert_allclose(exp, [1.0, 1.0, 0.35], rtol=1e-6)
+        with self.assertRaises(InvalidInputError):
+            compute_bin_exposure(starts, ends, 0)
+        with self.assertRaises(InvalidInputError):
+            compute_bin_exposure(
+                np.array([500], np.uint32), np.array([400], np.uint32), 1000
+            )
 
 
 class TestRebin(unittest.TestCase):
@@ -221,68 +242,6 @@ class TestRebin(unittest.TestCase):
         self.assertEqual(rebinned.column("count").to_pylist(), [10, 20])
         with self.assertRaises(BinCompatibilityError):
             rebin_sample_buffers(rebinned_bufs, target_bin_size=50)
-
-
-class TestFeaturesBinning(unittest.TestCase):
-    def test_bin_intervals_exact_and_partial(self) -> None:
-        starts, ends = bin_intervals(250, 100)
-        np.testing.assert_array_equal(starts, [0, 100, 200])
-        np.testing.assert_array_equal(ends, [100, 200, 250])
-
-    def test_bin_intervals_invalid(self) -> None:
-        with self.assertRaises(ValueError):
-            bin_intervals(0, 100)
-        with self.assertRaises(ValueError):
-            bin_intervals(100, 0)
-
-    def test_compute_bin_exposure(self) -> None:
-        exp = compute_bin_exposure(
-            np.array([0, 100, 200]), np.array([100, 200, 250]), 100
-        )
-        np.testing.assert_allclose(exp, [1.0, 1.0, 0.5])
-
-    def test_compute_bin_exposure_handles_partial_terminal_bins_and_validates(
-        self,
-    ) -> None:
-        starts = np.array([0, 1000, 2000], dtype=np.uint32)
-        ends = np.array([1000, 2000, 2350], dtype=np.uint32)
-        exp = compute_bin_exposure(starts, ends, 1000)
-        self.assertEqual(exp.dtype, np.float32)
-        np.testing.assert_allclose(exp, [1.0, 1.0, 0.35], rtol=1e-6)
-        with self.assertRaises(InvalidInputError):
-            compute_bin_exposure(starts, ends, 0)
-        with self.assertRaises(InvalidInputError):
-            compute_bin_exposure(
-                np.array([500], np.uint32), np.array([400], np.uint32), 1000
-            )
-
-    def test_rebin_counts_coarsening(self) -> None:
-        s0, e0 = np.array([0, 50, 100, 150]), np.array([50, 100, 150, 200])
-        res = rebin_counts(
-            s0,
-            e0,
-            np.array([10.0, 20.0, 30.0, 40.0]),
-            np.array([0, 100]),
-            np.array([100, 200]),
-        )
-        np.testing.assert_allclose(res, [30.0, 70.0])
-
-    def test_rebin_counts_refining(self) -> None:
-        s1, e1 = np.array([0, 50, 100, 150]), np.array([50, 100, 150, 200])
-        res = rebin_counts(
-            np.array([0, 100]), np.array([100, 200]), np.array([40.0, 60.0]), s1, e1
-        )
-        np.testing.assert_allclose(res, [20.0, 20.0, 30.0, 30.0])
-
-    def test_rebin_counts_length_mismatch(self) -> None:
-        with self.assertRaises(ValueError):
-            rebin_counts(
-                np.array([0]),
-                np.array([100]),
-                np.array([1.0]),
-                np.array([0]),
-                np.array([150]),
-            )
 
 
 class TestCohortCompatibility(unittest.TestCase):
@@ -354,26 +313,6 @@ class TestCohortCompatibility(unittest.TestCase):
         self.assertTrue(mask[2])
         self.assertTrue(mask[3])
         self.assertTrue(mask[4])
-
-    def test_validate_cohort_and_rebin(self) -> None:
-        t1 = make_sample_table([10, 20], contig_lengths={"chr1": 200}, bin_size=100)
-        t2 = make_sample_table(
-            [5, 5, 10, 10], contig_lengths={"chr1": 200}, bin_size=50
-        )
-        cohort = validate_cohort((t1, t2), target_bin_size=100)
-        self.assertIsInstance(cohort, Cohort)
-        self.assertEqual(cohort.counts.shape, (2, 2))
-        np.testing.assert_allclose(cohort.counts[:, 0], [10.0, 20.0])
-        np.testing.assert_allclose(cohort.counts[:, 1], [10.0, 20.0])
-
-    def test_rebin_sample_buffers(self) -> None:
-        t = make_sample_table([5, 5, 10, 10], contig_lengths={"chr1": 200}, bin_size=50)
-        src = SampleBuffers.from_table(t)
-        bufs = rebin_sample_buffers(src, 100)
-        self.assertEqual(bufs.num_rows, 2)
-        np.testing.assert_allclose(bufs.count, [10, 20])
-        with self.assertRaises(BinCompatibilityError):
-            rebin_sample_buffers(src, 25)
 
 
 class TestCohortLoading(unittest.TestCase):
@@ -860,11 +799,11 @@ class TestCohortDepthAndRebinning(unittest.TestCase):
         self.assertIn("endpoint_count", cram_table.column_names)
         self.assertIn("frag_gc_sum", cram_table.column_names)
 
-    def test_sample_sketch_v2_roundtrip_nested_coarsening_and_upsample_rejection(
+    def test_sample_sketch_v3_roundtrip_nested_coarsening_and_upsample_rejection(
         self,
     ) -> None:
-        self.assertEqual(SCHEMA_VERSION, "2.0.0")
-        self.assertEqual(SUPPORTED_SCHEMA_VERSIONS, frozenset({"2.0.0"}))
+        self.assertEqual(SCHEMA_VERSION, "3.0.0")
+        self.assertEqual(SUPPORTED_SCHEMA_VERSIONS, frozenset({"3.0.0"}))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -952,6 +891,10 @@ class TestCohortDepthAndRebinning(unittest.TestCase):
                 se_table.schema.get_field_index("endpoint_count"),
                 "endpoint_count",
                 pa.array(np.zeros(se_table.num_rows, dtype=np.uint32)),
+            ).set_column(
+                se_table.schema.get_field_index("motif_groups"),
+                "motif_groups",
+                pa.nulls(se_table.num_rows, pa.list_(pa.uint32(), NUM_MOTIF_GROUPS)),
             )
             with self.assertNoLogs("ccnv.features.rebinning", level=logging.WARNING):
                 se_12k = _rebin_table(se_zero_ep, 12_000)
@@ -988,6 +931,54 @@ class TestCohortDepthAndRebinning(unittest.TestCase):
             rebin_sample_buffers(bufs, 0)
         with self.assertRaises(InvalidInputError):
             rebin_cohort(validate_cohort((bufs.to_table(),)), 0)
+
+    def test_cohort_ref_mean_mapq_accumulation_zero_sentinel_and_subset_recompute(
+        self,
+    ) -> None:
+        cl = {"chr1": 300}
+        t_zero = [
+            make_sample_table([10, 0, 10], contig_lengths=cl, bin_size=100)
+            for _ in range(2)
+        ]
+        c_zero = validate_cohort(t_zero)
+        if c_zero.ref_mean_mapq is None:
+            self.fail("expected ref_mean_mapq array on zero-MAPQ cohort")
+        np.testing.assert_array_equal(c_zero.ref_mean_mapq, [-1.0, -1.0, -1.0])
+
+        mq_rows = ([600, 0, 200], [400, 0, 200], [100, 0, 50])
+        tables = [
+            make_sample_table(
+                [10, 0, 10], contig_lengths=cl, bin_size=100, mapq_sums=mq
+            )
+            for mq in mq_rows
+        ]
+        keep = np.array([True, True, False], dtype=np.bool_)
+        exp_full = np.array([1100.0 / 30.0, -1.0, 450.0 / 30.0], dtype=np.float32)
+        exp_sub = np.array([50.0, -1.0, 20.0], dtype=np.float32)
+
+        inmem = validate_cohort(tables)
+        np.testing.assert_allclose(inmem.ref_mean_mapq, exp_full, rtol=1e-5)
+        np.testing.assert_allclose(
+            subset_cohort(inmem, keep).ref_mean_mapq, exp_sub, rtol=1e-5
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = [
+                write_synthetic_sample(
+                    Path(tmpdir) / f"m{i}.ccnv",
+                    [10, 0, 10],
+                    contig_lengths=cl,
+                    bin_size=100,
+                    mapq_sums=mq,
+                )
+                for i, mq in enumerate(mq_rows)
+            ]
+            disk = load_and_assemble_cohort(
+                [SamplesheetEntry(p) for p in paths], target_bin_size=100
+            )
+            np.testing.assert_allclose(disk.ref_mean_mapq, exp_full, rtol=1e-5)
+            np.testing.assert_allclose(
+                subset_cohort(disk, keep).ref_mean_mapq, exp_sub, rtol=1e-5
+            )
 
 
 if __name__ == "__main__":

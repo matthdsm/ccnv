@@ -32,6 +32,7 @@ from ccnv.models.metadata import (
 NUM_FRAG_BANDS: Final[int] = 24
 NUM_PROTOTYPES_PER_BIN: Final[int] = 4
 NUM_GC_QUANTILES: Final[int] = 8
+NUM_MOTIF_GROUPS: Final[int] = 8
 
 BRANCH_AUTOSOMAL: Final[str] = "autosomal"
 BRANCH_FEMALE_SEX: Final[str] = "female_sex"
@@ -58,6 +59,10 @@ SAMPLE_SCHEMA: Final[pa.Schema] = pa.schema(
         pa.field("endpoint_count", pa.uint32(), nullable=False),
         pa.field("frag_gc_sum", pa.float32(), nullable=False),
         pa.field("frag_bands", pa.list_(pa.uint32(), NUM_FRAG_BANDS), nullable=True),
+        pa.field("mapq_sum", pa.uint32(), nullable=False),
+        pa.field(
+            "motif_groups", pa.list_(pa.uint32(), NUM_MOTIF_GROUPS), nullable=True
+        ),
     ]
 )
 
@@ -75,7 +80,7 @@ GC_TRACK_SCHEMA: Final[pa.Schema] = pa.schema(
 
 
 def build_reference_schema(pca_rank: int) -> pa.Schema:
-    """Build Schema v2.0.0 reference Arrow schema parameterized by PCA rank."""
+    """Build Schema v3.0.0 reference Arrow schema parameterized by PCA rank."""
     if not isinstance(pca_rank, int) or isinstance(pca_rank, bool) or pca_rank < 0:
         raise ValueError(f"pca_rank must be a non-negative integer, got {pca_rank!r}")
     return pa.schema(
@@ -111,6 +116,7 @@ def build_reference_schema(pca_rank: int) -> pa.Schema:
             pa.field("mean_distance", pa.float32(), nullable=False),
             pa.field("null_mean", pa.float32(), nullable=False),
             pa.field("bio_dispersion", pa.float32(), nullable=False),
+            pa.field("ref_mean_mapq", pa.float32(), nullable=False),
         ]
     )
 
@@ -292,6 +298,7 @@ __all__ = [
     "METADATA_PREFIX",
     "NUM_FRAG_BANDS",
     "NUM_GC_QUANTILES",
+    "NUM_MOTIF_GROUPS",
     "NUM_PROTOTYPES_PER_BIN",
     "PRENATAL_METADATA_KEY",
     "REFERENCE_SCHEMA",

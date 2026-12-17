@@ -13,14 +13,14 @@ from typing import Final
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
-from ccnv._core import FRAG_BAND_EDGES
+from ccnv.features import cohort_prenatal as _cohort_prenatal
 from ccnv.features.binning import (
     build_coordinate_grid,
     rebin_counts_matrix,
 )
+from ccnv.features.cohort_prenatal import build_fisher_weighted_cohort
 from ccnv.features.fragmentomics import has_paired_fragmentomics
 from ccnv.features.rebinning import (
     _coarsen_moment_channels,
@@ -29,7 +29,6 @@ from ccnv.features.rebinning import (
 )
 from ccnv.io.parquet import read_pruned_cohort_sample
 from ccnv.models import (
-    NUM_FRAG_BANDS,
     BinCompatibilityError,
     InvalidInputError,
     ReferenceError,
@@ -39,19 +38,15 @@ from ccnv.models import (
     SchemaError,
     alloc_f32_matrix,
     decode_metadata,
-    fixed_size_list_to_numpy,
     reconstruct_sample_grid,
 )
-from ccnv.stats import compute_band_weighted_sums, estimate_superblock_scales
+from ccnv.stats import estimate_superblock_scales
 
 logger = logging.getLogger(__name__)
 _MASK_FRACTION: Final[float] = 0.05
 _DEFAULT_FRAG_LEN_BP: Final[float] = 167.0
-_FRAG_BAND_MIDPOINTS: Final[NDArray[np.float64]] = 0.5 * (
-    np.asarray(FRAG_BAND_EDGES[:-1], dtype=np.float64)
-    + np.asarray(FRAG_BAND_EDGES[1:], dtype=np.float64)
-    - 1.0
-)
+_read_pruned_fisher_summary = _cohort_prenatal._read_pruned_fisher_summary
+_weighted_sample_summary = _cohort_prenatal._weighted_sample_summary
 
 __all__ = [
     "Cohort",
@@ -83,6 +78,7 @@ class Cohort:
     ref_ep_rate: NDArray[np.float32] | None = None
     in_memory_tables: tuple[SampleBuffers, ...] = ()
     ref_kappa_frag: NDArray[np.float32] | None = None
+    ref_mean_mapq: NDArray[np.float32] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +92,7 @@ class _StreamedSample:
     paired_count: NDArray[np.uint32]
     frag_len_sum: NDArray[np.uint64]
     endpoint_count: NDArray[np.uint32]
+    mapq_sum: NDArray[np.uint32] | None = None
     bufs: SampleBuffers | None = None
 
 
@@ -224,6 +221,21 @@ def _finalize_frag_covariates(
     return ref_frag_len, ref_ep_rate
 
 
+def _finalize_ref_mean_mapq(
+    sum_count: NDArray[np.float64],
+    sum_mapq: NDArray[np.float64],
+    *,
+    has_mapq: bool,
+) -> NDArray[np.float32]:
+    n_bins = int(sum_count.size)
+    out = np.full(n_bins, -1.0, dtype=np.float32)
+    pos = sum_count > 0.0
+    if not has_mapq or not np.any(pos) or float(np.sum(sum_mapq[pos])) <= 0.0:
+        return out
+    out[pos] = (sum_mapq[pos] / sum_count[pos]).astype(np.float32)
+    return out
+
+
 def _extract_streamed_sample(
     index: int,
     bufs: SampleBuffers,
@@ -254,19 +266,9 @@ def _extract_streamed_sample(
         paired_count=bufs.paired_count,
         frag_len_sum=bufs.frag_len_sum,
         endpoint_count=bufs.endpoint_count,
+        mapq_sum=bufs.mapq_sum,
         bufs=bufs if retain_buffers else None,
     )
-
-
-def _read_cohort_sample(path: Path) -> tuple[SampleBuffers, pa.Table]:
-    try:
-        table = pq.read_table(path)
-        bufs = SampleBuffers.from_table(table, validate=True)
-    except (FileNotFoundError, OSError, pa.ArrowInvalid, pa.ArrowException) as err:
-        raise ReferenceError(f"{path}: cannot read sample Parquet ({err})") from err
-    except SchemaError as err:
-        raise ReferenceError(f"{path}: {err}") from err
-    return bufs, table
 
 
 def _read_and_extract_sample(
@@ -280,7 +282,9 @@ def _read_and_extract_sample(
             paired_u32,
             flen_u64,
             ep_u32,
+            mapq_u32,
             has_frag_bands,
+            _,
         ) = read_pruned_cohort_sample(path)
     except (FileNotFoundError, OSError, pa.ArrowInvalid, pa.ArrowException) as err:
         raise ReferenceError(f"{path}: cannot read sample Parquet ({err})") from err
@@ -290,14 +294,17 @@ def _read_and_extract_sample(
     count_out: NDArray[np.uint32] | NDArray[np.float64] = count_u32
     if target_bin_size is not None and sample_meta.bin_size != target_bin_size:
         is_nested = target_bin_size % sample_meta.bin_size == 0
-        raw_cnt, raw_paired, flen_u64, raw_ep, _ = _coarsen_moment_channels(
-            sample_meta,
-            count_u32,
-            paired_u32,
-            flen_u64,
-            ep_u32,
-            None,
-            target_bin_size,
+        raw_cnt, raw_paired, flen_u64, raw_ep, _, raw_mapq, _ = (
+            _coarsen_moment_channels(
+                sample_meta,
+                count_u32,
+                paired_u32,
+                flen_u64,
+                ep_u32,
+                None,
+                target_bin_size,
+                mapq_sum=mapq_u32,
+            )
         )
         count_out = (
             np.asarray(raw_cnt, dtype=np.float64)
@@ -306,6 +313,8 @@ def _read_and_extract_sample(
         )
         paired_u32 = _saturate_u32(raw_paired)
         ep_u32 = _saturate_u32(raw_ep)
+        if raw_mapq is not None:
+            mapq_u32 = _saturate_u32(raw_mapq)
         if is_nested:
             sample_meta = replace(sample_meta, bin_size=target_bin_size)
         else:
@@ -330,6 +339,7 @@ def _read_and_extract_sample(
         paired_count=paired_u32,
         frag_len_sum=flen_u64,
         endpoint_count=ep_u32,
+        mapq_sum=mapq_u32,
     )
 
 
@@ -366,6 +376,9 @@ class _CohortAccumulator:
         self.sum_paired = np.zeros(n_bins, dtype=np.float64)
         self.sum_flen = np.zeros(n_bins, dtype=np.float64)
         self.sum_ep = np.zeros(n_bins, dtype=np.float64)
+        self.sum_mapq_count = np.zeros(n_bins, dtype=np.float64)
+        self.sum_mapq = np.zeros(n_bins, dtype=np.float64)
+        self.has_mapq = False
         self.raw_metas: list[dict[str, object]] = [{} for _ in range(n_samples)]
         self.is_paired: list[bool] = [False for _ in range(n_samples)]
         self.record(first)
@@ -397,6 +410,10 @@ class _CohortAccumulator:
         self.sum_paired += sample.paired_count
         self.sum_flen += sample.frag_len_sum
         self.sum_ep += sample.endpoint_count
+        if sample.mapq_sum is not None:
+            self.sum_mapq_count += sample.count
+            self.sum_mapq += sample.mapq_sum
+            self.has_mapq = True
         self.raw_metas[idx] = sample.raw_meta
         self.is_paired[idx] = sample.is_paired
 
@@ -440,6 +457,11 @@ class _CohortAccumulator:
             self.sum_ep,
             is_paired=self.first.is_paired,
         )
+        ref_mean_mapq = _finalize_ref_mean_mapq(
+            self.sum_mapq_count,
+            self.sum_mapq,
+            has_mapq=self.has_mapq,
+        )
         return Cohort(
             counts=self.counts,
             contigs=tuple(names[int(c)] for c in codes),
@@ -452,6 +474,7 @@ class _CohortAccumulator:
             ref_frag_len=ref_frag_len,
             ref_ep_rate=ref_ep_rate,
             in_memory_tables=tuple(in_memory_tables),
+            ref_mean_mapq=ref_mean_mapq,
         )
 
 
@@ -521,274 +544,6 @@ def load_and_assemble_cohort(
     ):
         acc.record(sample)
     return acc.finalize(paths)
-
-
-type _FisherMoments = tuple[
-    NDArray[np.float32],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-]
-
-
-def _weighted_channel_moments(
-    raw_cnt: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
-    paired_arr: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
-    ep_arr: NDArray[np.uint32] | NDArray[np.uint64] | NDArray[np.float64],
-    bands_arr: NDArray[np.uint32] | NDArray[np.uint64] | None,
-    w_24: NDArray[np.float64],
-    w_sq_24: NDArray[np.float64],
-    w_mid_24: NDArray[np.float64],
-    *,
-    frag_len_sum: NDArray[np.uint64] | NDArray[np.float64] | None = None,
-) -> _FisherMoments:
-    n_rows = int(raw_cnt.shape[0])
-    zeros = np.zeros(n_rows, dtype=np.float64)
-    if n_rows == 0 or bands_arr is None or not np.any(paired_arr > 0):
-        w_counts = np.asarray(raw_cnt, dtype=np.float64)
-        w_flen = (
-            zeros
-            if frag_len_sum is None
-            else np.asarray(frag_len_sum, dtype=np.float64)
-        )
-        return (
-            w_counts.astype(np.float32),
-            np.asarray(paired_arr, dtype=np.float64),
-            w_flen,
-            np.asarray(ep_arr, dtype=np.float64),
-            zeros,
-            zeros,
-        )
-    bands_f64 = np.asarray(bands_arr, dtype=np.float64)
-    raw_f64 = np.asarray(raw_cnt, dtype=np.float64)
-    w_counts, w_paired, w_tot_bin, w_sq_bin = compute_band_weighted_sums(
-        raw_f64, paired_arr, bands_f64, w_24, w_sq_24
-    )
-    w_flen = bands_f64 @ w_mid_24
-    ep_scale = np.where(raw_f64 > 0.0, w_counts / np.maximum(raw_f64, 1.0), 1.0)
-    w_ep = np.asarray(ep_arr, dtype=np.float64) * ep_scale
-    return (
-        w_counts.astype(np.float32),
-        w_paired,
-        w_flen,
-        w_ep,
-        w_tot_bin,
-        w_sq_bin,
-    )
-
-
-def _weighted_sample_summary(
-    bufs: SampleBuffers,
-    target_bin_size: int,
-    w_24: NDArray[np.float64],
-    w_sq_24: NDArray[np.float64],
-    w_mid_24: NDArray[np.float64],
-) -> _FisherMoments:
-    cnt, paired, flen, ep, bands = (
-        (
-            bufs.count,
-            bufs.paired_count,
-            bufs.frag_len_sum,
-            bufs.endpoint_count,
-            bufs.frag_bands,
-        )
-        if bufs.meta.bin_size == target_bin_size
-        else _coarsen_moment_channels(
-            bufs.meta,
-            bufs.count,
-            bufs.paired_count,
-            bufs.frag_len_sum,
-            bufs.endpoint_count,
-            bufs.frag_bands,
-            target_bin_size,
-        )
-    )
-    return _weighted_channel_moments(
-        cnt, paired, ep, bands, w_24, w_sq_24, w_mid_24, frag_len_sum=flen
-    )
-
-
-def _read_pruned_fisher_summary(
-    path: Path,
-    target_bin_size: int,
-    expected_bins: int,
-    cohort_contig_lengths: Mapping[str, int],
-    w_24: NDArray[np.float64],
-    w_sq_24: NDArray[np.float64],
-    w_mid_24: NDArray[np.float64],
-) -> _FisherMoments:
-    try:
-        tbl = pq.read_table(
-            path,
-            columns=[
-                "count",
-                "paired_count",
-                "frag_len_sum",
-                "endpoint_count",
-                "frag_bands",
-            ],
-        )
-        meta = SampleMetadata.from_table(tbl)
-        if tbl.num_rows != meta.expected_num_bins:
-            raise SchemaError(
-                f"sample row count {tbl.num_rows} does not match expected {meta.expected_num_bins}"
-            )
-    except (FileNotFoundError, OSError, pa.ArrowInvalid, pa.ArrowException) as err:
-        raise ReferenceError(f"{path}: cannot read sample Parquet ({err})") from err
-    except SchemaError as err:
-        raise ReferenceError(f"{path}: {err}") from err
-
-    if meta.contig_lengths != cohort_contig_lengths:
-        raise ReferenceError(f"{path}: contig_lengths do not match the cohort")
-
-    def _col(name: str) -> np.ndarray:
-        return tbl.column(name).combine_chunks().to_numpy(zero_copy_only=False)
-
-    count_raw = _col("count")
-    raw_cnt: NDArray[np.uint32] | NDArray[np.float64] = (
-        np.asarray(count_raw, dtype=np.uint32)
-        if tbl.schema.field("count").type == pa.uint32()
-        else np.asarray(count_raw, dtype=np.float64)
-    )
-    paired_u32 = np.asarray(_col("paired_count"), dtype=np.uint32)
-    flen_u64 = np.asarray(_col("frag_len_sum"), dtype=np.uint64)
-    ep_u32 = np.asarray(_col("endpoint_count"), dtype=np.uint32)
-    raw_bands = tbl.column("frag_bands")
-    bands_u32 = (
-        None
-        if raw_bands.null_count == tbl.num_rows
-        else fixed_size_list_to_numpy(raw_bands, NUM_FRAG_BANDS, np.uint32)
-    )
-    cnt, paired, flen, ep, bands = (
-        (raw_cnt, paired_u32, flen_u64, ep_u32, bands_u32)
-        if meta.bin_size == target_bin_size
-        else _coarsen_moment_channels(
-            meta,
-            raw_cnt,
-            paired_u32,
-            flen_u64,
-            ep_u32,
-            bands_u32,
-            target_bin_size,
-        )
-    )
-    if int(cnt.shape[0]) != expected_bins:
-        raise ReferenceError(f"{path}: bin coordinates do not match the cohort")
-    return _weighted_channel_moments(
-        cnt, paired, ep, bands, w_24, w_sq_24, w_mid_24, frag_len_sum=flen
-    )
-
-
-def build_fisher_weighted_cohort(
-    cohort: Cohort,
-    band_weights_24: Sequence[float] | NDArray[np.floating] | None,
-    *,
-    max_batch_memory_mb: int = 256,
-    threads: int = 1,
-    scratch_dir: Path | None = None,
-) -> Cohort:
-    """Return a Cohort whose counts and fragmentomic covariates apply 24-band Fisher read weighting."""
-    if band_weights_24 is None:
-        return cohort
-    w_24 = np.asarray(band_weights_24, dtype=np.float64)
-    if (
-        w_24.ndim != 1
-        or w_24.size != NUM_FRAG_BANDS
-        or not np.all(np.isfinite(w_24) & (w_24 >= 0.0))
-    ):
-        raise ReferenceError(
-            f"band_weights_24 must contain {NUM_FRAG_BANDS} finite non-negative weights"
-        )
-
-    n_bins, n_samples = cohort.counts.shape
-    if n_bins == 0 or n_samples == 0:
-        return cohort
-
-    has_inmem = len(cohort.in_memory_tables) == n_samples
-    has_paths = len(cohort.paths) == n_samples and all(
-        p.is_file() for p in cohort.paths
-    )
-    if not has_inmem and not has_paths:
-        raise ReferenceError(
-            "cannot apply Fisher fragment weighting: cohort lacks in-memory sample buffers and readable sample paths"
-        )
-
-    w_sq_24 = np.square(w_24)
-    w_mid_24 = w_24 * _FRAG_BAND_MIDPOINTS
-    weighted = alloc_cohort_counts(
-        n_bins, n_samples, max_batch_memory_mb, scratch_dir=scratch_dir
-    )
-    sum_count = np.zeros(n_bins, dtype=np.float64)
-    sum_paired = np.zeros(n_bins, dtype=np.float64)
-    sum_flen = np.zeros(n_bins, dtype=np.float64)
-    sum_ep = np.zeros(n_bins, dtype=np.float64)
-    sum_w_tot = np.zeros(n_bins, dtype=np.float64)
-    sum_w_sq = np.zeros(n_bins, dtype=np.float64)
-
-    def _accumulate(idx: int, moments: _FisherMoments) -> None:
-        nonlocal sum_count, sum_paired, sum_flen, sum_ep, sum_w_tot, sum_w_sq
-        col, w_p, w_fl, w_e, w_tot_b, w_sq_b = moments
-        weighted[:, idx] = col
-        sum_count += col
-        sum_paired += w_p
-        sum_flen += w_fl
-        sum_ep += w_e
-        sum_w_tot += w_tot_b
-        sum_w_sq += w_sq_b
-
-    if has_inmem:
-        for idx, bufs in enumerate(cohort.in_memory_tables):
-            _accumulate(
-                idx,
-                _weighted_sample_summary(
-                    bufs, cohort.bin_size, w_24, w_sq_24, w_mid_24
-                ),
-            )
-    else:
-
-        def _load_col(idx: int) -> tuple[int, _FisherMoments]:
-            return idx, _read_pruned_fisher_summary(
-                cohort.paths[idx],
-                cohort.bin_size,
-                n_bins,
-                cohort.contig_lengths,
-                w_24,
-                w_sq_24,
-                w_mid_24,
-            )
-
-        workers = max(1, min(threads, n_samples))
-        if workers == 1:
-            for idx in range(n_samples):
-                _accumulate(*_load_col(idx))
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for loaded_idx, moments in pool.map(_load_col, range(n_samples)):
-                    _accumulate(loaded_idx, moments)
-
-    has_frag_covs = (
-        (cohort.ref_frag_len is not None)
-        or (cohort.ref_ep_rate is not None)
-        or bool(np.any(sum_paired > 0.0))
-    )
-    ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
-        sum_count, sum_paired, sum_flen, sum_ep, is_paired=has_frag_covs
-    )
-    has_paired = (sum_w_tot > 0.0) & (sum_paired > 0.0)
-    ref_kappa = np.ones(n_bins, dtype=np.float32)
-    ref_kappa[has_paired] = np.maximum(
-        sum_w_sq[has_paired] / np.maximum(sum_w_tot[has_paired], 1e-12),
-        1e-6,
-    ).astype(np.float32)
-    return replace(
-        cohort,
-        counts=weighted,
-        ref_frag_len=ref_frag_len,
-        ref_ep_rate=ref_ep_rate,
-        ref_kappa_frag=ref_kappa,
-    )
 
 
 def validate_cohort(
@@ -866,23 +621,40 @@ def rebin_cohort(cohort: Cohort, target_bin_size: int) -> Cohort:
 def _pool_frag_covariate_samples(
     samples: Iterable[SampleBuffers | _StreamedSample],
     n_bins: int,
-) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
+) -> tuple[
+    NDArray[np.float32] | None,
+    NDArray[np.float32] | None,
+    NDArray[np.float32],
+]:
     sum_count = np.zeros(n_bins, dtype=np.float64)
     sum_paired = np.zeros(n_bins, dtype=np.float64)
     sum_flen = np.zeros(n_bins, dtype=np.float64)
     sum_ep = np.zeros(n_bins, dtype=np.float64)
+    sum_mapq_count = np.zeros(n_bins, dtype=np.float64)
+    sum_mapq = np.zeros(n_bins, dtype=np.float64)
+    has_mapq = False
     for s in samples:
         sum_count += s.count
         sum_paired += s.paired_count
         sum_flen += s.frag_len_sum
         sum_ep += s.endpoint_count
-    return _finalize_frag_covariates(
+        if s.mapq_sum is not None:
+            sum_mapq_count += s.count
+            sum_mapq += s.mapq_sum
+            has_mapq = True
+    ref_frag_len, ref_ep_rate = _finalize_frag_covariates(
         sum_count,
         sum_paired,
         sum_flen,
         sum_ep,
         is_paired=bool(np.any(sum_paired > 0.0)),
     )
+    ref_mean_mapq = _finalize_ref_mean_mapq(
+        sum_mapq_count,
+        sum_mapq,
+        has_mapq=has_mapq,
+    )
+    return ref_frag_len, ref_ep_rate, ref_mean_mapq
 
 
 def _recompute_frag_covariates_from_paths(
@@ -891,8 +663,12 @@ def _recompute_frag_covariates_from_paths(
     bin_size: int,
     *,
     threads: int = 1,
-) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
-    """Stream retained sample Parquet files to recompute paired-end fragment covariates."""
+) -> tuple[
+    NDArray[np.float32] | None,
+    NDArray[np.float32] | None,
+    NDArray[np.float32],
+]:
+    """Stream retained sample Parquet files to recompute fragment and MAPQ covariates."""
     return _pool_frag_covariate_samples(
         _iter_streamed_samples(paths, bin_size, threads=threads), n_bins
     )
@@ -942,18 +718,26 @@ def subset_cohort(
 
     ref_frag_len: NDArray[np.float32] | None = cohort.ref_frag_len
     ref_ep_rate: NDArray[np.float32] | None = cohort.ref_ep_rate
+    ref_mean_mapq: NDArray[np.float32] | None = cohort.ref_mean_mapq
     if recompute_frag_covariates:
-        ref_frag_len, ref_ep_rate = None, None
-        if cohort.ref_frag_len is not None or cohort.ref_ep_rate is not None:
+        need_recompute = (
+            cohort.ref_frag_len is not None
+            or cohort.ref_ep_rate is not None
+            or cohort.ref_mean_mapq is not None
+        )
+        ref_frag_len, ref_ep_rate, ref_mean_mapq = None, None, None
+        if need_recompute:
             if len(sub_tables) == keep_idx.size:
-                ref_frag_len, ref_ep_rate = _pool_frag_covariate_samples(
+                ref_frag_len, ref_ep_rate, ref_mean_mapq = _pool_frag_covariate_samples(
                     sub_tables, n_bins
                 )
             elif len(sub_paths) == keep_idx.size and all(
                 p.is_file() for p in sub_paths
             ):
-                ref_frag_len, ref_ep_rate = _recompute_frag_covariates_from_paths(
-                    sub_paths, n_bins, cohort.bin_size, threads=threads
+                ref_frag_len, ref_ep_rate, ref_mean_mapq = (
+                    _recompute_frag_covariates_from_paths(
+                        sub_paths, n_bins, cohort.bin_size, threads=threads
+                    )
                 )
 
     return replace(
@@ -965,6 +749,7 @@ def subset_cohort(
         ref_frag_len=ref_frag_len,
         ref_ep_rate=ref_ep_rate,
         ref_kappa_frag=None,
+        ref_mean_mapq=ref_mean_mapq,
     )
 
 

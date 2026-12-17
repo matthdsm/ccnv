@@ -69,7 +69,7 @@
     <help><![CDATA[
 **What it does**
 
-``ccnv ref-gc`` scans an uncompressed reference FASTA once via ``ccnv._core`` and writes a reusable Schema 2.0.0 Zstandard-compressed Apache Arrow/Parquet GC track (``<prefix>.gc.ccnv``) storing coordinate-free additive per-bin GC counts, valid-base counts, and 200 bp sliding-window GC quantile counts.
+``ccnv ref-gc`` scans an uncompressed reference FASTA once via ``ccnv._core`` and writes a reusable Schema v3.0.0 Zstandard-compressed Apache Arrow/Parquet GC track (``<prefix>.gc.ccnv``) storing coordinate-free additive per-bin GC counts, valid-base counts, and 200 bp sliding-window GC quantile counts.
 
 Passing the resulting ``.gc.ccnv`` dataset to ``--gc`` in ``ccnv reference`` or ``ccnv predict`` avoids re-scanning the reference FASTA while supporting exact bin-size loads and integer-multiple bin coarsening.
 

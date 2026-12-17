@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -29,8 +30,10 @@ __all__ = [
     "compute_helical_periodicity",
     "compute_motif_diversity_score",
     "deconvolve_fetal_maternal_densities",
+    "estimate_dm_concentration_mom",
     "estimate_sample_landmarks",
     "evaluate_band_weighted_counts",
+    "fit_autosomal_motif_densities_8",
     "fit_ff_fragmentomics_ensemble",
     "predict_ff_fragmentomics",
     "predict_ff_kl_deconvolution",
@@ -40,6 +43,10 @@ FRAG_MIN_LEN: Final[int] = 30
 FRAG_MAX_LEN: Final[int] = 600
 FRAG_NUM_BINS: Final[int] = 571
 CANONICAL_CHROMATOSOME_BP: Final[float] = 166.0
+_KL_SLICE_START: Final[int] = 85 - FRAG_MIN_LEN
+_KL_SLICE_END: Final[int] = 220 - FRAG_MIN_LEN + 1
+_EM_E_STEP_BATCH: Final[int] = 512
+_NUM_MOTIF_GROUPS: Final[int] = 8
 
 _TOP_MOTIF_INDICES: Final[tuple[int, int, int]] = (84, 82, 94)
 _SUBNUC_PEAK_OFFSETS: Final[tuple[int, int, int, int]] = (
@@ -325,27 +332,51 @@ def deconvolve_fetal_maternal_densities(
         np.clip(np.where(np.isfinite(ff_arr), ff_arr, 0.05), 0.002, 0.55),
         0.05,
     )
+    upd_idx = np.flatnonzero((~eligible_males) & (n_reads > 0.0))
 
     for _ in range(max(1, em_steps)):
         p_f_ff = 0.5 * (p_f + p_y_anchor) if has_y_anchor else p_f
-        for i in range(n_samples):
-            if eligible_males[i] or n_reads[i] <= 0.0:
-                continue
-            h_i = auto[i]
-
-            def _neg_ll(
-                f_val: float,
-                h_target: NDArray[np.float64] = h_i,
-                pf_step: NDArray[np.float64] = p_f_ff,
-                pm_step: NDArray[np.float64] = p_m,
-            ) -> float:
-                p_mix = f_val * pf_step + (1.0 - f_val) * pm_step
-                return -float(np.sum(h_target * np.log(np.maximum(p_mix, 1e-12))))
-
-            res = optimize.minimize_scalar(
-                _neg_ll, bounds=(0.002, 0.55), method="bounded"
-            )
-            f_curr[i] = float(np.clip(res.x, 0.002, 0.55))
+        if upd_idx.size > 0:
+            dp = p_f_ff - p_m
+            ratio_lo = dp / np.maximum(p_m + 0.002 * dp, 1e-12)
+            ratio_hi = dp / np.maximum(p_m + 0.55 * dp, 1e-12)
+            for b0 in range(0, upd_idx.size, _EM_E_STEP_BATCH):
+                b_idx = upd_idx[b0 : b0 + _EM_E_STEP_BATCH]
+                h_batch = auto[b_idx]
+                g_lo = h_batch @ ratio_lo
+                g_hi = h_batch @ ratio_hi
+                f_out = np.where(
+                    g_lo <= 0.0,
+                    0.002,
+                    np.where(g_hi >= 0.0, 0.55, np.clip(f_curr[b_idx], 0.002, 0.55)),
+                )
+                interior = np.flatnonzero((g_lo > 0.0) & (g_hi < 0.0))
+                if interior.size > 0:
+                    h_int = h_batch[interior]
+                    lo_v = np.full(interior.size, 0.002, dtype=np.float64)
+                    hi_v = np.full(interior.size, 0.55, dtype=np.float64)
+                    f_v = np.clip(f_out[interior], 0.003, 0.549)
+                    for _ in range(14):
+                        p_mix = np.maximum(
+                            p_m[np.newaxis, :] + f_v[:, np.newaxis] * dp[np.newaxis, :],
+                            1e-12,
+                        )
+                        rat = dp[np.newaxis, :] / p_mix
+                        grad = np.sum(h_int * rat, axis=1)
+                        hess = -np.sum(h_int * np.square(rat), axis=1)
+                        lo_v = np.where(grad > 0.0, f_v, lo_v)
+                        hi_v = np.where(grad < 0.0, f_v, hi_v)
+                        mid_v = 0.5 * (lo_v + hi_v)
+                        cand = np.where(
+                            hess < -1e-12, f_v - grad / np.minimum(hess, -1e-12), mid_v
+                        )
+                        f_next = np.where((cand > lo_v) & (cand < hi_v), cand, mid_v)
+                        if float(np.max(np.abs(f_next - f_v))) < 1e-6:
+                            f_v = f_next
+                            break
+                        f_v = f_next
+                    f_out[interior] = f_v
+                f_curr[b_idx] = np.clip(f_out, 0.002, 0.55)
 
         all_mix = (
             f_curr[:, np.newaxis] * p_f[np.newaxis, :]
@@ -385,31 +416,38 @@ def predict_ff_kl_deconvolution(
     p_fetal: ArrayLike,
     p_maternal: ArrayLike,
 ) -> tuple[float, float]:
-    """Zero-parameter maximum likelihood estimation of fetal fraction via KL deconvolution."""
+    """Zero-parameter MLE of fetal fraction via KL deconvolution over [85, 220] bp."""
     h = np.asarray(hist_sample, dtype=np.float64).ravel()
     pf = np.asarray(p_fetal, dtype=np.float64).ravel()
     pm = np.asarray(p_maternal, dtype=np.float64).ravel()
 
-    total = float(np.sum(h))
-    if (
-        total <= 0.0
-        or h.size != FRAG_NUM_BINS
-        or pf.size != FRAG_NUM_BINS
-        or pm.size != FRAG_NUM_BINS
-    ):
+    if h.size != FRAG_NUM_BINS or pf.size != FRAG_NUM_BINS or pm.size != FRAG_NUM_BINS:
         return 0.0, 0.05
 
+    h_sub = np.maximum(h[_KL_SLICE_START:_KL_SLICE_END], 0.0)
+    pf_sub = np.maximum(pf[_KL_SLICE_START:_KL_SLICE_END], 0.0)
+    pm_sub = np.maximum(pm[_KL_SLICE_START:_KL_SLICE_END], 0.0)
+    total_h = float(np.sum(h_sub))
+    sum_pf = float(np.sum(pf_sub))
+    sum_pm = float(np.sum(pm_sub))
+    if total_h <= 0.0 or sum_pf <= 0.0 or sum_pm <= 0.0:
+        return 0.0, 0.05
+
+    p_sample = h_sub / total_h
+    pf_norm = pf_sub / sum_pf
+    pm_norm = pm_sub / sum_pm
+
     def _neg_ll(f: float) -> float:
-        mix = f * pf + (1.0 - f) * pm
-        return -float(np.sum(h * np.log(np.maximum(mix, 1e-12))))
+        mix = f * pf_norm + (1.0 - f) * pm_norm
+        return -float(np.sum(p_sample * np.log(np.maximum(mix, 1e-12))))
 
     res = optimize.minimize_scalar(_neg_ll, bounds=(0.002, 0.55), method="bounded")
     hat_f = float(np.clip(res.x, 0.002, 0.55))
 
-    delta_p = pf - pm
-    p_mix_hat = hat_f * pf + (1.0 - hat_f) * pm
+    delta_p = pf_norm - pm_norm
+    p_mix_hat = hat_f * pf_norm + (1.0 - hat_f) * pm_norm
     score_sq = (delta_p / np.maximum(p_mix_hat, 1e-12)) ** 2
-    obs_info = float(np.sum(h * score_sq))
+    obs_info = float(np.sum(h_sub * score_sq))
 
     sigma_kl = float(1.0 / math.sqrt(obs_info)) if obs_info > 1e-9 else 0.05
     return hat_f, sigma_kl
@@ -428,8 +466,8 @@ def compute_fragment_length_llr(
 
     When ``baseline_ff`` is provided, evaluates the exact Kass-Raftery log-Bayes-factor
     between fetal-origin CNV mixture ``q_fetal`` and maternal-origin CNV mixture
-    ``q_maternal`` (matching ``chrx_llr_fetal < -2.0`` in ``classify_sca_ray_4d``).
-    Otherwise evaluates ``sum_L h_L * ln(p_F(L) / p_M(L))`` over ``[50, 350]`` bp.
+    ``q_maternal``. Otherwise evaluates ``sum_L h_L * ln(p_F(L) / p_M(L))`` over
+    ``[50, 350]`` bp.
     """
     h_raw = np.asarray(hist, dtype=np.float64).ravel()
     pf_raw = np.asarray(p_fetal, dtype=np.float64).ravel()
@@ -588,79 +626,64 @@ def evaluate_band_weighted_counts(
 def build_fragmentomic_feature_vector(
     hist_autosomal: ArrayLike,
     motif_counts: ArrayLike,
-    chromatosome_mode_bp: float = CANONICAL_CHROMATOSOME_BP,
+    *,
     sizing_shift_bp: float = 0.0,
     helical_10bp_amp: float | None = None,
     motif_mds: float | None = None,
     fetal_motif_ratio: float | None = None,
     reference_maternal_571: ArrayLike | None = None,
 ) -> NDArray[np.float64]:
-    """Extract a 36-dimensional mode-aligned feature vector for the FF_size ensemble."""
+    """Extract a 35-dimensional shift-invariant feature vector for the FF_size ensemble."""
     aligned = align_histogram(hist_autosomal, sizing_shift_bp)
     total = float(np.sum(aligned))
     if total <= 0.0 or aligned.size < FRAG_NUM_BINS:
-        return np.zeros(36, dtype=np.float64)
+        return np.zeros(35, dtype=np.float64)
 
     motifs = np.asarray(motif_counts, dtype=np.float64).ravel()
     p = aligned / total
 
-    idx_164 = 164 - FRAG_MIN_LEN
-    idx_168 = 168 - FRAG_MIN_LEN
+    idx_164, idx_168 = 164 - FRAG_MIN_LEN, 168 - FRAG_MIN_LEN
     ref_safe = max(float(np.mean(p[idx_164 : idx_168 + 1])), 1e-8)
-
-    idx_85 = 85 - FRAG_MIN_LEN
-    idx_220 = 220 - FRAG_MIN_LEN
+    idx_85, idx_220 = 85 - FRAG_MIN_LEN, 220 - FRAG_MIN_LEN
     band_means = p[idx_85:idx_220].reshape(27, 5).mean(axis=1)
     sample_band_ratios = np.maximum(band_means, 1e-8) / ref_safe
 
+    log_bands = np.log(sample_band_ratios)
     if reference_maternal_571 is not None:
         pm_raw = np.asarray(reference_maternal_571, dtype=np.float64).ravel()
         pm_sum = float(np.sum(pm_raw))
         if pm_raw.size == FRAG_NUM_BINS and pm_sum > 0.0:
             pm = pm_raw / pm_sum
-            pm_ref_safe = max(float(np.mean(pm[idx_164 : idx_168 + 1])), 1e-8)
-            pm_band_means = pm[idx_85:idx_220].reshape(27, 5).mean(axis=1)
-            pm_band_ratios = np.maximum(pm_band_means, 1e-8) / pm_ref_safe
-            log_bands = np.log(sample_band_ratios / np.maximum(pm_band_ratios, 1e-8))
-        else:
-            log_bands = np.log(sample_band_ratios)
-    else:
-        log_bands = np.log(sample_band_ratios)
+            pm_ref = max(float(np.mean(pm[idx_164 : idx_168 + 1])), 1e-8)
+            pm_ratios = (
+                np.maximum(pm[idx_85:idx_220].reshape(27, 5).mean(axis=1), 1e-8)
+                / pm_ref
+            )
+            log_bands = np.log(sample_band_ratios / np.maximum(pm_ratios, 1e-8))
 
-    idx_135 = 135 - FRAG_MIN_LEN
-    idx_150 = 150 - FRAG_MIN_LEN
-    idx_160 = 160 - FRAG_MIN_LEN
-    idx_175 = 175 - FRAG_MIN_LEN
     self_ref_ratio = float(
-        np.sum(aligned[idx_135 : idx_150 + 1])
-        / max(float(np.sum(aligned[idx_160 : idx_175 + 1])), 1.0)
+        np.sum(aligned[135 - FRAG_MIN_LEN : 150 - FRAG_MIN_LEN + 1])
+        / max(float(np.sum(aligned[160 - FRAG_MIN_LEN : 175 - FRAG_MIN_LEN + 1])), 1.0)
     )
-
-    shoulder_ratios = p[list(_SUBNUC_PEAK_OFFSETS)] / ref_safe
-    eff_helical = (
+    out = np.empty(35, dtype=np.float64)
+    out[0:27] = log_bands
+    out[27] = self_ref_ratio
+    out[28:32] = p[list(_SUBNUC_PEAK_OFFSETS)] / ref_safe
+    out[32] = (
         float(helical_10bp_amp)
         if helical_10bp_amp is not None
         else compute_helical_periodicity(aligned)[0]
     )
-    eff_mds = (
+    out[33] = (
         float(motif_mds)
         if motif_mds is not None
         else compute_motif_diversity_score(motifs)
     )
-    eff_fetal_motif = (
+    out[34] = (
         float(fetal_motif_ratio)
         if fetal_motif_ratio is not None
         else _compute_fetal_motif_ratio(motifs)
     )
-
-    out = np.empty(36, dtype=np.float64)
-    out[0] = float(chromatosome_mode_bp)
-    out[1:28] = log_bands
-    out[28] = self_ref_ratio
-    out[29:33] = shoulder_ratios
-    out[33] = eff_helical
-    out[34] = eff_mds
-    out[35] = eff_fetal_motif
     return out
 
 
@@ -704,7 +727,6 @@ def predict_ff_fragmentomics(
     motif_counts: ArrayLike,
     *,
     paired_end: bool = True,
-    chromatosome_mode_bp: float = CANONICAL_CHROMATOSOME_BP,
     sizing_shift_bp: float = 0.0,
     helical_10bp_amp: float | None = None,
     motif_mds: float | None = None,
@@ -743,7 +765,6 @@ def predict_ff_fragmentomics(
         feat = build_fragmentomic_feature_vector(
             aligned_auto,
             motif_counts,
-            chromatosome_mode_bp=chromatosome_mode_bp,
             sizing_shift_bp=0.0,
             helical_10bp_amp=helical_10bp_amp,
             motif_mds=motif_mds,
@@ -773,3 +794,194 @@ def predict_ff_fragmentomics(
         return None
 
     return float(np.clip(f_final, 0.005, 0.50))
+
+
+def _project_positive_simplex(
+    vec: NDArray[np.float64], eps: float = 1e-4
+) -> NDArray[np.float64]:
+    """Project a vector onto the strictly positive probability simplex."""
+    k = int(vec.size)
+    shifted = vec - eps
+    u = np.sort(shifted)[::-1]
+    cssv = np.cumsum(u) - (1.0 - float(k) * eps)
+    cond = u - cssv / np.arange(1, k + 1, dtype=np.float64) > 0.0
+    rho = int(np.flatnonzero(cond)[-1]) if bool(np.any(cond)) else 0
+    out = np.maximum(shifted - float(cssv[rho]) / float(rho + 1), 0.0) + eps
+    return out / float(np.sum(out))
+
+
+def fit_autosomal_motif_densities_8(
+    motif_matrix_8: ArrayLike,
+    ff_targets: ArrayLike,
+    *,
+    min_samples: int = 5,
+) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+    """Fit constrained 8-channel fetal and maternal simplex motif densities from autosomal totals."""
+    if (
+        isinstance(min_samples, bool)
+        or not isinstance(min_samples, int)
+        or min_samples < 1
+    ):
+        raise InvalidInputError("min_samples must be a positive integer")
+    mat = np.asarray(motif_matrix_8, dtype=np.float64)
+    if mat.ndim != 2 or mat.shape[1] != _NUM_MOTIF_GROUPS:
+        raise InvalidInputError(
+            f"motif_matrix_8 must have shape (N, {_NUM_MOTIF_GROUPS}), got {mat.shape}"
+        )
+    ff = np.asarray(ff_targets, dtype=np.float64).ravel()
+    if ff.size != mat.shape[0]:
+        raise InvalidInputError(
+            f"ff_targets length {ff.size} must match motif_matrix_8 rows {mat.shape[0]}"
+        )
+    row_sums = np.sum(mat, axis=1)
+    valid = (
+        np.isfinite(ff)
+        & (ff >= 0.0)
+        & (ff <= 1.0)
+        & np.all(np.isfinite(mat), axis=1)
+        & np.all(mat >= 0.0, axis=1)
+        & (row_sums > 0.0)
+    )
+    if int(np.count_nonzero(valid)) < min_samples:
+        return None, None
+    f_v = np.clip(ff[valid], 0.0, 0.85)
+    if float(np.ptp(f_v)) < 1e-4:
+        return None, None
+    y_mat = mat[valid] / row_sums[valid, np.newaxis]
+    x_mat = np.column_stack((1.0 - f_v, f_v))
+    b_ols = np.asarray(np.linalg.lstsq(x_mat, y_mat, rcond=None)[0], dtype=np.float64)
+    eps = 1e-4
+    if bool(np.all(b_ols >= eps)):
+        return b_ols[1] / float(np.sum(b_ols[1])), b_ols[0] / float(np.sum(b_ols[0]))
+
+    gram, rhs = x_mat.T @ x_mat, x_mat.T @ y_mat
+    g00, g01, g11 = float(gram[0, 0]), float(gram[0, 1]), float(gram[1, 1])
+    r0, r1 = rhs[0], rhs[1]
+    n_g = _NUM_MOTIF_GROUPS
+
+    def _obj(t: NDArray[np.float64]) -> float:
+        mm, mf = t[:n_g], t[n_g:]
+        return float(
+            0.5 * g00 * np.dot(mm, mm)
+            + g01 * np.dot(mm, mf)
+            + 0.5 * g11 * np.dot(mf, mf)
+            - np.dot(r0, mm)
+            - np.dot(r1, mf)
+        )
+
+    def _jac(t: NDArray[np.float64]) -> NDArray[np.float64]:
+        mm, mf = t[:n_g], t[n_g:]
+        return np.concatenate((g00 * mm + g01 * mf - r0, g01 * mm + g11 * mf - r1))
+
+    x0 = np.concatenate(
+        (
+            _project_positive_simplex(b_ols[0], eps),
+            _project_positive_simplex(b_ols[1], eps),
+        )
+    )
+    res = optimize.minimize(
+        _obj,
+        x0,
+        jac=_jac,
+        method="SLSQP",
+        bounds=[(eps, 1.0)] * (2 * n_g),
+        constraints=(
+            {"type": "eq", "fun": lambda t: float(np.sum(t[:n_g]) - 1.0)},
+            {"type": "eq", "fun": lambda t: float(np.sum(t[n_g:]) - 1.0)},
+        ),
+        options={"ftol": 1e-12, "maxiter": 200},
+    )
+    sol = np.asarray(res.x, dtype=np.float64) if res.success else x0
+    return _project_positive_simplex(sol[n_g:], eps), _project_positive_simplex(
+        sol[:n_g], eps
+    )
+
+
+def estimate_dm_concentration_mom(
+    sample_block_counts: Sequence[ArrayLike] | ArrayLike,
+    sample_marginal_probs: Sequence[ArrayLike] | ArrayLike,
+    *,
+    min_alpha: float = 50.0,
+    max_alpha: float = 50_000.0,
+) -> float:
+    """Estimate Dirichlet-Multinomial concentration via within-sample centered MoM."""
+    lo_a, hi_a = float(min_alpha), float(max_alpha)
+    if not (math.isfinite(lo_a) and math.isfinite(hi_a)) or lo_a <= 0.0 or hi_a < lo_a:
+        raise InvalidInputError(
+            f"min_alpha and max_alpha must satisfy 0 < min_alpha <= max_alpha, got ({min_alpha!r}, {max_alpha!r})"
+        )
+    if isinstance(sample_block_counts, np.ndarray) and sample_block_counts.ndim != 3:
+        raise InvalidInputError(
+            f"ndarray sample_block_counts must be 3D (S, B, C), got shape {sample_block_counts.shape}"
+        )
+    if (
+        isinstance(sample_marginal_probs, np.ndarray)
+        and sample_marginal_probs.ndim != 2
+    ):
+        raise InvalidInputError(
+            f"ndarray sample_marginal_probs must be 2D (S, C), got shape {sample_marginal_probs.shape}"
+        )
+    blocks_list = list(sample_block_counts)
+    probs_list = list(sample_marginal_probs)
+    if len(blocks_list) != len(probs_list):
+        raise InvalidInputError(
+            f"sample_block_counts length {len(blocks_list)} must match sample_marginal_probs length {len(probs_list)}"
+        )
+
+    num_acc, den_acc = 0.0, 0.0
+    for raw_k, raw_p in zip(blocks_list, probs_list, strict=True):
+        k_mat = np.asarray(raw_k, dtype=np.float64)
+        p_vec = np.asarray(raw_p, dtype=np.float64).ravel()
+        if k_mat.ndim != 2 or p_vec.ndim != 1 or k_mat.shape[1] != p_vec.size:
+            raise InvalidInputError(
+                f"block counts shape {k_mat.shape} incompatible with marginal vector length {p_vec.size}"
+            )
+        if (
+            k_mat.shape[0] < 2
+            or p_vec.size < 2
+            or not np.all(np.isfinite(p_vec))
+            or np.any(p_vec < 0.0)
+        ):
+            continue
+        p_sum = float(np.sum(p_vec))
+        if p_sum <= 0.0:
+            continue
+        p_norm = p_vec / p_sum
+        g_factor = 1.0 - float(np.sum(np.square(p_norm)))
+        if g_factor <= 1e-12:
+            continue
+        row_ok = np.all(np.isfinite(k_mat), axis=1) & np.all(k_mat >= 0.0, axis=1)
+        if not bool(np.any(row_ok)):
+            continue
+        k_clean = k_mat[row_ok]
+        n_b = np.sum(k_clean, axis=1)
+        pos_b = n_b >= 2.0
+        if int(np.count_nonzero(pos_b)) < 2:
+            continue
+        k_use, n_use = k_clean[pos_b], n_b[pos_b]
+        n_tot = float(np.sum(n_use))
+        p_emp = np.sum(k_use, axis=0) / n_tot
+        s_obs = float(
+            np.sum(np.square(k_use - n_use[:, np.newaxis] * p_norm[np.newaxis, :]))
+        )
+        nn1 = n_use * (n_use - 1.0)
+        if np.allclose(p_norm, p_emp, atol=1e-6, rtol=1e-4):
+            w_b = n_use / n_tot
+            n_mult = float(np.sum((1.0 - w_b) * n_use))
+            n_over = float(
+                np.sum((1.0 - 2.0 * w_b + float(np.sum(np.square(w_b)))) * nn1)
+            )
+        else:
+            n_mult, n_over = n_tot, float(np.sum(nn1))
+        if n_over > 0.0:
+            num_acc += s_obs - g_factor * n_mult
+            den_acc += g_factor * n_over
+
+    if den_acc <= 1e-12 or num_acc <= 0.0:
+        return hi_a
+    rho_hat = num_acc / den_acc
+    if not math.isfinite(rho_hat) or rho_hat <= 0.0:
+        return hi_a
+    if rho_hat >= 1.0:
+        return lo_a
+    return float(min(max((1.0 - rho_hat) / rho_hat, lo_a), hi_a))

@@ -71,6 +71,9 @@ SEGMENTS_BED_HEADER: Final[tuple[str, ...]] = (
     "weight",
     "bin_count",
     "call",
+    "mosaic_fraction",
+    "mosaic_ci_low",
+    "mosaic_ci_high",
 )
 CALLS_BED_HEADER: Final[tuple[str, ...]] = (
     "#contig",
@@ -79,6 +82,9 @@ CALLS_BED_HEADER: Final[tuple[str, ...]] = (
     "ratio",
     "zscore",
     "type",
+    "mosaic_fraction",
+    "mosaic_ci_low",
+    "mosaic_ci_high",
     "iscn",
 )
 PRENATAL_SEGMENTS_BED_HEADER: Final[tuple[str, ...]] = (
@@ -97,6 +103,9 @@ PRENATAL_SEGMENTS_BED_HEADER: Final[tuple[str, ...]] = (
     "frag_short_ratio",
     "frag_llr_size",
     "origin_call",
+    "mosaic_fraction",
+    "mosaic_ci_low",
+    "mosaic_ci_high",
 )
 PRENATAL_CALLS_BED_HEADER: Final[tuple[str, ...]] = (
     "#contig",
@@ -112,14 +121,18 @@ PRENATAL_CALLS_BED_HEADER: Final[tuple[str, ...]] = (
     "frag_short_ratio",
     "frag_llr_size",
     "origin_call",
+    "mosaic_fraction",
+    "mosaic_ci_low",
+    "mosaic_ci_high",
     "iscn",
 )
 
 
-def _fmt_bed_float(val: float | None, null_token: str) -> str:
+def _fmt_bed_float(val: float | None, null_token: str, decimals: int = 6) -> str:
     if val is None or not math.isfinite(val):
         return null_token
-    return f"{0.0 if val == 0.0 else val:.6f}"
+    val_norm = 0.0 if abs(val) < 0.5 * (10.0**-decimals) else val
+    return f"{val_norm:.{decimals}f}"
 
 
 def _fmt_bed_text(val: str | None) -> str:
@@ -216,9 +229,25 @@ def _format_segment_bed_batch(
     n = batch.num_rows
     weights = batch.column("weight").to_pylist() if not calls_only else [None] * n
     bin_counts = batch.column("bin_count").to_pylist() if not calls_only else [None] * n
+    col_names = set(batch.column_names)
     iscns = (
         batch.column("iscn").to_pylist()
-        if calls_only and "iscn" in batch.column_names
+        if calls_only and "iscn" in col_names
+        else [None] * n
+    )
+    mosaic_fracs = (
+        batch.column("mosaic_fraction").to_pylist()
+        if "mosaic_fraction" in col_names
+        else [None] * n
+    )
+    mosaic_ci_lows = (
+        batch.column("mosaic_ci_low").to_pylist()
+        if "mosaic_ci_low" in col_names
+        else [None] * n
+    )
+    mosaic_ci_highs = (
+        batch.column("mosaic_ci_high").to_pylist()
+        if "mosaic_ci_high" in col_names
         else [None] * n
     )
     if is_prenatal:
@@ -266,6 +295,13 @@ def _format_segment_bed_batch(
                     _fmt_bed_text(origins[idx]),
                 ]
             )
+        fields.extend(
+            [
+                _fmt_bed_float(mosaic_fracs[idx], "", 4),
+                _fmt_bed_float(mosaic_ci_lows[idx], "", 4),
+                _fmt_bed_float(mosaic_ci_highs[idx], "", 4),
+            ]
+        )
         if calls_only:
             fields.append(_fmt_bed_text(iscns[idx]))
         lines.append("\t".join(fields) + "\n")

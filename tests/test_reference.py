@@ -716,7 +716,7 @@ class TestSexInference(unittest.TestCase):
         import json
         from unittest.mock import patch
 
-        import ccnv.reference as ref_mod
+        import ccnv.features.cnv_branches as ref_mod
 
         rng = np.random.default_rng(19)
         lengths = {"chr1": 60_000_000, "chr2": 60_000_000}
@@ -750,9 +750,7 @@ class TestSexInference(unittest.TestCase):
                 real_fit_pg = ref_mod.fit_prototype_graph
                 real_recon = ref_mod.reconstruct_whitened_pca_expected
 
-                def _spy_pg(
-                    features: np.ndarray, **kwargs: object
-                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                def _spy_pg(features: np.ndarray, **kwargs: object) -> object:
                     seen_threads.append(kwargs.get("threads"))
                     return real_fit_pg(features, **kwargs)
 
@@ -796,12 +794,12 @@ class TestSexInference(unittest.TestCase):
                 sheet_dir.chmod(0o755)
 
     def test_fit_branch_handles_contig_indices_above_int16_max(self) -> None:
-        from ccnv.reference import _fit_branch
+        from ccnv.features.cnv_branches import _fit_branch
 
         n_contigs = 32_769
         names = tuple(f"scaf_{i}" for i in range(n_contigs))
         cohort = cohort_from_fasta(dict.fromkeys(names, 5000), 5000)
-        fit = _fit_branch(
+        outcome = _fit_branch(
             branch=BRANCH_AUTOSOMAL,
             cohort=cohort,
             sample_index=np.empty(0, dtype=np.int64),
@@ -810,7 +808,7 @@ class TestSexInference(unittest.TestCase):
                 prefix=Path("unused"), fasta=Path("dummy.fa"), bin_size=5000
             ),
         )
-        self.assertEqual(fit.num_rows, n_contigs)
+        self.assertEqual(outcome.fit.num_rows, n_contigs)
 
 
 class TestFlatFastaReference(unittest.TestCase):

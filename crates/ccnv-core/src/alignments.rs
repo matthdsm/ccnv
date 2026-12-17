@@ -1,6 +1,9 @@
 mod accumulator;
 mod fasta;
+mod motif;
 mod record;
+
+pub(crate) use self::motif::NUM_MOTIF_GROUPS;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -312,10 +315,7 @@ struct CramBackend<'a> {
 }
 
 #[inline(always)]
-fn cram_ref_id(
-    record: &cram::Record<'_>,
-    header: &sam::Header,
-) -> Result<Option<usize>, String> {
+fn cram_ref_id(record: &cram::Record<'_>, header: &sam::Header) -> Result<Option<usize>, String> {
     sam::alignment::Record::reference_sequence_id(record, header)
         .transpose()
         .map_err(|e| format!("invalid CRAM reference id: {e}"))
@@ -486,14 +486,20 @@ fn run_backend<B: AlignmentBackend>(
     p: &ScanPlan<'_>,
 ) -> Result<GlobalScanOutput, String> {
     if p.threads == 1 {
-        let mut acc = TileAccumulator::new(0, 0, p.total_bins, p.filters.collect_bands)?;
+        let mut acc = TileAccumulator::new(
+            0,
+            0,
+            p.total_bins,
+            p.filters.collect_bands,
+            p.filters.collect_motifs,
+        )?;
         backend.for_each_sequential(seq_reader, p.path, |rid, rec| {
             if let Some(&Some(ti)) = p.ref_to_target.get(rid) {
                 process_record(rec, &p.targets[ti], p.bin_size, p.filters, None, &mut acc)?;
             }
             Ok(())
         })?;
-        return Ok(acc.into_global_output(p.filters.collect_bands));
+        return Ok(acc.into_global_output(p.filters.collect_bands, p.filters.collect_motifs));
     }
     drop(seq_reader);
     let index = backend.load_index(p.path, p.threads)?;
@@ -503,7 +509,11 @@ fn run_backend<B: AlignmentBackend>(
         .num_threads(p.threads)
         .build()
         .map_err(|e| format!("failed to build rayon thread pool: {e}"))?;
-    let mut genome = PreallocatedGenomeBins::new(p.total_bins, p.filters.collect_bands)?;
+    let mut genome = PreallocatedGenomeBins::new(
+        p.total_bins,
+        p.filters.collect_bands,
+        p.filters.collect_motifs,
+    )?;
     let summary = pool.install(|| -> Result<WorkerSummary, String> {
         genome
             .split_lpt_jobs(&tiles)
@@ -522,6 +532,7 @@ fn run_backend<B: AlignmentBackend>(
                         t.local_bin_start,
                         t.local_n_bins,
                         p.filters.collect_bands,
+                        p.filters.collect_motifs,
                     )?;
                     backend.for_each_in_tile(state, &index, tgt.header_ref_id, &t, |rec| {
                         process_record(rec, tgt, p.bin_size, p.filters, bounds, &mut acc)
@@ -566,7 +577,7 @@ pub(crate) fn read_alignment_header(
 }
 
 #[pyfunction]
-#[pyo3(signature = (path, contigs, bin_size, min_mapq=1, require_proper_pair=true, threads=1, fasta_path=None, collect_bands=true, se_fragment_length=0, *, exclude_duplicates=true, exclude_secondary=true, exclude_supplementary=true, exclude_unmapped=true))]
+#[pyo3(signature = (path, contigs, bin_size, min_mapq=1, require_proper_pair=true, threads=1, fasta_path=None, collect_bands=true, se_fragment_length=0, *, exclude_duplicates=true, exclude_secondary=true, exclude_supplementary=true, exclude_unmapped=true, collect_motifs=true))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_alignment_bins<'py>(
     py: Python<'py>,
@@ -583,6 +594,7 @@ pub(crate) fn scan_alignment_bins<'py>(
     exclude_secondary: bool,
     exclude_supplementary: bool,
     exclude_unmapped: bool,
+    collect_motifs: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if bin_size <= 0 {
         return Err(alignment_error("bin_size must be a positive integer"));
@@ -606,6 +618,7 @@ pub(crate) fn scan_alignment_bins<'py>(
         exclude_supplementary,
         exclude_unmapped,
         collect_bands,
+        collect_motifs,
         se_fragment_length,
     };
 
@@ -687,6 +700,7 @@ pub(crate) fn scan_alignment_bins<'py>(
         ("paired_count", output.paired_count),
         ("short_frag_count", output.short_frag_count),
         ("endpoint_count", output.endpoint_count),
+        ("mapq_sum", output.mapq_sum),
     ] {
         dict.set_item(k, PyArray1::from_vec(py, v))?;
     }
@@ -699,6 +713,14 @@ pub(crate) fn scan_alignment_bins<'py>(
             dict.set_item("frag_bands", arr2)?;
         }
         None => dict.set_item("frag_bands", py.None())?,
+    }
+    match output.motif_groups {
+        Some(motifs_flat) => {
+            let arr2: Bound<'py, PyArray2<u32>> =
+                PyArray1::from_vec(py, motifs_flat).reshape([total_bins, NUM_MOTIF_GROUPS])?;
+            dict.set_item("motif_groups", arr2)?;
+        }
+        None => dict.set_item("motif_groups", py.None())?,
     }
     for (k, s) in [
         ("hist_autosomal", &output.hist_autosomal[..]),

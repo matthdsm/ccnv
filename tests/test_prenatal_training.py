@@ -12,14 +12,18 @@ from helpers import make_sample_buffers
 
 import ccnv.stats.regression as reg_mod
 from ccnv.features.binning import build_coordinate_grid
+from ccnv.features.fragmentomics import fit_cohort_fragmentomics_model
 from ccnv.features.prenatal import fit_prenatal_models
 from ccnv.features.prenatal_grid import resolve_contig_masks
 from ccnv.models import (
     BRANCH_PRENATAL_AUTOSOMAL,
+    BRANCH_PRENATAL_FFY,
+    FragmentomicsMetadata,
     InvalidInputError,
     SampleBuffers,
     SamplesheetEntry,
 )
+from ccnv.stats.fragmentomics import FRAG_MIN_LEN, FRAG_NUM_BINS
 from ccnv.stats.prenatal_math import compute_autosomal_density
 
 
@@ -152,6 +156,95 @@ class TestPrenatalTraining(unittest.TestCase):
         np.testing.assert_allclose(
             auto_12.pca_loadings, auto_11.pca_loadings, atol=1e-6
         )
+        # Orthonormal pca_rotation (R.T @ R == I_K) and -1.0 ref_mean_mapq sentinel
+        rot = np.asarray(auto_11.pca_loadings, dtype=np.float64)
+        usable_cols = ~auto_11.masked
+        if rot.shape[1] > 0:
+            gram = rot[usable_cols].T @ rot[usable_cols]
+            np.testing.assert_allclose(gram, np.eye(rot.shape[1]), atol=1e-5)
+        self.assertIsNotNone(pm_11.ffa_oof_r2)
+        if pm_11.ffa_oof_r2 is not None:
+            self.assertTrue(np.isfinite(pm_11.ffa_oof_r2))
+        for br_fit in fits_11:
+            if br_fit.branch in (BRANCH_PRENATAL_AUTOSOMAL, BRANCH_PRENATAL_FFY):
+                tbl = br_fit.to_table()
+                np.testing.assert_allclose(
+                    tbl.column("ref_mean_mapq").to_numpy(zero_copy_only=False),
+                    -1.0,
+                    atol=1e-6,
+                )
+
+    def test_fit_cohort_fragmentomics_nested_cv_35_features_and_se_skip(self) -> None:
+        rng = np.random.default_rng(42)
+        lengths = np.arange(
+            FRAG_MIN_LEN, FRAG_MIN_LEN + FRAG_NUM_BINS, dtype=np.float64
+        )
+        p_f = np.exp(-0.5 * ((lengths - 143.0) / 10.0) ** 2)
+        p_f /= np.sum(p_f)
+        p_m = np.exp(-0.5 * ((lengths - 166.0) / 12.0) ** 2)
+        p_m /= np.sum(p_m)
+
+        # Single-end cohort returns None
+        se_meta = FragmentomicsMetadata(
+            paired_end=False,
+            total_paired_fragments=0,
+            chromatosome_mode_bp=166.0,
+            core_shoulder_bp=143.0,
+            sizing_shift_bp=0.0,
+            self_referenced_peak_ratio=0.0,
+            dinucleosome_fraction=0.0,
+            high_mw_fraction=0.0,
+            helical_10bp_amplitude=0.0,
+            helical_10bp_phase=0.0,
+            motif_diversity_score=0.9,
+            hist_autosomal=[0] * FRAG_NUM_BINS,
+            hist_chry=[0] * FRAG_NUM_BINS,
+            hist_chrx=[0] * FRAG_NUM_BINS,
+            end_motif_counts=[100] * 256,
+        )
+        self.assertIsNone(
+            fit_cohort_fragmentomics_model(
+                [se_meta] * 6,
+                np.array([True] * 3 + [False] * 3, dtype=bool),
+                np.array([0.08, 0.12, 0.16, np.nan, np.nan, np.nan]),
+            )
+        )
+
+        # Paired-end cohort fits 35-feature ensemble inside nested 5-fold outer CV
+        pe_metas: list[FragmentomicsMetadata] = []
+        ff_vals = rng.permutation(np.linspace(0.05, 0.25, 15))
+        for i, ff in enumerate(ff_vals):
+            mix = ff * p_f + (1.0 - ff) * p_m
+            h_auto = rng.multinomial(60_000, mix).tolist()
+            h_y = rng.multinomial(500, p_f).tolist() if i >= 3 else [0] * FRAG_NUM_BINS
+            pe_metas.append(
+                FragmentomicsMetadata(
+                    paired_end=True,
+                    total_paired_fragments=60_000,
+                    chromatosome_mode_bp=166.0,
+                    core_shoulder_bp=143.0,
+                    sizing_shift_bp=0.0,
+                    self_referenced_peak_ratio=0.35 + 0.4 * ff,
+                    dinucleosome_fraction=0.05,
+                    high_mw_fraction=0.01,
+                    helical_10bp_amplitude=0.04,
+                    helical_10bp_phase=1.0,
+                    motif_diversity_score=0.90,
+                    hist_autosomal=h_auto,
+                    hist_chry=h_y,
+                    hist_chrx=[0] * FRAG_NUM_BINS,
+                    end_motif_counts=[100] * 256,
+                )
+            )
+        is_male = np.array([i >= 3 for i in range(15)], dtype=bool)
+        fit = fit_cohort_fragmentomics_model(pe_metas, is_male, ff_vals)
+        if fit is None or fit.ff_frag_weights is None:
+            self.fail("expected fitted paired-end CohortFragmentomicsFit")
+        self.assertEqual(len(fit.ff_frag_weights), 35)
+        self.assertEqual(len(fit.ff_frag_feature_mean or []), 35)
+        self.assertEqual(len(fit.ff_frag_feature_scale or []), 35)
+        self.assertGreater(fit.ff_size_std, 0.0)
+        self.assertLess(fit.ff_size_std, 0.05)
 
     def test_compute_autosomal_density_precomputed_contig_inv_skips_zero_usable_contigs_and_keeps_floor(
         self,

@@ -792,7 +792,7 @@ class TestExceptions(unittest.TestCase):
         ):
             self.assertTrue(issubclass(err_cls, CcnvError))
             self.assertTrue(issubclass(err_cls, Exception))
-        self.assertTrue(issubclass(SchemaVersionError, SchemaError))
+        self.assertFalse(issubclass(SchemaVersionError, SchemaError))
         self.assertTrue(issubclass(BinCompatibilityError, ReferenceError))
         self.assertTrue(issubclass(BinCompatibilityError, PredictError))
 

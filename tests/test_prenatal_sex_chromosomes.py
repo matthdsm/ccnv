@@ -14,12 +14,14 @@ from helpers import make_reference_table, make_sample_table, metadata_for
 from numpy.typing import NDArray
 from test_prenatal_origin import _build_24band_densities
 
-from ccnv.features.binning import bin_intervals
+from ccnv.features.binning import bin_intervals, build_coordinate_grid
 from ccnv.features.cohort import load_and_assemble_cohort
 from ccnv.features.prenatal import predict_prenatal
+from ccnv.features.prenatal_chrx import fit_100k_exogenous_expected
 from ccnv.features.prenatal_grid import (
+    SampleTrackOverrides,
+    coarsen_covariates_to_100k,
     compute_100k_profiles,
-    compute_covariate_chrx_ratio,
     estimate_msy_bio_dispersion,
 )
 from ccnv.features.prenatal_origin import (
@@ -27,6 +29,7 @@ from ccnv.features.prenatal_origin import (
     annotate_prenatal_origin_and_lod,
     classify_segment_origin_5state,
 )
+from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.io.parquet import write_sample_parquet
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
@@ -72,7 +75,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
             np.array([0, 61_600_000], dtype=np.int64),
             np.array([58_500_000, 156_040_895], dtype=np.int64),
         )
-        ann, _ = annotate_prenatal_origin_and_lod(
+        ann, _, _ = annotate_prenatal_origin_and_lod(
             (xp, xq),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -88,7 +91,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
     def test_centromere_split_chry_whole_call_flagged_sca_discordant(self) -> None:
         yp = SegmentResult("chrY", 2_700_000, 10_000_000, 0.95, 7.0, 30.0, 600, "gain")
         yq = SegmentResult("chrY", 13_000_000, 28_000_000, 0.95, 9.0, 45.0, 900, "gain")
-        ann, _ = annotate_prenatal_origin_and_lod(
+        ann, _, _ = annotate_prenatal_origin_and_lod(
             (yp, yq), active_ff=0.12, sca_call="XY"
         )
         for seg in ann:
@@ -119,7 +122,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
             np.array([0, 61_600_000], dtype=np.int64),
             np.array([58_500_000, 156_040_895], dtype=np.int64),
         )
-        ann_ok, _ = annotate_prenatal_origin_and_lod(
+        ann_ok, _, _ = annotate_prenatal_origin_and_lod(
             (xp, xq),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -138,7 +141,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
         xq_gain = SegmentResult(
             "chrX", 61_600_000, 156_040_895, abs(r_hemi), 24.0, 650.0, 18_889, "gain"
         )
-        ann_gain, _ = annotate_prenatal_origin_and_lod(
+        ann_gain, _, _ = annotate_prenatal_origin_and_lod(
             (xp_gain, xq_gain),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -184,7 +187,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
             "chrX", 2_000_000, 14_000_000, 0.0, 0.0, 14_000.0, 2400, None
         )
 
-        ann, _ = annotate_prenatal_origin_and_lod(
+        ann, _, _ = annotate_prenatal_origin_and_lod(
             (seg_dmd, seg_mecp2, seg_rest),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -209,7 +212,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
         seg_dmd_uncentered = SegmentResult(
             "chrX", 0, 1_000_000, math.log2(1.0 - ff), -7.5, 1200.0, 200, "loss"
         )
-        ann_unc, _ = annotate_prenatal_origin_and_lod(
+        ann_unc, _, _ = annotate_prenatal_origin_and_lod(
             (seg_dmd_uncentered, seg_rest),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -251,7 +254,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
             np.array([0, 25_000_000, 27_000_000, 61_600_000], dtype=np.int64),
             np.array([25_000_000, 27_000_000, 58_500_000, 156_040_895], dtype=np.int64),
         )
-        ann, _ = annotate_prenatal_origin_and_lod(
+        ann, _, _ = annotate_prenatal_origin_and_lod(
             (xp_left, seg_dmd, xp_right, xq),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -314,7 +317,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
         with patch.object(
             po_mod, "classify_segment_origin_5state", side_effect=_spy_origin
         ):
-            ann, _ = annotate_prenatal_origin_and_lod(
+            ann, _, _ = annotate_prenatal_origin_and_lod(
                 (xp_left, seg_dmd, xp_right, xq),
                 prefix_sums=ps,
                 p_fetal_density=self.p_f,
@@ -371,7 +374,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
         seg_mat_amp = SegmentResult(
             "chr1", 2_000_000, 3_000_000, 1.0, 18.0, 400.0, 200, "gain"
         )
-        ann_ext, _ = annotate_prenatal_origin_and_lod(
+        ann_ext, _, _ = annotate_prenatal_origin_and_lod(
             (seg_pos_huge, seg_neg_huge, seg_mat_amp),
             prefix_sums=ps,
             p_fetal_density=self.p_f,
@@ -399,7 +402,7 @@ class TestPrenatalSexChromosomeOriginAndConcordance(unittest.TestCase):
             )
             for idx, eff in enumerate(eff_grid)
         )
-        ann_grid, _ = annotate_prenatal_origin_and_lod(
+        ann_grid, _, _ = annotate_prenatal_origin_and_lod(
             segs_grid,
             mu_fetal_w=2.0,
             mu_maternal_w=0.8,
@@ -491,7 +494,6 @@ def _build_chrx_prenatal_ref(
     with_gc: bool = True,
     with_map: bool = True,
     female_chrx_ratio_mean: float = 1.0,
-    female_chrx_cov_mean: float | None = None,
 ) -> tuple[
     pa.Table,
     PrenatalModelMetadata,
@@ -553,8 +555,6 @@ def _build_chrx_prenatal_ref(
         "msy_bg_rate": 0.001,
         "clean_msy_bins": list(range(n_chry)),
     }
-    if female_chrx_cov_mean is not None:
-        pm_kwargs["female_chrx_cov_mean"] = female_chrx_cov_mean
     pm = PrenatalModelMetadata.from_dict(pm_kwargs)
     branches_list = [
         BRANCH_AUTOSOMAL,
@@ -743,7 +743,7 @@ class TestPrenatalChrxNormalization(unittest.TestCase):
             pm = ref_meta.prenatal
             if pm is None:
                 self.fail("expected prenatal metadata on prenatal reference")
-            self.assertIsNotNone(getattr(pm, "female_chrx_cov_mean", None))
+            self.assertFalse(hasattr(pm, "female_chrx_cov_mean"))
 
             xx_test = _simulate_chrx_sample(
                 contig_lengths,
@@ -754,21 +754,62 @@ class TestPrenatalChrxNormalization(unittest.TestCase):
                 chry_mult=0.0005,
                 seed=999,
             )
-            cov_rx = compute_covariate_chrx_ratio(xx_test, ref_tbl, pm)
-            if cov_rx is None:
-                self.fail("expected finite covariate chrX ratio")
-            self.assertLess(abs(cov_rx - pm.female_chrx_ratio_mean), 0.015)
+            xx_100k = rebin_sample_buffers(xx_test, 100_000)
+            c100, s100, e100, _ = build_coordinate_grid(contig_lengths, 100_000)
+            u100, gc100, gcq100, map100 = coarsen_covariates_to_100k(
+                c100,
+                s100,
+                e100,
+                reference_table=ref_tbl,
+                sample_meta=xx_test.meta,
+            )
+            _, rx_100k = fit_100k_exogenous_expected(
+                xx_100k.count.astype(np.float64)[:, np.newaxis],
+                u100,
+                c100,
+                gc100,
+                gcq100,
+                map100,
+                starts_100k=s100,
+                ends_100k=e100,
+            )
+            self.assertLess(abs(float(rx_100k[0]) - pm.female_chrx_ratio_mean), 0.015)
             res_xx = predict_prenatal(xx_test, ref_tbl, pm)
             self.assertLess(abs(res_xx.ffx), 0.03)
             self.assertEqual(res_xx.sca.call, "XX")
 
-            legacy_dict = pm.to_dict()
-            legacy_dict.pop("female_chrx_cov_mean", None)
-            pm_legacy = PrenatalModelMetadata.from_dict(legacy_dict)
-            res_legacy = predict_prenatal(xx_test, ref_tbl, pm_legacy)
-            self.assertLess(abs(res_legacy.ffx), 0.03)
+            # T13/T18/T21 exclusion: spiking chr21 by 1.5x leaves rx_100k invariant
+            t21_contigs = ["chr1"] * 10 + ["chr21"] * 10 + ["chrX"] * 10
+            t21_starts = np.tile(np.arange(10, dtype=np.int64) * 100_000, 3)
+            t21_ends = t21_starts + 100_000
+            u_t21 = np.ones(30, dtype=np.bool_)
+            gc_t21 = np.linspace(0.38, 0.56, 30, dtype=np.float64)
+            c_base = np.full((30, 1), 1000.0, dtype=np.float64)
+            c_t21 = c_base.copy()
+            c_t21[10:20, 0] *= 1.5
+            _, rx_eup = fit_100k_exogenous_expected(
+                c_base,
+                u_t21,
+                t21_contigs,
+                gc_t21,
+                None,
+                None,
+                starts_100k=t21_starts,
+                ends_100k=t21_ends,
+            )
+            _, rx_t21 = fit_100k_exogenous_expected(
+                c_t21,
+                u_t21,
+                t21_contigs,
+                gc_t21,
+                None,
+                None,
+                starts_100k=t21_starts,
+                ends_100k=t21_ends,
+            )
+            self.assertAlmostEqual(float(rx_eup[0]), float(rx_t21[0]), places=6)
 
-    def test_compute_covariate_chrx_ratio_gc_only_reference_ignores_negative_map_sentinel(
+    def test_fit_100k_exogenous_gc_only_reference_ignores_negative_map_sentinel(
         self,
     ) -> None:
         contig_lengths = {
@@ -777,7 +818,7 @@ class TestPrenatalChrxNormalization(unittest.TestCase):
             "chrX": 1_000_000,
             "chrY": 500_000,
         }
-        ref_tbl, pm, gc_by_c, map_by_c = _build_chrx_prenatal_ref(
+        ref_tbl, _, gc_by_c, map_by_c = _build_chrx_prenatal_ref(
             contig_lengths=contig_lengths,
             with_gc=True,
             with_map=False,
@@ -791,21 +832,47 @@ class TestPrenatalChrxNormalization(unittest.TestCase):
             chry_mult=0.0,
             seed=321,
         )
-        rx_no_ovr = compute_covariate_chrx_ratio(sample, ref_tbl, pm)
-        self.assertIsNotNone(rx_no_ovr)
-        if rx_no_ovr is not None:
-            self.assertTrue(math.isfinite(rx_no_ovr))
+        sample_100k = rebin_sample_buffers(sample, 100_000)
+        c100, s100, e100, _ = build_coordinate_grid(contig_lengths, 100_000)
+        u_no, gc_no, gcq_no, map_no = coarsen_covariates_to_100k(
+            c100, s100, e100, reference_table=ref_tbl, sample_meta=sample.meta
+        )
+        exp_no, rx_no = fit_100k_exogenous_expected(
+            sample_100k.count.astype(np.float64)[:, np.newaxis],
+            u_no,
+            c100,
+            gc_no,
+            gcq_no,
+            map_no,
+            starts_100k=s100,
+            ends_100k=e100,
+        )
+        self.assertTrue(bool(np.all(np.isfinite(exp_no))))
+        self.assertTrue(math.isfinite(float(rx_no[0])))
 
         map_ovr = np.concatenate([map_by_c[c] for c in contig_lengths])
-        rx_with_ovr = compute_covariate_chrx_ratio(
-            sample,
-            ref_tbl,
-            pm,
-            overrides=(None, map_ovr, None),
+        gc_q_ovr = np.full((map_ovr.size, 8), 0.125, dtype=np.float32)
+        u_ov, gc_ov, gcq_ov, map_ov = coarsen_covariates_to_100k(
+            c100,
+            s100,
+            e100,
+            reference_table=ref_tbl,
+            sample_meta=sample.meta,
+            overrides=SampleTrackOverrides(mappability=map_ovr, gc_quantiles=gc_q_ovr),
         )
-        self.assertIsNotNone(rx_with_ovr)
-        if rx_with_ovr is not None:
-            self.assertTrue(math.isfinite(rx_with_ovr))
+        self.assertIsNotNone(gcq_ov)
+        exp_ov, rx_ov = fit_100k_exogenous_expected(
+            sample_100k.count.astype(np.float64)[:, np.newaxis],
+            u_ov,
+            c100,
+            gc_ov,
+            gcq_ov,
+            map_ov,
+            starts_100k=s100,
+            ends_100k=e100,
+        )
+        self.assertTrue(bool(np.all(np.isfinite(exp_ov))))
+        self.assertTrue(math.isfinite(float(rx_ov[0])))
 
     def test_compute_100k_profiles_chrx_depth_invariant_across_ngaps(self) -> None:
         rng = np.random.default_rng(42)

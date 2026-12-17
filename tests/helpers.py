@@ -88,8 +88,10 @@ def make_sample_table(
     fragment_lengths: Sequence[Sequence[int]] | None = None,
     endpoint_counts: Sequence[int] | np.ndarray | None = None,
     frag_gc_sums: Sequence[float] | np.ndarray | None = None,
+    mapq_sums: Sequence[int] | np.ndarray | None = None,
+    motif_groups: Sequence[Sequence[int]] | np.ndarray | None = None,
 ) -> pa.Table:
-    """Build a Schema v2.0.0 sample sketch table from per-bin arrays."""
+    """Build a Schema v3.0.0 sample sketch table from per-bin arrays."""
     n_bins = len(counts)
     s_default = np.arange(n_bins, dtype=np.int64) * bin_size
     starts_arr = s_default if starts is None else np.asarray(starts, dtype=np.int64)
@@ -149,6 +151,20 @@ def make_sample_table(
             pa.array(bands_2d.ravel(), type=pa.uint32()), M.NUM_FRAG_BANDS
         )
 
+    if motif_groups is None:
+        motif_col: pa.Array = pa.nulls(
+            n_bins, type=pa.list_(pa.uint32(), M.NUM_MOTIF_GROUPS)
+        )
+    else:
+        motif_arr = np.asarray(motif_groups, dtype=np.uint32)
+        if motif_arr.shape != (n_bins, M.NUM_MOTIF_GROUPS):
+            raise ValueError(
+                f"motif_groups shape {motif_arr.shape} != ({n_bins}, {M.NUM_MOTIF_GROUPS})"
+            )
+        motif_col = pa.FixedSizeListArray.from_arrays(
+            pa.array(motif_arr.ravel(), type=pa.uint32()), M.NUM_MOTIF_GROUPS
+        )
+
     return pa.table(
         {
             "count": np.asarray(counts, dtype=np.uint32),
@@ -158,6 +174,8 @@ def make_sample_table(
             "endpoint_count": _u32_or_zero(endpoint_counts, n_bins),
             "frag_gc_sum": _f32_or_fill(frag_gc_sums, n_bins, 0.0),
             "frag_bands": bands_col,
+            "mapq_sum": _u32_or_zero(mapq_sums, n_bins),
+            "motif_groups": motif_col,
         },
         schema=M.SAMPLE_SCHEMA.with_metadata(metadata),
     )
@@ -175,6 +193,8 @@ def write_synthetic_sample(
     fragment_lengths: Sequence[Sequence[int]] | None = None,
     endpoint_counts: Sequence[int] | np.ndarray | None = None,
     frag_gc_sums: Sequence[float] | np.ndarray | None = None,
+    mapq_sums: Sequence[int] | np.ndarray | None = None,
+    motif_groups: Sequence[Sequence[int]] | np.ndarray | None = None,
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_sample_parquet(
@@ -188,6 +208,8 @@ def write_synthetic_sample(
             fragment_lengths=fragment_lengths,
             endpoint_counts=endpoint_counts,
             frag_gc_sums=frag_gc_sums,
+            mapq_sums=mapq_sums,
+            motif_groups=motif_groups,
         ),
         path,
     )
@@ -205,6 +227,8 @@ def make_sample_buffers(
     short_frag_counts: Sequence[int] | NDArray[np.uint32] | None = None,
     endpoint_counts: Sequence[int] | NDArray[np.uint32] | None = None,
     frag_gc_sums: Sequence[float] | NDArray[np.float32] | None = None,
+    mapq_sums: Sequence[int] | NDArray[np.uint32] | None = None,
+    motif_groups: Sequence[Sequence[int]] | NDArray[np.uint32] | None = None,
     fragmentomics: M.FragmentomicsMetadata | None = None,
     qc: Mapping[str, object] | None = None,
     filters: Mapping[str, object] | None = None,
@@ -255,6 +279,12 @@ def make_sample_buffers(
         endpoint_count=_u32_or_zero(endpoint_counts, n_bins),
         frag_gc_sum=_f32_or_fill(frag_gc_sums, n_bins, 0.0),
         frag_bands=b_u32,
+        mapq_sum=_u32_or_zero(mapq_sums, n_bins),
+        motif_groups=(
+            np.asarray(motif_groups, dtype=np.uint32)
+            if motif_groups is not None
+            else None
+        ),
         kappa_frag=kappa_frag,
     )
 
@@ -280,6 +310,7 @@ def make_branch_model(
     gc_quantiles: NDArray[np.float32] | None = None,
     ref_frag_len: NDArray[np.float32] | None = None,
     ref_ep_rate: NDArray[np.float32] | None = None,
+    ref_mean_mapq: Sequence[float] | NDArray[np.floating] | None = None,
     is_flat: bool = False,
     kappa_frag: NDArray[np.float32] | None = None,
 ) -> BranchModel:
@@ -327,6 +358,9 @@ def make_branch_model(
         if masked is None
         else np.asarray(masked, dtype=np.bool_)
     )
+    branch_extras: dict[str, NDArray[np.float32]] = {}
+    if "ref_mean_mapq" in BranchModel.__dataclass_fields__:
+        branch_extras["ref_mean_mapq"] = _f32_or_fill(ref_mean_mapq, n_bins, -1.0)
     return BranchModel(
         branch=branch,
         contigs=c_tup,
@@ -349,6 +383,7 @@ def make_branch_model(
         bin_size=bin_size,
         is_flat=is_flat,
         kappa_frag=kappa_frag,
+        **branch_extras,
     )
 
 
@@ -372,6 +407,11 @@ def make_prenatal_metadata(
     band_fisher_weights: list[float] | None = None,
     mu_fetal_w: float | None = None,
     mu_maternal_w: float | None = None,
+    ffa_oof_r2: float | None = None,
+    alpha_dm_frag: float = 10_000.0,
+    alpha_dm_motif: float = 10_000.0,
+    p_fetal_motif_8: list[float] | None = None,
+    p_maternal_motif_8: list[float] | None = None,
 ) -> M.PrenatalModelMetadata:
     """Build a synthetic PrenatalModelMetadata instance."""
     return M.PrenatalModelMetadata(
@@ -393,6 +433,11 @@ def make_prenatal_metadata(
         band_fisher_weights=band_fisher_weights,
         mu_fetal_w=mu_fetal_w,
         mu_maternal_w=mu_maternal_w,
+        ffa_oof_r2=ffa_oof_r2,
+        alpha_dm_frag=alpha_dm_frag,
+        alpha_dm_motif=alpha_dm_motif,
+        p_fetal_motif_8=p_fetal_motif_8,
+        p_maternal_motif_8=p_maternal_motif_8,
     )
 
 
@@ -443,13 +488,14 @@ def make_reference_table(
     mean_distance: Sequence[float] | np.ndarray | None = None,
     null_mean: Sequence[float] | np.ndarray | None = None,
     bio_dispersion: Sequence[float] | np.ndarray | None = None,
+    ref_mean_mapq: Sequence[float] | np.ndarray | None = None,
     null_std: Sequence[float] | np.ndarray | None = None,
     metadata: dict[bytes, bytes] | None = None,
     model: Mapping[str, object] | None = None,
     sample_count: int = 0,
     extra_metadata: Mapping[str, object] | None = None,
 ) -> pa.Table:
-    """Build a Schema v2.0.0 reference table from per-bin arrays."""
+    """Build a Schema v3.0.0 reference table from per-bin arrays."""
     n_rows = len(branches)
     branch_col, b_vocab = _dict_col(branches, ["autosomal"], pa.int8())
     contig_col, _ = _dict_col(contigs, list(contig_lengths.keys()), pa.int16())
@@ -516,6 +562,7 @@ def make_reference_table(
             "mean_distance": _f32_or_fill(mean_distance, n_rows, 0.5),
             "null_mean": _f32_or_fill(null_mean, n_rows, 0.0),
             "bio_dispersion": disp_arr,
+            "ref_mean_mapq": _f32_or_fill(ref_mean_mapq, n_rows, -1.0),
         },
         schema=M.build_reference_schema(pca_rank).with_metadata(metadata),
     )

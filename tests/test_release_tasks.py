@@ -754,6 +754,30 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
             (work / "pyproject.toml").write_text(
                 '[project]\nversion = "1.2.0rc1"\n', encoding="utf-8"
             )
+            (work / "src" / "ccnv" / "__init__.py").write_text(
+                '__version__ = "1.2.0rc1"\n', encoding="utf-8"
+            )
+            (work / "Cargo.toml").write_text(
+                '[package]\nname = "ccnv-core"\nversion = "1.2.0-rc.1"\n',
+                encoding="utf-8",
+            )
+            (work / "Cargo.lock").write_text(
+                '[[package]]\nname = "ccnv-core"\nversion = "1.2.0-rc.1"\n',
+                encoding="utf-8",
+            )
+            (work / "galaxy").mkdir(exist_ok=True)
+            (work / "galaxy" / "macros.xml").write_text(
+                '<macros><token name="@TOOL_VERSION@">1.2.0rc1</token></macros>\n',
+                encoding="utf-8",
+            )
+            (work / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [1.2.0rc1] - 2026-12-17\n- RC.\n", encoding="utf-8"
+            )
+            (work / "src" / "ccnv" / "models").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                self.repo_root / "src" / "ccnv" / "models" / "metadata.py",
+                work / "src" / "ccnv" / "models" / "metadata.py",
+            )
             (work / "src" / "ccnv" / "io" / "genes_hg38_provenance.json").write_text(
                 json.dumps({"bundle_sha256": gz_sha, "release_version": "1.2.0rc1"}),
                 encoding="utf-8",

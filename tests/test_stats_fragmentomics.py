@@ -36,8 +36,10 @@ from ccnv.stats.fragmentomics import (
     compute_helical_periodicity,
     compute_motif_diversity_score,
     deconvolve_fetal_maternal_densities,
+    estimate_dm_concentration_mom,
     estimate_sample_landmarks,
     evaluate_band_weighted_counts,
+    fit_autosomal_motif_densities_8,
     fit_ff_fragmentomics_ensemble,
     predict_ff_fragmentomics,
     predict_ff_kl_deconvolution,
@@ -235,27 +237,26 @@ class TestFragmentomicsKernels(unittest.TestCase):
         feat = build_fragmentomic_feature_vector(
             [100] * FRAG_NUM_BINS,
             [20] * 256,
-            chromatosome_mode_bp=166.0,
             sizing_shift_bp=0.0,
             helical_10bp_amp=0.045,
             motif_mds=0.91,
         )
-        self.assertEqual(len(feat), 36)
+        self.assertEqual(len(feat), 35)
         self.assertFalse(bool(np.any(np.isnan(feat))))
         self.assertFalse(bool(np.any(np.isinf(feat))))
 
         rng = np.random.default_rng(42)
         n_samples = 25
-        x_mat = rng.standard_normal((n_samples, 36))
+        x_mat = rng.standard_normal((n_samples, 35))
         y = 0.04 + 0.18 * (x_mat[:, 0] - x_mat[:, 0].min()) / (
             x_mat[:, 0].max() - x_mat[:, 0].min() + 1e-6
         )
 
         ens = fit_ff_fragmentomics_ensemble(x_mat, y)
         self.assertIsInstance(ens, LogitEnsembleFit)
-        self.assertEqual(len(ens.weights), 36)
-        self.assertEqual(len(ens.feat_mean), 36)
-        self.assertEqual(len(ens.feat_std), 36)
+        self.assertEqual(len(ens.weights), 35)
+        self.assertEqual(len(ens.feat_mean), 35)
+        self.assertEqual(len(ens.feat_std), 35)
         self.assertGreaterEqual(ens.oof_rmse, 0.015)
 
         with self.assertRaises(InvalidInputError):
@@ -265,7 +266,6 @@ class TestFragmentomicsKernels(unittest.TestCase):
             [100] * FRAG_NUM_BINS,
             [20] * 256,
             paired_end=True,
-            chromatosome_mode_bp=166.0,
             sizing_shift_bp=0.0,
             helical_10bp_amp=0.045,
             motif_mds=0.91,
@@ -540,7 +540,6 @@ class TestFragmentomicsDeconvolutionAndFisher(unittest.TestCase):
         feat_01x = build_fragmentomic_feature_vector(
             hist_01x.astype(int).tolist(),
             [100] * 256,
-            chromatosome_mode_bp=166.2,
             sizing_shift_bp=0.2,
             helical_10bp_amp=amp_01x,
             motif_mds=0.92,
@@ -548,16 +547,14 @@ class TestFragmentomicsDeconvolutionAndFisher(unittest.TestCase):
         feat_15x = build_fragmentomic_feature_vector(
             hist_15x.astype(int).tolist(),
             [15000] * 256,
-            chromatosome_mode_bp=166.2,
             sizing_shift_bp=0.2,
             helical_10bp_amp=amp_15x,
             motif_mds=0.92,
         )
 
-        self.assertEqual(len(feat_01x), 36)
-        self.assertEqual(len(feat_15x), 36)
-        self.assertAlmostEqual(float(feat_01x[0]), 166.2, places=4)
-        self.assertAlmostEqual(float(feat_15x[0]), 166.2, places=4)
+        self.assertEqual(len(feat_01x), 35)
+        self.assertEqual(len(feat_15x), 35)
+        self.assertAlmostEqual(float(feat_01x[34]), float(feat_15x[34]), places=5)
         np.testing.assert_allclose(feat_01x, feat_15x, rtol=1e-3, atol=1e-3)
 
     def test_predict_ff_kl_deconvolution(self) -> None:
@@ -618,8 +615,79 @@ class TestFragmentomicsDeconvolutionAndFisher(unittest.TestCase):
         flat_counts, flat_kappa = evaluate_band_weighted_counts(
             frag_bands, raw_counts, paired_counts, flat_w
         )
+        self.assertAlmostEqual(
+            float(np.sum(flat_counts)), float(np.sum(raw_counts)), places=6
+        )
         np.testing.assert_allclose(flat_counts, raw_counts.astype(np.float64))
         np.testing.assert_allclose(flat_kappa, 1.0, atol=1e-6)
+
+    def test_predict_ff_kl_85_220_slice_invariant_to_ultra_hmw_lysis(self) -> None:
+        rng = np.random.default_rng(42)
+        true_f = 0.12
+        mix = true_f * self.p_f_true + (1.0 - true_f) * self.p_m_true
+        clean_hist = rng.multinomial(200_000, mix).astype(np.float64)
+        lysed_hist = clean_hist.copy()
+        lysed_hist[351:] += 20_000.0 / float(
+            FRAG_NUM_BINS - 351
+        )  # 10% (380, 600] bp lysis
+
+        f_clean, _ = predict_ff_kl_deconvolution(
+            clean_hist, self.p_f_true, self.p_m_true
+        )
+        f_lysed, _ = predict_ff_kl_deconvolution(
+            lysed_hist, self.p_f_true, self.p_m_true
+        )
+        self.assertAlmostEqual(f_clean, true_f, delta=0.01)
+        self.assertLessEqual(abs(f_lysed - f_clean), 0.005)
+
+    def test_fit_autosomal_motif_densities_8_and_within_sample_dm_mom(self) -> None:
+        rng = np.random.default_rng(42)
+        p_f_true = np.array([0.24, 0.16, 0.14, 0.06, 0.10, 0.08, 0.12, 0.10])
+        p_m_true = np.array([0.12, 0.10, 0.10, 0.04, 0.18, 0.14, 0.18, 0.14])
+        ff_vals = np.linspace(0.05, 0.25, 20)
+        mat = np.zeros((20, 8), dtype=np.float64)
+        for i, f_i in enumerate(ff_vals):
+            mix_i = f_i * p_f_true + (1.0 - f_i) * p_m_true
+            mat[i] = rng.multinomial(50_000, mix_i)
+        ff_with_nan = ff_vals.copy()
+        ff_with_nan[0] = float("nan")
+        ff_with_nan[1] = float("inf")
+
+        pf_hat, pm_hat = fit_autosomal_motif_densities_8(mat, ff_with_nan)
+        if pf_hat is None or pm_hat is None:
+            self.fail("expected fitted 8-group motif densities")
+        self.assertEqual(pf_hat.shape, (8,))
+        self.assertEqual(pm_hat.shape, (8,))
+        self.assertAlmostEqual(float(np.sum(pf_hat)), 1.0, places=6)
+        self.assertAlmostEqual(float(np.sum(pm_hat)), 1.0, places=6)
+        self.assertLess(float(np.max(np.abs(pf_hat - p_f_true))), 0.05)
+        self.assertLess(float(np.max(np.abs(pm_hat - p_m_true))), 0.01)
+
+        self.assertEqual(
+            fit_autosomal_motif_densities_8(mat[:4], ff_vals[:4], min_samples=5),
+            (None, None),
+        )
+        self.assertEqual(
+            fit_autosomal_motif_densities_8(mat[:6], np.full(6, 0.10), min_samples=5),
+            (None, None),
+        )
+
+        # Within-sample centered MoM avoids inter-sample FF/shift variance collapse
+        n_s, n_b, n_c = 12, 20, 8
+        block_counts = np.zeros((n_s, n_b, n_c), dtype=np.float64)
+        sample_probs = np.zeros((n_s, n_c), dtype=np.float64)
+        alpha_true = 8_000.0
+        for s in range(n_s):
+            f_s = 0.04 + 0.02 * s
+            p_s = f_s * p_f_true + (1.0 - f_s) * p_m_true
+            p_s /= np.sum(p_s)
+            for b in range(n_b):
+                q_sb = rng.dirichlet(alpha_true * p_s)
+                block_counts[s, b] = rng.multinomial(4_000, q_sb)
+            sample_probs[s] = np.sum(block_counts[s], axis=0) / np.sum(block_counts[s])
+        alpha_hat = estimate_dm_concentration_mom(block_counts, sample_probs)
+        self.assertGreater(alpha_hat, 2_000.0)
+        self.assertLessEqual(alpha_hat, 50_000.0)
 
     def test_deconvolve_anchors_fetal_density_under_1000x_autosomal_imbalance_and_unlabeled_males(
         self,

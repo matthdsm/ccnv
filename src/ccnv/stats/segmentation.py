@@ -19,9 +19,14 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.special import erfc
 
 from ccnv._core import pelt_weighted_l2
-from ccnv.models import AnalysisMode, CallType
+from ccnv.models import BRANCH_AUTOSOMAL, AnalysisMode, CallType
+from ccnv.models.domain import iter_contig_runs
 from ccnv.models.exceptions import InvalidInputError
-from ccnv.models.results import SegmentResult
+from ccnv.models.results import BinResult, SegmentResult
+from ccnv.stats.mosaic import (
+    _evaluate_integer_cn_bf,
+    evaluate_germline_mosaic_nb_bf,
+)
 from ccnv.stats.neighbors import (
     LN2_SQ,
     exact_poisson_log2_jensen_bias,
@@ -32,26 +37,16 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_BLACKLIST_GAP: Final[int] = 2_000_000
 _MAX_BIN_WEIGHT: Final[float] = 1e12
+_SIGMA_BASE_LOG2_SQ: Final[float] = 1e-8
 _DEFAULT_DYADIC_SCALES: Final[tuple[int, ...]] = (1, 4, 16, 64, 256, 1024)
 _DEFAULT_LOG2_SCALES: Final[NDArray[np.float64]] = np.log2(
     np.asarray(_DEFAULT_DYADIC_SCALES, dtype=np.float64)
 )
-_DIPLOID_FALLBACK_LOG2: Final[dict[int, float]] = {
-    0: -4.5,
-    1: -1.0,
-    3: math.log2(1.5),
-    4: 1.0,
-}
-_HAPLOID_FALLBACK_LOG2: Final[dict[int, float]] = {
-    0: -4.5,
-    2: 1.0,
-    3: math.log2(3.0),
-    4: 2.0,
-}
 
 __all__ = [
     "DEFAULT_MAX_BLACKLIST_GAP",
     "ContigSegmentationInput",
+    "compute_autosomal_dyadic_kappas",
     "estimate_dyadic_inflation",
     "interpolate_dyadic_inflation",
     "segment_and_score_genome",
@@ -74,15 +69,18 @@ class ContigSegmentationInput:
     baseline_ploidy: int = 2
     baseline_log2_var: float = 0.0
     poisson_pooled: bool = False
+    sys_var_log2: float = 0.0
 
     def __post_init__(self) -> None:
-        """Validate baseline ploidy and baseline variance state."""
+        """Validate baseline ploidy, baseline variance, and arm systematic variance."""
         if isinstance(self.baseline_ploidy, bool) or self.baseline_ploidy not in (1, 2):
             raise InvalidInputError(
                 f"baseline_ploidy must be 1 or 2, got {self.baseline_ploidy!r}"
             )
         if not math.isfinite(self.baseline_log2_var) or self.baseline_log2_var < 0.0:
             raise InvalidInputError("baseline_log2_var must be finite and non-negative")
+        if not math.isfinite(self.sys_var_log2) or self.sys_var_log2 < 0.0:
+            raise InvalidInputError("sys_var_log2 must be finite and non-negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +98,9 @@ class _PreScoredSegment:
     cand_cn: int | None
     log_bf: float | None
     poisson_pooled: bool = False
+    mosaic_bf: float | None = None
+    mosaic_fraction: float | None = None
+    mosaic_ci: tuple[float, float] | None = None
 
 
 def estimate_dyadic_inflation(
@@ -150,7 +151,7 @@ def estimate_dyadic_inflation(
 
     valid_mask = u & np.isfinite(z)
     if s_arr is not None and e_arr is not None:
-        z_clip = np.clip(z, -2.5, 2.5)
+        z_clip = np.clip(z, -3.5, 3.5)
         blocks = _split_blacklist_gaps(
             0,
             z.size,
@@ -170,7 +171,7 @@ def estimate_dyadic_inflation(
         if len(arms) > 1:
             np.cumsum(run_lengths[:-1], out=run_starts[1:])
     else:
-        z_eval = np.where(valid_mask, np.clip(z, -2.5, 2.5), 0.0)
+        z_eval = np.where(valid_mask, np.clip(z, -3.5, 3.5), 0.0)
         diff = np.diff(np.concatenate(([False], valid_mask, [False])).astype(np.int8))
         run_starts = np.flatnonzero(diff == 1)
         run_lengths = np.flatnonzero(diff == -1) - run_starts
@@ -328,67 +329,68 @@ def _reduce_segment_means(
     return clean_w, seg_w, seg_u, seg_means
 
 
-def _evaluate_integer_cn_bf(
+def compute_autosomal_dyadic_kappas(
+    bins: Sequence[BinResult] | BinResult,
     *,
-    seg_ratio: float,
-    sigma_s_sq: float,
-    baseline_ploidy: int,
-    has_counts: bool,
-    c_s: float,
-    lam_s: float,
-    bg_s: float = 0.0,
-    kappa_s: float = 1.0,
-) -> tuple[int, float]:
-    """Compute best integer CN candidate and log-Bayes-factor strictly from one likelihood."""
-    alt_states = (0, 1, 3, 4) if baseline_ploidy == 2 else (0, 2, 3, 4)
-    best_alt_k = baseline_ploidy
-    best_raw_diff = -math.inf
-
-    if has_counts and lam_s > 0.0:
-        k_eff = max(1.0, float(kappa_s))
-        c_eff = c_s / k_eff
-        lam_eff = lam_s / k_eff
-        bg_eff = bg_s / k_eff
-        nb_alpha = max(0.0, LN2_SQ * sigma_s_sq - k_eff / lam_s)
-        bg_clean = min(max(0.0, bg_eff), 0.99 * lam_eff)
-        fetal_lam = max(lam_eff - bg_clean, 0.0)
-        for k in alt_states:
-            mu_k = max(
-                1e-12 * lam_eff,
-                max(bg_clean, 0.01 * lam_eff)
-                if k == 0
-                else bg_clean + (float(k) / float(baseline_ploidy)) * fetal_lam,
+    max_blacklist_gap: int = DEFAULT_MAX_BLACKLIST_GAP,
+) -> tuple[float, float]:
+    """Return median ``(kappa_35mb, kappa_3mb)`` dyadic inflations across autosomal arms."""
+    if (
+        isinstance(max_blacklist_gap, bool)
+        or not isinstance(max_blacklist_gap, int)
+        or max_blacklist_gap < 0
+    ):
+        raise InvalidInputError("max_blacklist_gap must be a non-negative integer")
+    bin_seq = (bins,) if isinstance(bins, BinResult) else tuple(bins)
+    k35_vals: list[float] = []
+    k3_vals: list[float] = []
+    for br in bin_seq:
+        if br.branch != BRANCH_AUTOSOMAL or br.starts.size == 0:
+            continue
+        widths = br.ends - br.starts
+        pos_w = widths[widths > 0]
+        bin_size = max(1, int(np.median(pos_w))) if pos_w.size > 0 else 5_000
+        n_35mb = max(1.0, 35_000_000.0 / float(bin_size))
+        n_3mb = max(1.0, 3_000_000.0 / float(bin_size))
+        for _, run_start, run_end in iter_contig_runs(br.contigs):
+            sl = slice(run_start, run_end)
+            s_c = np.asarray(br.starts[sl], dtype=np.int64)
+            e_c = np.asarray(br.ends[sl], dtype=np.int64)
+            z_c = np.asarray(br.zscores[sl], dtype=np.float64)
+            w_c = np.asarray(br.weights[sl], dtype=np.float64)
+            u_c = (
+                (~np.asarray(br.masked[sl], dtype=np.bool_))
+                & np.isfinite(z_c)
+                & np.isfinite(w_c)
+                & (w_c > 0.0)
             )
-            if nb_alpha <= 1e-12:
-                term_c = c_eff * math.log(mu_k / lam_eff) if c_eff > 0.0 else 0.0
-                ll_diff = term_c - (mu_k - lam_eff)
-            else:
-                r_nb = 1.0 / nb_alpha
-                log_r_ratio = math.log1p((lam_eff - mu_k) / (mu_k + r_nb))
-                term_c = (
-                    c_eff * (math.log(mu_k / lam_eff) + log_r_ratio)
-                    if c_eff > 0.0
-                    else 0.0
+            if int(np.count_nonzero(u_c)) < 5:
+                continue
+            blocks = _split_blacklist_gaps(
+                0,
+                run_end - run_start,
+                starts=s_c,
+                ends=e_c,
+                usable=u_c,
+                max_gap=max_blacklist_gap,
+            )
+            for lo, hi in blocks:
+                u_arm = u_c[lo:hi]
+                if int(np.count_nonzero(u_arm)) < 5:
+                    continue
+                infl = estimate_dyadic_inflation(
+                    z_c[lo:hi],
+                    u_arm,
+                    starts=s_c[lo:hi],
+                    ends=e_c[lo:hi],
+                    max_blacklist_gap=max_blacklist_gap,
                 )
-                ll_diff = term_c + r_nb * log_r_ratio
-            if ll_diff > best_raw_diff:
-                best_raw_diff = ll_diff
-                best_alt_k = k
-    else:
-        fallback_table = (
-            _DIPLOID_FALLBACK_LOG2 if baseline_ploidy == 2 else _HAPLOID_FALLBACK_LOG2
-        )
-        denom = max(2.0 * sigma_s_sq, 1e-12)
-        for k in alt_states:
-            mu_log2_k = fallback_table[k]
-            ll_diff = (seg_ratio * seg_ratio - (seg_ratio - mu_log2_k) ** 2) / denom
-            if ll_diff > best_raw_diff:
-                best_raw_diff = ll_diff
-                best_alt_k = k
+                k35_vals.append(interpolate_dyadic_inflation(n_35mb, infl))
+                k3_vals.append(interpolate_dyadic_inflation(n_3mb, infl))
 
-    if best_raw_diff > 0.0:
-        return best_alt_k, float(best_raw_diff)
-    return baseline_ploidy, 0.0
+    if not k35_vals:
+        return 1.0, 1.0
+    return max(1.0, float(np.median(k35_vals))), max(1.0, float(np.median(k3_vals)))
 
 
 def _as_optional_1d_f64(
@@ -416,6 +418,8 @@ def _segment_and_prescore_contig(
     min_size: int,
     jump: int,
     max_blacklist_gap: int,
+    mosaic: bool = True,
+    min_mosaic_fraction: float = 0.15,
 ) -> list[_PreScoredSegment]:
     """Validate, segment, and evaluate prefix-sum BLUE Z + CN Bayes factors on one contig."""
     c_starts, c_ends, c_ratios, c_weights = _validate_inputs(
@@ -480,12 +484,14 @@ def _segment_and_prescore_contig(
     clean_w, seg_w, seg_u, seg_ratios = _reduce_segment_means(
         c_ratios, c_weights, u, s_bins, e_bins
     )
+    sys_var = float(item.sys_var_log2)
     z_for_infl = c_z
     if s_bins.size > 1:
         cz_cum = _cumulative(np.where(u, c_z, 0.0))
         seg_z_sum = cz_cum[e_bins] - cz_cum[s_bins]
+        detrend_se = np.sqrt(1.0 / np.maximum(seg_w, 1e-12) + sys_var)
         sig_k = np.flatnonzero(
-            (seg_u >= 2) & (np.abs(seg_z_sum) >= 5.0 * np.sqrt(np.maximum(seg_u, 0)))
+            (seg_u >= 2) & (seg_w > 1e-12) & (np.abs(seg_ratios) >= 5.0 * detrend_se)
         )
         if sig_k.size > 0:
             z_for_infl = c_z.copy()
@@ -560,7 +566,12 @@ def _segment_and_prescore_contig(
             w_tot = 1.0 / sigma_s_sq
             kappa_bf = kappa_s * v_inf
         else:
-            sigma_s_sq = (kappa_s / max(w_tot, 1e-12)) + base_var
+            inv_omega = 1.0 / max(w_tot, 1e-12)
+            sigma_s_sq = (
+                max(kappa_s * inv_omega, inv_omega + sys_var)
+                + base_var
+                + _SIGMA_BASE_LOG2_SQ
+            )
             z_blue = (
                 (float(seg_wz[idx]) / max(w_tot, 1e-12)) / math.sqrt(sigma_s_sq)
                 if w_tot > 1e-12
@@ -570,10 +581,13 @@ def _segment_and_prescore_contig(
 
         cand_cn: int | None = None
         log_bf: float | None = None
+        mos_bf: float | None = None
+        mos_frac: float | None = None
+        mos_ci: tuple[float, float] | None = None
         if use_cn_bf:
             cand_cn, log_bf = _evaluate_integer_cn_bf(
                 seg_ratio=ratio_val,
-                sigma_s_sq=max(sigma_s_sq, 1e-4),
+                sigma_s_sq=sigma_s_sq,
                 baseline_ploidy=ploidy,
                 has_counts=has_counts,
                 c_s=c_s_val,
@@ -581,6 +595,23 @@ def _segment_and_prescore_contig(
                 bg_s=float(seg_bg[idx]),
                 kappa_s=kappa_bf,
             )
+            if (
+                mode == "germline"
+                and mosaic
+                and has_counts
+                and lam_s_val > 0.0
+                and not item.poisson_pooled
+                and ratio_val != 0.0
+            ):
+                mos_bf, mos_frac, mos_ci = evaluate_germline_mosaic_nb_bf(
+                    c_s=c_s_val,
+                    lam_s=lam_s_val,
+                    sigma_s_sq=sigma_s_sq,
+                    kappa_s=kappa_bf,
+                    baseline_ploidy=ploidy,
+                    is_gain=(ratio_val > 0.0),
+                    min_mosaic_fraction=min_mosaic_fraction,
+                )
 
         out.append(
             _PreScoredSegment(
@@ -595,6 +626,9 @@ def _segment_and_prescore_contig(
                 cand_cn=cand_cn,
                 log_bf=log_bf,
                 poisson_pooled=bool(item.poisson_pooled),
+                mosaic_bf=mos_bf,
+                mosaic_fraction=mos_frac,
+                mosaic_ci=mos_ci,
             )
         )
     return out
@@ -612,8 +646,10 @@ def segment_and_score_genome(
     jump: int = 1,
     max_blacklist_gap: int = DEFAULT_MAX_BLACKLIST_GAP,
     threads: int = 1,
+    mosaic: bool = True,
+    min_mosaic_fraction: float = 0.15,
 ) -> tuple[SegmentResult, ...]:
-    """Segment genome and score with multi-scale Gauss-Markov BLUE Z and integer CN Bayes factors."""
+    """Segment genome and score with multi-scale BLUE Z and integer/mosaic CN Bayes factors."""
     if not math.isfinite(z_threshold) or z_threshold < 0.0:
         raise InvalidInputError("z_threshold must be finite and non-negative")
     if ratio_threshold is not None and (
@@ -624,6 +660,14 @@ def segment_and_score_genome(
         raise InvalidInputError("threads must be a positive integer")
     if penalty is None and (not math.isfinite(sensitivity) or sensitivity <= 0.0):
         raise InvalidInputError("sensitivity must be finite and positive")
+    if (
+        not math.isfinite(min_mosaic_fraction)
+        or min_mosaic_fraction < 0.05
+        or min_mosaic_fraction > 0.85
+    ):
+        raise InvalidInputError(
+            "min_mosaic_fraction must be finite and within [0.05, 0.85]"
+        )
     started = perf_counter()
     logger.debug(
         "segmenting and scoring %d contigs with PELT (mode=%s, z_thresh=%.1f, threads=%d)",
@@ -645,6 +689,8 @@ def segment_and_score_genome(
             min_size=min_size,
             jump=jump,
             max_blacklist_gap=max_blacklist_gap,
+            mosaic=mosaic,
+            min_mosaic_fraction=min_mosaic_fraction,
         )
 
     pre_segments: list[_PreScoredSegment] = []
@@ -691,10 +737,13 @@ def segment_and_score_genome(
         call: CallType | None
         final_cn: int | None
         final_bf: float | None
+        final_mos_frac: float | None = None
+        final_mos_ci: tuple[float, float] | None = None
         if mode == "germline" or seg.baseline_ploidy == 1 or seg.poisson_pooled:
             neutral_cn = seg.baseline_ploidy
             bf = seg.log_bf
             k_cand = seg.cand_cn
+            m_bf = seg.mosaic_bf
             concordant_loss = (
                 k_cand is not None
                 and k_cand < neutral_cn
@@ -707,35 +756,55 @@ def segment_and_score_genome(
                 and seg.zscore > 0.0
                 and seg.ratio > 0.0
             )
-            if (
+            int_ok = (
                 passes_thresh
-                and q_val <= 0.05
                 and bf is not None
                 and bf > 2.0
                 and k_cand is not None
                 and (concordant_loss or concordant_gain)
+            )
+            m_obs = abs((2.0 ** min(max(seg.ratio, -20.0), 20.0)) - 1.0) * float(
+                neutral_cn
+            )
+            mos_ok = (
+                mode == "germline"
+                and mosaic
+                and m_bf is not None
+                and m_bf > 2.0
+                and m_obs >= min_mosaic_fraction
+                and abs(seg.zscore) >= z_threshold
+                and passes_thresh
+                and (seg.zscore * seg.ratio > 0.0)
+            )
+            if int_ok and (
+                not mos_ok or m_bf is None or (bf is not None and bf >= m_bf)
             ):
                 call = "loss" if concordant_loss else "gain"
                 final_cn = k_cand
+                final_bf = bf
+            elif mos_ok:
+                call = "gain" if seg.ratio > 0.0 else "loss"
+                final_cn = None
+                final_bf = m_bf
+                final_mos_frac = seg.mosaic_fraction
+                final_mos_ci = seg.mosaic_ci
             elif (
                 mode == "prenatal"
                 and passes_thresh
-                and q_val <= 0.05
                 and seg.zscore < 0.0
                 and seg.ratio < 0.0
             ):
                 call = "loss"
                 final_cn = None
+                final_bf = bf
             else:
                 call = None
                 final_cn = neutral_cn
-            final_bf = bf
+                final_bf = bf
         else:
-            if passes_thresh and q_val <= 0.05 and seg.zscore < 0.0 and seg.ratio < 0.0:
+            if passes_thresh and seg.zscore < 0.0 and seg.ratio < 0.0:
                 call = "loss"
-            elif (
-                passes_thresh and q_val <= 0.05 and seg.zscore > 0.0 and seg.ratio > 0.0
-            ):
+            elif passes_thresh and seg.zscore > 0.0 and seg.ratio > 0.0:
                 call = "gain"
             else:
                 call = None
@@ -755,6 +824,9 @@ def segment_and_score_genome(
                 copy_number=final_cn,
                 log_bf=final_bf,
                 q_value=q_val,
+                mosaic_fraction=final_mos_frac,
+                mosaic_ci=final_mos_ci,
+                baseline_ploidy=seg.baseline_ploidy,
             )
         )
 

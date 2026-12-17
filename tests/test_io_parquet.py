@@ -35,6 +35,7 @@ from ccnv.models import (
     BRANCH_MALE_SEX,
     NUM_FRAG_BANDS,
     NUM_GC_QUANTILES,
+    NUM_MOTIF_GROUPS,
     NUM_PROTOTYPES_PER_BIN,
     SAMPLE_SCHEMA,
     ArtifactKind,
@@ -114,6 +115,10 @@ class TestParquetIO(unittest.TestCase):
                     "frag_bands": pa.nulls(
                         2, type=pa.list_(pa.uint32(), NUM_FRAG_BANDS)
                     ),
+                    "mapq_sum": pa.array([0, 0], type=pa.uint32()),
+                    "motif_groups": pa.nulls(
+                        2, type=pa.list_(pa.uint32(), NUM_MOTIF_GROUPS)
+                    ),
                 },
                 schema=SAMPLE_SCHEMA.with_metadata(metadata),
             )
@@ -185,6 +190,7 @@ class TestParquetIO(unittest.TestCase):
                     "mean_distance": pa.array([0.05], type=pa.float32()),
                     "null_mean": pa.array([0.0], type=pa.float32()),
                     "bio_dispersion": pa.array([0.01], type=pa.float32()),
+                    "ref_mean_mapq": pa.array([-1.0], type=pa.float32()),
                 },
                 schema=ref_schema,
             )
@@ -268,6 +274,7 @@ class TestParquetIO(unittest.TestCase):
                     "mean_distance": np.full(n_rows, 0.1, dtype=np.float32),
                     "null_mean": np.zeros(n_rows, dtype=np.float32),
                     "bio_dispersion": np.full(n_rows, 0.01, dtype=np.float32),
+                    "ref_mean_mapq": np.full(n_rows, -1.0, dtype=np.float32),
                 },
                 schema=schema.with_metadata(meta.build_arrow_metadata()),
             )
@@ -353,6 +360,7 @@ class TestParquetIO(unittest.TestCase):
                 "mean_distance": np.full(n_rows, 0.1, dtype=np.float32),
                 "null_mean": np.zeros(n_rows, dtype=np.float32),
                 "bio_dispersion": np.full(n_rows, 0.01, dtype=np.float32),
+                "ref_mean_mapq": np.full(n_rows, -1.0, dtype=np.float32),
             }
 
             dup_vocab_table = pa.table(

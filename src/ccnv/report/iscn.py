@@ -21,7 +21,6 @@ __all__ = [
     "annotate_segments_iscn",
     "format_iscn_notation",
     "infer_contig_ploidies",
-    "infer_segment_ploidies",
     "resolve_cytoband_bounds",
 ]
 
@@ -94,98 +93,11 @@ def infer_contig_ploidies(
             else (1 if (result.branch == BRANCH_MALE_SEX or is_ffy) else 2)
         )
         for contig in dict.fromkeys(result.contigs):
-            if is_singleton_xy and normalize_chr(contig) == "X":
+            if (is_singleton_xy or is_mm_twin) and normalize_chr(contig) == "X":
                 ploidies[contig] = 1
             else:
                 ploidies[contig] = branch_ploidy
     return ploidies
-
-
-def infer_segment_ploidies(
-    bins: Sequence[BinResult],
-    segments: Sequence[SegmentResult],
-    prenatal_result: FetalFractionResult | None = None,
-) -> tuple[int, ...]:
-    """Infer per-segment ISCN baseline ploidy, keeping concordant whole-X XY losses diploid."""
-    if not segments:
-        return ()
-    contig_ploidy = infer_contig_ploidies(bins, prenatal_result)
-    is_singleton_xy = (
-        prenatal_result is not None
-        and prenatal_result.gestation == "singleton"
-        and prenatal_result.sca.call == "XY"
-    )
-    male_branch_contigs = {
-        contig
-        for result in bins
-        if result.branch == BRANCH_MALE_SEX
-        for contig in dict.fromkeys(result.contigs)
-    }
-    prenatal_xy_x_contigs = (
-        {
-            seg.contig
-            for seg in segments
-            if normalize_chr(seg.contig) == "X"
-            and seg.contig not in male_branch_contigs
-        }
-        if is_singleton_xy
-        else set()
-    )
-    total_x_bins = (
-        sum(
-            max(0, seg.bin_count)
-            for seg in segments
-            if seg.contig in prenatal_xy_x_contigs
-        )
-        if prenatal_xy_x_contigs
-        else 0
-    )
-    x_loss_pairs = (
-        [
-            (seg.ratio, max(0, seg.bin_count))
-            for seg in segments
-            if seg.contig in prenatal_xy_x_contigs
-            and seg.call == "loss"
-            and math.isfinite(seg.ratio)
-        ]
-        if prenatal_xy_x_contigs
-        else []
-    )
-    called_x_loss_bins = sum(bc for _, bc in x_loss_pairs)
-    r_x_loss_base: float | None = None
-    if total_x_bins > 0 and called_x_loss_bins >= 0.75 * total_x_bins and x_loss_pairs:
-        half_w = 0.5 * called_x_loss_bins
-        acc_w = 0
-        for r_val, bc in sorted(x_loss_pairs):
-            acc_w += bc
-            if acc_w >= half_w:
-                r_x_loss_base = 2.0 ** min(20.0, max(-20.0, r_val))
-                break
-    result_ploidies: list[int] = []
-    for seg in segments:
-        is_y = normalize_chr(seg.contig) == "Y"
-        is_maternal_or_sca = (seg.origin_call or "").startswith(
-            "MATERNAL_"
-        ) or seg.discordance_reason == "SCA_DISCORDANT"
-        is_concordant_xy_whole_x = False
-        if (
-            seg.contig in prenatal_xy_x_contigs
-            and seg.call == "loss"
-            and not seg.discordant
-            and seg.origin_call is None
-            and r_x_loss_base is not None
-            and math.isfinite(seg.ratio)
-        ):
-            r_seg_clamped = 2.0 ** min(20.0, max(-20.0, seg.ratio))
-            is_focal_x_dev = seg.bin_count < 0.25 * total_x_bins and abs(
-                r_seg_clamped - r_x_loss_base
-            ) > max(1e-4, 0.25 * abs(1.0 - r_x_loss_base))
-            is_concordant_xy_whole_x = not is_focal_x_dev
-        if (is_maternal_or_sca and not is_y) or is_concordant_xy_whole_x:
-            result_ploidies.append(2)
-        else:
-            result_ploidies.append(contig_ploidy.get(seg.contig, 1 if is_y else 2))
-    return tuple(result_ploidies)
 
 
 def format_iscn_notation(
@@ -279,16 +191,12 @@ def annotate_segments_iscn(
             is_maternal_or_sca = (seg.origin_call or "").startswith(
                 "MATERNAL_"
             ) or seg.discordance_reason == "SCA_DISCORDANT"
-            default_ploidy = 1 if is_y else 2
-            base_ploidy = (
-                2
-                if (is_maternal_or_sca and not is_y)
-                else (
-                    contig_ploidy.get(seg.contig, default_ploidy)
-                    if contig_ploidy
-                    else default_ploidy
-                )
-            )
+            if is_maternal_or_sca and not is_y:
+                base_ploidy = 2
+            elif contig_ploidy is not None and seg.contig in contig_ploidy:
+                base_ploidy = int(contig_ploidy[seg.contig])
+            else:
+                base_ploidy = int(seg.baseline_ploidy)
         iscn = format_iscn_notation(
             seg.contig,
             seg.start,

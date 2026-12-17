@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
 
 import numpy as np
 import pyarrow as pa
@@ -15,11 +14,16 @@ from numpy.typing import NDArray
 from ccnv.features.binning import (
     align_grid_indices,
     align_sample_to_grid_indices,
-    bin_intervals,
     compute_bin_exposure,
-    rebin_counts,
 )
 from ccnv.features.covariates import table_col_np
+from ccnv.features.prenatal_chrx import (
+    SampleTrackOverrides,
+    coarsen_covariates_to_100k,
+    rebin_track_1d,
+    resolve_contig_masks,
+    sample_grid,
+)
 from ccnv.features.rebinning import rebin_sample_buffers
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
@@ -27,14 +31,11 @@ from ccnv.models import (
     PredictError,
     PrenatalModelMetadata,
     SampleBuffers,
-    SampleMetadata,
     SchemaError,
     decode_dictionary_contigs,
     decode_metadata,
     fixed_size_list_to_numpy,
-    is_autosome_name,
     normalize_chr,
-    reconstruct_sample_grid,
     unique_dictionary_contigs,
 )
 from ccnv.stats.neighbors import (
@@ -49,16 +50,14 @@ from ccnv.stats.prenatal_math import (
     fuse_active_fetal_fraction_student_t4,
 )
 
-if TYPE_CHECKING:
-    from ccnv.features.prenatal_chrx import compute_covariate_chrx_ratio
-
 __all__ = [
     "PreparedMSYSample",
+    "SampleTrackOverrides",
+    "coarsen_covariates_to_100k",
     "col_f64",
     "col_i64",
     "compute_5k_msy_exposure",
     "compute_100k_profiles",
-    "compute_covariate_chrx_ratio",
     "estimate_msy_bio_dispersion",
     "extract_ref_contig_roles",
     "fit_sample_gc_exponent",
@@ -73,13 +72,7 @@ __all__ = [
     "shrink_msy_bin_yield",
 ]
 
-_EXCLUDED_PRENATAL_AUTOSOMES: Final[frozenset[str]] = frozenset(("13", "18", "21"))
 _ContigRoles = tuple[tuple[str, ...] | None, tuple[str, ...] | None, str | None]
-_TrackOverrides = tuple[
-    NDArray[np.floating] | None,
-    NDArray[np.floating] | None,
-    NDArray[np.bool_] | None,
-]
 
 
 def col_f64(table: pa.Table, name: str) -> NDArray[np.float64]:
@@ -90,58 +83,6 @@ def col_f64(table: pa.Table, name: str) -> NDArray[np.float64]:
 def col_i64(table: pa.Table, name: str) -> NDArray[np.int64]:
     """Extract a PyArrow table column as an int64 NumPy array."""
     return table_col_np(table, name, np.int64)
-
-
-def sample_grid(
-    meta: SampleMetadata,
-) -> tuple[list[str], NDArray[np.int64], NDArray[np.int64]]:
-    """Reconstruct ordered contig names and int64 interval coordinates from sample metadata."""
-    codes, names, starts_u32, ends_u32 = reconstruct_sample_grid(meta)
-    contigs = [names[int(c)] for c in codes]
-    return contigs, starts_u32.astype(np.int64), ends_u32.astype(np.int64)
-
-
-def resolve_contig_masks(
-    contigs: Sequence[str],
-    *,
-    autosomes: Sequence[str] | None = None,
-    sex_contigs: Sequence[str] | None = None,
-    sex_signal_contig: str | None = None,
-) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]]:
-    """Resolve boolean (autosomal, chrx, chry) bin masks honoring custom contig roles."""
-    if not contigs:
-        empty = np.empty(0, dtype=np.bool_)
-        return empty, empty, empty
-    uniq_c, inv = np.unique(np.asarray(contigs, dtype=object), return_inverse=True)
-    norm_u = np.array([normalize_chr(str(c)) for c in uniq_c], dtype=object)
-
-    def _matches(names: Sequence[str]) -> NDArray[np.bool_]:
-        norm_names = [normalize_chr(c) for c in names]
-        return np.isin(uniq_c, list(set(names))) | np.isin(norm_u, norm_names)
-
-    chry_u = (
-        _matches((sex_signal_contig,))
-        if sex_signal_contig is not None
-        else (norm_u == "Y")
-    )
-    in_sex_u = (
-        _matches(sex_contigs) & ~chry_u
-        if sex_contigs is not None
-        else (norm_u == "X") & ~chry_u
-    )
-    chrx_u = (
-        (in_sex_u & (norm_u == "X"))
-        if (sex_contigs is not None and np.any(in_sex_u & (norm_u == "X")))
-        else in_sex_u
-    )
-    auto_all_u = (
-        _matches(autosomes)
-        if autosomes is not None
-        else np.array([is_autosome_name(str(nc)) for nc in norm_u], dtype=np.bool_)
-    ) & ~(chry_u | chrx_u)
-    filtered_u = auto_all_u & ~np.isin(norm_u, list(_EXCLUDED_PRENATAL_AUTOSOMES))
-    auto_u = filtered_u if np.any(filtered_u) else auto_all_u
-    return auto_u[inv], chrx_u[inv], chry_u[inv]
 
 
 def prepare_covariate_multipliers(
@@ -180,44 +121,6 @@ def prepare_covariate_multipliers(
     return np.ones(length, dtype=np.float32), map_out
 
 
-def rebin_track_1d(
-    values: NDArray[np.floating] | NDArray[np.bool_] | None,
-    src_meta: SampleMetadata,
-    dst_meta: SampleMetadata,
-) -> NDArray[np.float32] | None:
-    """Project a sample-grid covariate or mask array onto a rebinned sample grid."""
-    if values is None:
-        return None
-    arr = np.asarray(values)
-    if arr.shape != (src_meta.expected_num_bins,):
-        raise PredictError(
-            f"override track length {arr.size} != {src_meta.expected_num_bins}"
-        )
-    if src_meta.bin_size == dst_meta.bin_size:
-        return arr.astype(np.float32, copy=False)
-
-    is_b = arr.dtype == np.bool_
-    val_f64 = np.where(np.isfinite(arr), arr.astype(np.float64), 0.0)
-    valid = (
-        np.ones(arr.size)
-        if is_b
-        else (np.isfinite(arr) & (val_f64 >= 0.0)).astype(float)
-    )
-    fill = 0.0 if is_b else -1.0
-    parts: list[NDArray[np.float64]] = []
-    pos = 0
-    for cname in src_meta.contig_order:
-        s_src, e_src = bin_intervals(src_meta.contig_lengths[cname], src_meta.bin_size)
-        s_dst, e_dst = bin_intervals(src_meta.contig_lengths[cname], dst_meta.bin_size)
-        w = (e_src - s_src).astype(np.float64)
-        sl = slice(pos, pos + s_src.size)
-        pos += s_src.size
-        num = rebin_counts(s_src, e_src, val_f64[sl] * valid[sl] * w, s_dst, e_dst)
-        den = rebin_counts(s_src, e_src, valid[sl] * w, s_dst, e_dst)
-        parts.append(np.where(den > 0.0, num / np.maximum(den, 1e-9), fill))
-    return (np.concatenate(parts) if parts else np.empty(0)).astype(np.float32)
-
-
 def compute_100k_profiles(
     counts_matrix: NDArray[np.floating],
     contigs: Sequence[str],
@@ -227,6 +130,7 @@ def compute_100k_profiles(
     auto_mask: NDArray[np.bool_],
     chrx_mask: NDArray[np.bool_],
     chrx_usable_mask: NDArray[np.bool_] | None = None,
+    expected_100k: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Compute coarse per-bin log2 ratio profiles and chrX dosage ratios."""
     n_bins, n_samples = counts_matrix.shape
@@ -240,6 +144,15 @@ def compute_100k_profiles(
     ones = np.ones(n_bins, dtype=np.float32)
     full_log2 = np.full((n_samples, n_bins), np.nan, dtype=np.float64)
     chrx_ratios = np.ones(n_samples, dtype=np.float64)
+
+    exp_2d: NDArray[np.float64] | None = None
+    if expected_100k is not None:
+        raw_exp = np.asarray(expected_100k, dtype=np.float64)
+        exp_2d = raw_exp[:, None] if (raw_exp.ndim == 1 and n_samples == 1) else raw_exp
+        if exp_2d.shape != (n_bins, n_samples):
+            raise PredictError(
+                f"expected_100k shape {raw_exp.shape} != ({n_bins}, {n_samples})"
+            )
 
     eff_chrx = np.asarray(chrx_mask, dtype=np.bool_).copy()
     if chrx_usable_mask is not None:
@@ -256,6 +169,26 @@ def compute_100k_profiles(
 
     for i in range(n_samples):
         col = np.asarray(counts_matrix[:, i], dtype=np.float64)
+        if exp_2d is not None:
+            lam = exp_2d[:, i]
+            ok = np.isfinite(lam) & (lam > 0.0) & np.isfinite(col) & (col >= 0.0)
+            if np.any(ok):
+                lam_ok = lam[ok]
+                full_log2[i, ok] = np.log2(
+                    (col[ok] + 0.5) / (lam_ok + 0.5)
+                ) - exact_poisson_log2_jensen_bias(lam_ok)
+            x_ok, a_ok = eff_chrx & ok, auto_mask & ok
+            if (
+                np.any(x_ok)
+                and np.any(a_ok)
+                and (sum_ex := float(np.sum(lam[x_ok]))) > 0.0
+                and (sum_ea := float(np.sum(lam[a_ok]))) > 0.0
+                and (sum_ca := float(np.sum(col[a_ok]))) > 0.0
+            ):
+                chrx_ratios[i] = float(
+                    (float(np.sum(col[x_ok])) / sum_ex) / (sum_ca / sum_ea)
+                )
+            continue
         r_i = compute_autosomal_density(col, c_ids_i32, exp, ones, ones, auto_mask)
         denom = r_i * exp.astype(np.float64)
         pos = (denom > 0.0) & (col > 0.0)
@@ -268,14 +201,6 @@ def compute_100k_profiles(
             )
             chrx_ratios[i] = float(2.0 ** float(np.mean(log2_x)))
     return full_log2, chrx_ratios
-
-
-def __getattr__(name: str) -> object:
-    if name == "compute_covariate_chrx_ratio":
-        from ccnv.features.prenatal_chrx import compute_covariate_chrx_ratio
-
-        return compute_covariate_chrx_ratio
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def extract_ref_contig_roles(
@@ -418,7 +343,7 @@ def compute_5k_msy_exposure(
     ffy_bin: int,
     ffy_align: NDArray[np.int64],
     roles: _ContigRoles,
-    overrides: _TrackOverrides,
+    overrides: SampleTrackOverrides,
     min_mappability: float,
 ) -> tuple[NDArray[np.float64], int]:
     """Compute per-bin 5 kb diploid-equivalent MSY exposure and usable autosomal bin count."""
@@ -431,7 +356,9 @@ def compute_5k_msy_exposure(
         auto_cand if auto_cand.num_rows > 0 else None,
         ffy_ref,
         ffy_align,
-        *overrides,
+        overrides.gc,
+        overrides.mappability,
+        overrides.n_mask,
         min_mappability,
     )
     sample_c, sample_s, sample_e = sample_grid(bufs_5k.meta)
@@ -611,7 +538,12 @@ def resolve_chry_anchor_ff(
         off_ests = [float(prenatal_result.ffa), float(prenatal_result.ffx)]
         off_ses = [
             max(
-                effective_ffa_sigma(float(pm.ffa_std), pm.olm_weights, has_alt_ff=True),
+                effective_ffa_sigma(
+                    float(pm.ffa_std),
+                    pm.olm_weights,
+                    has_alt_ff=True,
+                    ffa_oof_r2=pm.ffa_oof_r2,
+                ),
                 0.01,
             ),
             max(2.0 * float(pm.female_chrx_ratio_std), 0.015),
@@ -773,68 +705,6 @@ def estimate_msy_bio_dispersion(
     disp[~np.isfinite(disp)] = 0.0
     out[clean_idx] = disp.astype(np.float32)
     return out
-
-
-def _build_cohort_5k_msy_exposure(
-    counts_5k: NDArray[np.floating],
-    grid_5k: tuple[Sequence[str], NDArray[np.int64], NDArray[np.int64], int],
-    tracks: _TrackOverrides,
-    min_mappability: float,
-    auto_mask_5k: NDArray[np.bool_],
-    chry_mask_5k: NDArray[np.bool_],
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float32]]:
-    """Compute 5 kb MSY counts, GC/autosomal-calibrated exposure matrix, and chrY mappability."""
-    contigs_5k, starts_5k, ends_5k, bin_size_5k = grid_5k
-    cohort_gc, cohort_mappability, eff_n_mask = tracks
-    n_samples = int(counts_5k.shape[1])
-    uniq_raw, raw_inv = np.unique(
-        np.asarray(contigs_5k, dtype=object), return_inverse=True
-    )
-    _, norm_inv = np.unique(
-        [normalize_chr(str(c)) for c in uniq_raw], return_inverse=True
-    )
-    c_ids_5k = np.asarray(norm_inv[raw_inv], dtype=np.intp)
-    c_ids_i32 = c_ids_5k.astype(np.int32)
-    n_contigs_5k = int(c_ids_5k.max()) + 1 if c_ids_5k.size > 0 else 0
-    exp_5k = compute_bin_exposure(starts_5k, ends_5k, bin_size_5k)
-    if eff_n_mask is None and cohort_gc is not None:
-        raw_gc_arr = np.asarray(cohort_gc, dtype=np.float64)
-        if np.any(np.isfinite(raw_gc_arr) & (raw_gc_arr >= 0.0) & (raw_gc_arr <= 1.0)):
-            eff_n_mask = ~np.isfinite(raw_gc_arr)
-    gc_5k, map_5k = prepare_covariate_multipliers(
-        cohort_gc, cohort_mappability, eff_n_mask, min_mappability, len(contigs_5k)
-    )
-    gc_5k_clipped = np.maximum(gc_5k, 1e-3)
-    r_auto_5k = np.zeros(n_samples, dtype=np.float64)
-    sample_gc_betas = np.ones(n_samples, dtype=np.float64)
-    for idx in range(n_samples):
-        col_i = counts_5k[:, idx].astype(np.float64)
-        beta_i = fit_sample_gc_exponent(col_i, exp_5k, map_5k, gc_5k, auto_mask_5k)
-        sample_gc_betas[idx] = beta_i
-        gc_i = (
-            np.power(gc_5k_clipped, beta_i).astype(np.float32)
-            if beta_i != 1.0
-            else gc_5k
-        )
-        r_auto_5k[idx] = compute_autosomal_density(
-            col_i,
-            c_ids_i32,
-            exp_5k,
-            map_5k,
-            gc_i,
-            auto_mask_5k,
-            contig_inv=c_ids_5k,
-            n_contigs=n_contigs_5k,
-        )
-    msy_counts = counts_5k[chry_mask_5k, :].astype(np.float64)
-    map_y = map_5k[chry_mask_5k]
-    gc_y_base = np.maximum(gc_5k[chry_mask_5k].astype(np.float64), 1e-3)
-    msy_exposure = (
-        (exp_5k[chry_mask_5k] * map_y).astype(np.float64)[:, np.newaxis]
-        * np.power(gc_y_base[:, np.newaxis], sample_gc_betas[np.newaxis, :])
-        * r_auto_5k[np.newaxis, :]
-    )
-    return msy_counts, msy_exposure, map_y
 
 
 def _project_100k_auto_features(

@@ -359,8 +359,8 @@ class TestCoordinatesAndOutputs(unittest.TestCase):
         )
         self.assertEqual(bins_rows[2].split("\t")[8:], ["true", BRANCH_AUTOSOMAL])
         self.assertEqual(segment_rows[1].split("\t")[:3], ["chr1", "0", "95"])
-        self.assertEqual(segment_rows[1].split("\t")[-1], "gain")
-        self.assertEqual(segment_rows[2].split("\t")[-1], "")
+        self.assertEqual(segment_rows[1].split("\t")[7:], ["gain", "", "", ""])
+        self.assertEqual(segment_rows[2].split("\t")[7:], ["", "", "", ""])
         self.assertEqual(call_rows[1].split("\t")[:3], ["chr1", "0", "95"])
         self.assertEqual(len(call_rows), 2)
 

@@ -192,6 +192,12 @@ def _require_finite_unit_float(value: float | None) -> float | None:
     return value
 
 
+def _require_mosaic_fraction(value: float) -> float:
+    if not math.isfinite(value) or value < 0.05 or value > 0.85:
+        raise typer.BadParameter("must be a finite number in [0.05, 0.85]")
+    return value
+
+
 MinMappabilityOption = Annotated[
     float,
     typer.Option(
@@ -681,6 +687,26 @@ def predict(
             help="Maximum masked gap bridged during segmentation",
         ),
     ] = 2_000_000,
+    mosaic: Annotated[
+        bool,
+        typer.Option(
+            "--mosaic/--no-mosaic",
+            help=(
+                "Enable germline sub-clonal mosaic CNV calling (--no-mosaic "
+                "restricts germline calling to discrete integer copy numbers)"
+            ),
+        ),
+    ] = True,
+    min_mosaic_fraction: Annotated[
+        float,
+        typer.Option(
+            "--min-mosaic-fraction",
+            min=0.05,
+            max=0.85,
+            callback=_require_mosaic_fraction,
+            help="Minimum cellular mosaic fraction in [0.05, 0.85] for germline mosaic calling",
+        ),
+    ] = 0.15,
     plot: Annotated[
         bool,
         typer.Option("--plot/--no-plot", help="Write an interactive genome HTML plot"),
@@ -745,7 +771,11 @@ def predict(
         bool,
         typer.Option(
             "--twins/--no-twins",
-            help="Declare a known twin pregnancy in prenatal mode (--no-twins leaves automatic twin detection enabled)",
+            help=(
+                "Declare a known twin pregnancy in prenatal mode (--no-twins "
+                "preserves singleton calling and emits an advisory warning on "
+                "suspected opposite-sex twins)"
+            ),
         ),
     ] = False,
     checksum: ChecksumOption = True,
@@ -774,6 +804,8 @@ def predict(
                 min_reference_bins=min_reference_bins,
                 mask_repeats=mask_repeats,
                 max_blacklist_gap=max_blacklist_gap,
+                mosaic=mosaic,
+                min_mosaic_fraction=min_mosaic_fraction,
                 plot=plot,
                 vcf=vcf,
                 bins_vcf=bins_vcf,

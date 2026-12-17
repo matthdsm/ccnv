@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from types import ModuleType
 
+from ccnv.models import SCHEMA_VERSION
+
 
 def _load_script_module(name: str, script_path: Path) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, script_path)
@@ -138,19 +140,21 @@ class TestReleaseScriptGuards(unittest.TestCase):
             shutil.copy2(
                 self.repo_root / "src" / "ccnv" / "models" / "metadata.py", meta_dst
             )
+            s_maj, s_min, _ = (int(x) for x in SCHEMA_VERSION.split("."))
+            expected_minor = f"{s_maj}.{s_min + 1}.0"
             mmd_path = root / "docs" / "src" / "diagrams" / "pipeline.mmd"
             mmd_path.parent.mkdir(parents=True, exist_ok=True)
             mmd_path.write_text(
-                'flowchart LR\n  gc["GC Track (Schema 2.0.0 Parquet)"]\n',
+                f'flowchart LR\n  gc["GC Track (Schema {SCHEMA_VERSION} Parquet)"]\n',
                 encoding="utf-8",
             )
 
             new_ver, touched = self.bump_mod.bump_schema(root, "minor")
-            self.assertEqual(new_ver, "2.1.0")
+            self.assertEqual(new_ver, expected_minor)
             self.assertIn(mmd_path, touched)
             updated_mmd = mmd_path.read_text(encoding="utf-8")
-            self.assertIn("Schema 2.1.0", updated_mmd)
-            self.assertNotIn("Schema 2.0.0", updated_mmd)
+            self.assertIn(f"Schema {expected_minor}", updated_mmd)
+            self.assertNotIn(f"Schema {SCHEMA_VERSION}", updated_mmd)
 
 
 if __name__ == "__main__":

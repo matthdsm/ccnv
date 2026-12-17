@@ -29,7 +29,7 @@ class SchemaError(CcnvError):
     """Raised when an artifact violates a storage contract."""
 
 
-class SchemaVersionError(SchemaError):
+class SchemaVersionError(CcnvError):
     """Raised when an artifact uses an unsupported or legacy schema version."""
 
 

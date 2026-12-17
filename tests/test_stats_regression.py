@@ -14,8 +14,10 @@ from ccnv.features.covariates import covariate_features
 from ccnv.models import InvalidInputError
 from ccnv.stats.neighbors import build_whitened_subspace_features
 from ccnv.stats.regression import (
+    ExogenousBasisParams,
     _count_distinct_up_to,
     build_exogenous_covariate_basis,
+    evaluate_poisson_covariate_trends,
     fit_logit_linear_ensemble,
     fit_poisson_covariate_trends,
     half_sample_mode,
@@ -626,6 +628,113 @@ class TestCovariateRegression(unittest.TestCase):
         self.assertEqual(fit_no_oof.intercept, fit_with_oof.intercept)
         np.testing.assert_array_equal(fit_no_oof.feat_mean, fit_with_oof.feat_mean)
         np.testing.assert_array_equal(fit_no_oof.feat_std, fit_with_oof.feat_std)
+
+    def test_fit_mask_and_exogenous_basis_params_o_usex_projection(self) -> None:
+        rng = np.random.default_rng(2027)
+        n_auto, n_sex = 600, 120
+        n_tot = n_auto + n_sex
+        usable = np.ones(n_tot, dtype=np.bool_)
+        usable[10:20] = False
+        usable[n_auto + 5 : n_auto + 10] = False
+        is_auto = np.zeros(n_tot, dtype=np.bool_)
+        is_auto[:n_auto] = True
+
+        gc = rng.uniform(0.30, 0.66, size=n_tot).astype(np.float32)
+        mapp = rng.uniform(0.70, 1.0, size=n_tot).astype(np.float32)
+        gc_q = rng.dirichlet(np.ones(8), size=n_tot).astype(np.float32)
+        exposure = np.ones(n_tot, dtype=np.float32)
+
+        for bin_size in (5_000, 100_000):
+            basis_joint, params = build_exogenous_covariate_basis(
+                usable,
+                bin_size=bin_size,
+                gc=gc,
+                gc_quantiles=gc_q if bin_size >= 25_000 else None,
+                mappability=mapp,
+                fit_mask=is_auto,
+                return_params=True,
+            )
+            self.assertIsInstance(params, ExogenousBasisParams)
+            self.assertEqual(params.bin_size, bin_size)
+            self.assertEqual(params.n_features, basis_joint.shape[1])
+
+            auto_u = usable[:n_auto]
+            sex_u = usable[n_auto:]
+            basis_auto_only, params_auto = build_exogenous_covariate_basis(
+                auto_u,
+                bin_size=bin_size,
+                gc=gc[:n_auto],
+                gc_quantiles=gc_q[:n_auto] if bin_size >= 25_000 else None,
+                mappability=mapp[:n_auto],
+                return_params=True,
+            )
+            sex_proj = params_auto.transform(
+                sex_u,
+                gc=gc[n_auto:],
+                gc_quantiles=gc_q[n_auto:] if bin_size >= 25_000 else None,
+                mappability=mapp[n_auto:],
+            )
+            n_auto_u = int(np.count_nonzero(auto_u))
+            np.testing.assert_allclose(
+                basis_joint[:n_auto_u], basis_auto_only, rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                basis_joint[n_auto_u:], sex_proj, rtol=1e-12, atol=1e-12
+            )
+
+        # Whole-chromosome 1.5x shift on sex bins is preserved when fitting strictly on autosomes.
+        gc_wave = np.exp(-6.0 * np.square(gc.astype(np.float64) - 0.45)) * (
+            0.75 + 0.25 * mapp.astype(np.float64)
+        )
+        lam_true = 80.0 * gc_wave
+        counts_auto = rng.poisson(lam_true[:n_auto]).astype(np.float32)
+        counts_sex_xxx = rng.poisson(1.5 * lam_true[n_auto:]).astype(np.float32)
+        counts_joint = np.concatenate((counts_auto, counts_sex_xxx))[:, np.newaxis]
+        sf = np.array([1.0], dtype=np.float64)
+
+        basis_5k, params_5k = build_exogenous_covariate_basis(
+            usable[:n_auto],
+            bin_size=5_000,
+            gc=gc[:n_auto],
+            mappability=mapp[:n_auto],
+            return_params=True,
+        )
+        trends_auto, intercepts, coefs = fit_poisson_covariate_trends(
+            counts_auto[:, np.newaxis],
+            sf,
+            exposure[:n_auto],
+            usable[:n_auto],
+            basis_5k,
+            return_coefs=True,
+        )
+        sex_basis = params_5k.transform(
+            usable[n_auto:], gc=gc[n_auto:], mappability=mapp[n_auto:]
+        )
+        sex_trends = evaluate_poisson_covariate_trends(
+            exposure[n_auto:],
+            usable[n_auto:],
+            sex_basis,
+            float(intercepts[0]),
+            coefs[:, 0],
+        )
+        self.assertEqual(sex_trends.shape, (n_sex,))
+        np.testing.assert_array_equal(sex_trends[~usable[n_auto:]], 0.0)
+        sex_ratio = float(
+            np.median(counts_sex_xxx[usable[n_auto:]] / sex_trends[usable[n_auto:]])
+        )
+        self.assertAlmostEqual(sex_ratio, 1.5, delta=0.06)
+
+        # Joint fit with fit_mask=is_auto matches autosomal fit + O(U_sex) projection.
+        joint_basis = build_exogenous_covariate_basis(
+            usable, bin_size=5_000, gc=gc, mappability=mapp, fit_mask=is_auto
+        )
+        trends_joint = fit_poisson_covariate_trends(
+            counts_joint, sf, exposure, usable, joint_basis, fit_mask=is_auto
+        )
+        np.testing.assert_allclose(
+            trends_joint[:n_auto, 0], trends_auto[:, 0], rtol=1e-5
+        )
+        np.testing.assert_allclose(trends_joint[n_auto:, 0], sex_trends, rtol=1e-5)
 
 
 if __name__ == "__main__":

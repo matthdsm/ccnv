@@ -394,6 +394,8 @@ class TestCliProvenanceContracts(unittest.TestCase):
             self.assertEqual(pred_run["parameters"]["plot"], False)
             self.assertEqual(pred_run["parameters"]["vcf"], False)
             self.assertEqual(pred_run["parameters"]["penalty"], 1.0)
+            self.assertIs(pred_run["parameters"]["mosaic"], True)
+            self.assertEqual(pred_run["parameters"]["min_mosaic_fraction"], 0.15)
             self.assertEqual(pred_run["parameters"]["prefix"], str(root / "sample_0"))
             self.assertEqual(
                 pred_run["inputs"],

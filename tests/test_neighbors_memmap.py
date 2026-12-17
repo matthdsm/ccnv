@@ -202,7 +202,7 @@ class TestNeighborsMemmap(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             scratch = Path(tmpdir)
-            null_1, disp_1 = calibrate_prototype_dispersion(
+            null_1, disp_1, _, _ = calibrate_prototype_dispersion(
                 counts_mod,
                 recon,
                 contigs,
@@ -215,7 +215,7 @@ class TestNeighborsMemmap(unittest.TestCase):
                 scratch_dir=scratch,
                 threads=1,
             )
-            null_4, disp_4 = calibrate_prototype_dispersion(
+            null_4, disp_4, _, _ = calibrate_prototype_dispersion(
                 counts_mod,
                 recon,
                 contigs,
@@ -228,7 +228,7 @@ class TestNeighborsMemmap(unittest.TestCase):
                 scratch_dir=scratch,
                 threads=4,
             )
-            null_ram, disp_ram = calibrate_prototype_dispersion(
+            null_ram, disp_ram, _, _ = calibrate_prototype_dispersion(
                 counts_mod,
                 recon,
                 contigs,

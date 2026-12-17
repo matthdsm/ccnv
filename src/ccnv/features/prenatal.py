@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Final
+from typing import Final, Literal, overload
 
 import numpy as np
 import pyarrow as pa
@@ -13,22 +13,23 @@ import pyarrow.compute as pc
 import scipy.special
 from numpy.typing import NDArray
 
+from ccnv.features.binning import align_sample_to_grid_indices
 from ccnv.features.cohort import Cohort, validate_cohort
+from ccnv.features.cohort_prenatal import PrenatalDmCalibration
 from ccnv.features.fragmentomics import resolve_fisher_moment_weights
 from ccnv.features.normalization import (
     apply_lower_tail_deviance_floor,
     estimate_adjacent_dispersion_tau,
     shrink_kish_kappa,
 )
-from ccnv.features.prenatal_chrx import (
-    build_100k_chrx_usable_mask_from_ref,
-    compute_covariate_chrx_ratio,
-)
+from ccnv.features.prenatal_chrx import fit_100k_exogenous_expected
 from ccnv.features.prenatal_grid import (
     PreparedMSYSample,
+    SampleTrackOverrides,
     _project_100k_auto_features,
-    _TrackOverrides,
+    coarsen_covariates_to_100k,
     col_f64,
+    col_i64,
     compute_5k_msy_exposure,
     compute_100k_profiles,
     prepare_5k_msy_sample,
@@ -36,17 +37,27 @@ from ccnv.features.prenatal_grid import (
     resolve_contig_masks,
     sample_grid,
 )
+from ccnv.features.prenatal_origin import (
+    _collapse_hist_to_24_bands,
+    _dm_logpmf,
+    _to_simplex,
+)
 from ccnv.features.prenatal_train import (
+    _assemble_prenatal_metadata,
+    _calibrate_standalone_dm,
     _fit_auto_ffa_stage,
     _fit_chry_ffy_stage,
     _fit_frag_size_stage,
 )
 from ccnv.features.rebinning import rebin_sample_buffers
-from ccnv.features.sex import SexLabel
+from ccnv.features.sex import SexLabel, par_xtr_mask
 from ccnv.models import (
+    BRANCH_FEMALE_SEX,
     BRANCH_PRENATAL_AUTOSOMAL,
     BRANCH_PRENATAL_FFY,
     DEFAULT_MIN_MAPPABILITY,
+    NUM_FRAG_BANDS,
+    NUM_MOTIF_GROUPS,
     ActiveFFSource,
     BinResult,
     BranchFitArrays,
@@ -58,11 +69,9 @@ from ccnv.models import (
     SampleBuffers,
     SamplesheetEntry,
     SCAResult,
+    decode_dictionary_contigs,
 )
-from ccnv.stats.fragmentomics import (
-    compute_fragment_length_llr,
-    predict_ff_fragmentomics,
-)
+from ccnv.stats.fragmentomics import FRAG_NUM_BINS, predict_ff_fragmentomics
 from ccnv.stats.neighbors import (
     LN2_SQ,
     exact_poisson_log2_jensen_bias,
@@ -70,10 +79,13 @@ from ccnv.stats.neighbors import (
 )
 from ccnv.stats.prenatal_math import (
     PoissonFFYModel,
-    classify_sca_ray_4d,
-    classify_twin_pregnancy,
     effective_ffa_sigma,
     evaluate_poisson_msy_ffy,
+)
+from ccnv.stats.prenatal_sca import (
+    classify_sca_ray_4d,
+    classify_twin_pregnancy,
+    fuse_active_fetal_fraction_student_t4,
 )
 
 _REQUIRED_CHRY_REF_COLUMNS: Final[frozenset[str]] = frozenset(
@@ -85,8 +97,16 @@ _REQUIRED_REF_COLUMNS: Final[frozenset[str]] = _REQUIRED_CHRY_REF_COLUMNS | froz
 _BASE_SCA_PRIORS: Final[dict[str, float]] = dict.fromkeys(
     ("XX", "XY", "XO", "XXX", "XXY", "XYY"), 1e-6
 )
-_FEMALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {"XX": 0.90, "XO": 0.05, "XXX": 0.05}
-_MALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {"XY": 0.90, "XXY": 0.05, "XYY": 0.05}
+_FEMALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {
+    "XX": 0.90,
+    "XO": 0.0499985,
+    "XXX": 0.0499985,
+}
+_MALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {
+    "XY": 0.90,
+    "XXY": 0.0499985,
+    "XYY": 0.0499985,
+}
 
 __all__ = ["fit_prenatal_models", "normalize_prenatal_chry", "predict_prenatal"]
 
@@ -117,7 +137,12 @@ def _sca_channels(
         float(0.5 * (float(chrx_ratio) - mu_xf) / abs_a1),
         max(0.5 * std_xf / abs_a1, 0.005),
         max(math.hypot(se_y, float(meta.ffy_std)), 0.005),
-        effective_ffa_sigma(float(meta.ffa_std), meta.olm_weights, has_alt_ff=has_alt),
+        effective_ffa_sigma(
+            float(meta.ffa_std),
+            meta.olm_weights,
+            has_alt_ff=has_alt,
+            ffa_oof_r2=meta.ffa_oof_r2,
+        ),
         max(float(meta.ff_size_std), 0.005),
     )
 
@@ -132,11 +157,14 @@ def _evaluate_sca_and_active_ff(
     meta: PrenatalModelMetadata,
     *,
     ff_size: float | None = None,
-    chrx_llr_fetal: float | None = None,
+    chrx_dm_log_bf: float | None = None,
+    channels: tuple[float, float, float, float, float] | None = None,
 ) -> tuple[SCAResult, float, float, ActiveFFSource]:
     """Evaluate 4D ray SCA classification and Student-t4 fused active FF."""
-    delta_x, sigma_x, sigma_y, sigma_ffa, sigma_size = _sca_channels(
-        fetal_sex, ffy, ffy_se, chrx_ratio, meta, ff_size
+    delta_x, sigma_x, sigma_y, sigma_ffa, sigma_size = (
+        channels
+        if channels is not None
+        else _sca_channels(fetal_sex, ffy, ffy_se, chrx_ratio, meta, ff_size)
     )
     f_y = float(ffy) if (fetal_sex == "M" and ffy is not None) else 0.0
     cls_res = classify_sca_ray_4d(
@@ -148,7 +176,7 @@ def _evaluate_sca_and_active_ff(
         sigma_ffa=sigma_ffa,
         ff_size=ff_size,
         sigma_size=sigma_size,
-        chrx_llr_fetal=chrx_llr_fetal,
+        chrx_dm_log_bf=chrx_dm_log_bf,
         clinical_priors=_FEMALE_SCA_PRIORS if fetal_sex == "F" else _MALE_SCA_PRIORS,
     )
     mu_xf = float(meta.female_chrx_ratio_mean)
@@ -209,7 +237,7 @@ def _opt_arr_eq(a: NDArray[np.generic] | None, b: NDArray[np.generic] | None) ->
 def _ensure_msy_exposure(
     msy: PreparedMSYSample,
     reference_table: pa.Table,
-    overrides: _TrackOverrides,
+    overrides: SampleTrackOverrides,
     min_mappability: float,
 ) -> tuple[NDArray[np.float64], int]:
     """Compute or reuse cached 5 kb diploid-equivalent MSY exposure on ``msy``."""
@@ -219,9 +247,9 @@ def _ensure_msy_exposure(
         msy.chry_exposure is not None
         and cached_in is not None
         and cached_in[0] == min_map_f
-        and _opt_arr_eq(cached_in[1], overrides[0])
-        and _opt_arr_eq(cached_in[2], overrides[1])
-        and _opt_arr_eq(cached_in[3], overrides[2])
+        and _opt_arr_eq(cached_in[1], overrides.gc)
+        and _opt_arr_eq(cached_in[2], overrides.mappability)
+        and _opt_arr_eq(cached_in[3], overrides.n_mask)
     )
     if not cache_valid or msy.chry_exposure is None:
         msy.chry_exposure, msy.n_auto_usable = compute_5k_msy_exposure(
@@ -237,11 +265,184 @@ def _ensure_msy_exposure(
         )
         msy.exposure_inputs = (
             min_map_f,
-            None if overrides[0] is None else overrides[0].copy(),
-            None if overrides[1] is None else overrides[1].copy(),
-            None if overrides[2] is None else overrides[2].copy(),
+            None if overrides.gc is None else overrides.gc.copy(),
+            None if overrides.mappability is None else overrides.mappability.copy(),
+            None if overrides.n_mask is None else overrides.n_mask.copy(),
         )
     return msy.chry_exposure, msy.n_auto_usable
+
+
+def _dm_channel_log_bf(
+    k_vec: NDArray[np.float64],
+    p_fetal: NDArray[np.float64],
+    p_maternal: NDArray[np.float64],
+    phi_xo: float,
+    phi_mat: float,
+    alpha: float,
+) -> float | None:
+    if float(np.sum(k_vec)) < 50.0:
+        return None
+    a_val = max(float(alpha), 1.0)
+    return float(
+        _dm_logpmf(k_vec, a_val * (phi_xo * p_fetal + (1.0 - phi_xo) * p_maternal))
+        - _dm_logpmf(k_vec, a_val * (phi_mat * p_fetal + (1.0 - phi_mat) * p_maternal))
+    )
+
+
+def _chrx_nonpar_usable_mask(
+    bufs: SampleBuffers,
+    rt: pa.Table,
+    roles: tuple[tuple[str, ...] | None, tuple[str, ...] | None, str | None],
+    overrides: SampleTrackOverrides,
+    min_mappability: float,
+) -> NDArray[np.bool_]:
+    s_contigs, s_starts, s_ends = sample_grid(bufs.meta)
+    _, chrx_m, _ = resolve_contig_masks(
+        s_contigs, autosomes=roles[0], sex_contigs=roles[1], sex_signal_contig=roles[2]
+    )
+    if not np.any(chrx_m):
+        return chrx_m
+    c_arr = np.asarray(s_contigs, dtype=object)
+    usable = np.zeros(bufs.num_rows, dtype=np.bool_)
+    for cname in dict.fromkeys(c_arr[chrx_m].tolist()):
+        on_c = chrx_m & (c_arr == cname)
+        c_len = int(bufs.meta.contig_lengths.get(str(cname), int(np.max(s_ends[on_c]))))
+        usable |= par_xtr_mask(on_c, s_starts, s_ends, c_len, contig_name=str(cname))
+    fem_ref = rt.filter(pc.equal(rt.column("branch"), BRANCH_FEMALE_SEX))
+    if fem_ref.num_rows > 0:
+        align = align_sample_to_grid_indices(
+            bufs.meta,
+            decode_dictionary_contigs(fem_ref.column("contig")),
+            col_i64(fem_ref, "start"),
+            col_i64(fem_ref, "end"),
+            allow_alias=True,
+        )
+        hit = align >= 0
+        if np.any(hit):
+            unmasked = ~np.asarray(
+                fem_ref.column("masked").to_numpy(zero_copy_only=False), dtype=np.bool_
+            )
+            ref_ok = np.zeros(bufs.num_rows, dtype=np.bool_)
+            ref_ok[align[hit & unmasked]] = True
+            usable &= ref_ok
+    if overrides.n_mask is not None and overrides.n_mask.size == bufs.num_rows:
+        usable &= ~np.asarray(overrides.n_mask, dtype=np.bool_)
+    if (
+        overrides.mappability is not None
+        and overrides.mappability.size == bufs.num_rows
+    ):
+        m_f64 = np.asarray(overrides.mappability, dtype=np.float64)
+        usable &= np.isfinite(m_f64) & (m_f64 >= float(min_mappability))
+    return usable
+
+
+def _compute_chrx_dm_log_bf(
+    bufs: SampleBuffers,
+    rt: pa.Table,
+    pm: PrenatalModelMetadata,
+    roles: tuple[tuple[str, ...] | None, tuple[str, ...] | None, str | None],
+    overrides: SampleTrackOverrides,
+    min_mappability: float,
+    ffa: float,
+    ff_size: float | None,
+) -> float | None:
+    """Compute calibrated chrX DM log-BF comparing fetal 45,X vs matching-depth maternal 45,X."""
+    has_size = ff_size is not None and math.isfinite(ff_size)
+    auto_ests: list[float] = []
+    auto_ses: list[float] = []
+    if has_size and ff_size is not None:
+        auto_ests.append(float(ff_size))
+        auto_ses.append(max(float(pm.ff_size_std), 0.005))
+    if math.isfinite(ffa):
+        sig_ffa = effective_ffa_sigma(
+            float(pm.ffa_std),
+            pm.olm_weights,
+            has_alt_ff=has_size,
+            ffa_oof_r2=pm.ffa_oof_r2,
+        )
+        if not has_size or sig_ffa < 0.25:
+            auto_ests.append(float(ffa))
+            auto_ses.append(sig_ffa)
+    f_auto, _ = fuse_active_fetal_fraction_student_t4(auto_ests, auto_ses)
+    if not math.isfinite(f_auto) or f_auto < 0.005:
+        return None
+    f_auto = min(f_auto, 0.99)
+    m_mat = min(1.0, f_auto / max(1.0 - f_auto, 1e-6))
+    phi_xo = float(np.clip(f_auto / max(2.0 - f_auto, 1e-6), 1e-6, 1.0 - 1e-6))
+    phi_mat = float(
+        np.clip(
+            (2.0 * f_auto) / max((2.0 - m_mat) * (1.0 - f_auto) + 2.0 * f_auto, 1e-6),
+            1e-6,
+            1.0 - 1e-6,
+        )
+    )
+    frag_meta = bufs.meta.fragmentomics
+    bands, motifs = bufs.frag_bands, bufs.motif_groups
+    chrx_mask = (
+        _chrx_nonpar_usable_mask(bufs, rt, roles, overrides, min_mappability)
+        if (bands is not None or motifs is not None)
+        else np.zeros(bufs.num_rows, dtype=np.bool_)
+    )
+    has_bins = bool(np.any(chrx_mask))
+
+    dm_24: float | None = None
+    if (
+        pm.p_fetal_density is not None
+        and pm.p_maternal_density is not None
+        and len(pm.p_fetal_density) in (NUM_FRAG_BANDS, FRAG_NUM_BINS)
+        and len(pm.p_maternal_density) in (NUM_FRAG_BANDS, FRAG_NUM_BINS)
+    ):
+        shift = float(frag_meta.sizing_shift_bp) if frag_meta is not None else 0.0
+        p_f24 = _to_simplex(pm.p_fetal_density, NUM_FRAG_BANDS, sizing_shift_bp=shift)
+        p_m24 = _to_simplex(
+            pm.p_maternal_density, NUM_FRAG_BANDS, sizing_shift_bp=shift
+        )
+        k_24 = (
+            np.sum(bands[chrx_mask], axis=0, dtype=np.float64)
+            if (bands is not None and has_bins)
+            else None
+        )
+        if (
+            (k_24 is None or float(np.sum(k_24)) < 50.0)
+            and frag_meta is not None
+            and frag_meta.paired_end
+        ):
+            hx = np.asarray(frag_meta.hist_chrx, dtype=np.float64).ravel()
+            k_24 = (
+                _collapse_hist_to_24_bands(hx)
+                if hx.size == FRAG_NUM_BINS
+                else (hx if hx.size == NUM_FRAG_BANDS else None)
+            )
+        if (
+            p_f24 is not None
+            and p_m24 is not None
+            and k_24 is not None
+            and k_24.size == NUM_FRAG_BANDS
+        ):
+            dm_24 = _dm_channel_log_bf(
+                k_24, p_f24, p_m24, phi_xo, phi_mat, pm.alpha_dm_frag
+            )
+
+    dm_8: float | None = None
+    if (
+        motifs is not None
+        and has_bins
+        and pm.p_fetal_motif_8 is not None
+        and pm.p_maternal_motif_8 is not None
+        and len(pm.p_fetal_motif_8) == NUM_MOTIF_GROUPS
+        and len(pm.p_maternal_motif_8) == NUM_MOTIF_GROUPS
+    ):
+        k_8 = np.sum(motifs[chrx_mask], axis=0, dtype=np.float64)
+        p_f8 = _to_simplex(pm.p_fetal_motif_8, NUM_MOTIF_GROUPS)
+        p_m8 = _to_simplex(pm.p_maternal_motif_8, NUM_MOTIF_GROUPS)
+        if k_8.size == NUM_MOTIF_GROUPS and p_f8 is not None and p_m8 is not None:
+            dm_8 = _dm_channel_log_bf(
+                k_8, p_f8, p_m8, phi_xo, phi_mat, pm.alpha_dm_motif
+            )
+
+    if dm_24 is not None and dm_8 is not None:
+        return float(dm_24 + 0.5 * dm_8)
+    return dm_24 if dm_24 is not None else dm_8
 
 
 def _compute_effective_ff(
@@ -256,12 +457,62 @@ def _compute_effective_ff(
     return float(f_val * mu_f / denom) if denom > 0.0 else float(active_ff)
 
 
+@overload
+def fit_prenatal_models(
+    sample_tables: Cohort | Sequence[SampleBuffers | pa.Table],
+    entries: Sequence[SamplesheetEntry],
+    *,
+    prenatal_bin_size: int = ...,
+    cohort_gc: NDArray[np.floating] | None = ...,
+    cohort_gc_q: NDArray[np.float32] | None = ...,
+    cohort_mappability: NDArray[np.floating] | None = ...,
+    cohort_n_mask: NDArray[np.bool_] | None = ...,
+    min_mappability: float = ...,
+    autosomes: Sequence[str] | None = ...,
+    sex_contigs: Sequence[str] | None = ...,
+    sex_signal_contig: str | None = ...,
+    seed: int = ...,
+    calibrate_dm: bool = ...,
+    threads: int = ...,
+    return_ff_targets: Literal[False] = False,
+) -> tuple[
+    PrenatalModelMetadata, tuple[BranchFitArrays, ...], tuple[SexLabel, ...]
+]: ...
+
+
+@overload
+def fit_prenatal_models(
+    sample_tables: Cohort | Sequence[SampleBuffers | pa.Table],
+    entries: Sequence[SamplesheetEntry],
+    *,
+    prenatal_bin_size: int = ...,
+    cohort_gc: NDArray[np.floating] | None = ...,
+    cohort_gc_q: NDArray[np.float32] | None = ...,
+    cohort_mappability: NDArray[np.floating] | None = ...,
+    cohort_n_mask: NDArray[np.bool_] | None = ...,
+    min_mappability: float = ...,
+    autosomes: Sequence[str] | None = ...,
+    sex_contigs: Sequence[str] | None = ...,
+    sex_signal_contig: str | None = ...,
+    seed: int = ...,
+    calibrate_dm: bool = ...,
+    threads: int = ...,
+    return_ff_targets: Literal[True],
+) -> tuple[
+    PrenatalModelMetadata,
+    tuple[BranchFitArrays, ...],
+    tuple[SexLabel, ...],
+    NDArray[np.float64],
+]: ...
+
+
 def fit_prenatal_models(
     sample_tables: Cohort | Sequence[SampleBuffers | pa.Table],
     entries: Sequence[SamplesheetEntry],
     *,
     prenatal_bin_size: int = 100_000,
     cohort_gc: NDArray[np.floating] | None = None,
+    cohort_gc_q: NDArray[np.float32] | None = None,
     cohort_mappability: NDArray[np.floating] | None = None,
     cohort_n_mask: NDArray[np.bool_] | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
@@ -269,7 +520,18 @@ def fit_prenatal_models(
     sex_contigs: Sequence[str] | None = None,
     sex_signal_contig: str | None = None,
     seed: int = 42,
-) -> tuple[PrenatalModelMetadata, tuple[BranchFitArrays, ...], tuple[SexLabel, ...]]:
+    calibrate_dm: bool = True,
+    threads: int = 1,
+    return_ff_targets: bool = False,
+) -> (
+    tuple[PrenatalModelMetadata, tuple[BranchFitArrays, ...], tuple[SexLabel, ...]]
+    | tuple[
+        PrenatalModelMetadata,
+        tuple[BranchFitArrays, ...],
+        tuple[SexLabel, ...],
+        NDArray[np.float64],
+    ]
+):
     """Fit FFY, FFA, FFX, and fragmentomic models across a prenatal cohort."""
     cohort_5k = (
         sample_tables
@@ -294,10 +556,7 @@ def fit_prenatal_models(
         sex_signal_contig,
     )
     auto_mask_5k, _, chry_mask_5k = resolve_contig_masks(
-        c_5k,
-        autosomes=roles[0],
-        sex_contigs=roles[1],
-        sex_signal_contig=roles[2],
+        c_5k, autosomes=roles[0], sex_contigs=roles[1], sex_signal_contig=roles[2]
     )
     labeled_ff = np.array(
         [
@@ -306,10 +565,13 @@ def fit_prenatal_models(
         ],
         dtype=np.float64,
     )
+    tracks = SampleTrackOverrides(
+        cohort_gc, cohort_gc_q, cohort_mappability, cohort_n_mask
+    )
     chry_fit = _fit_chry_ffy_stage(
         counts_5k,
         (c_5k, s_5k, e_5k, cohort_5k.bin_size),
-        (cohort_gc, cohort_mappability, cohort_n_mask),
+        tracks,
         min_mappability,
         auto_mask_5k,
         chry_mask_5k,
@@ -326,53 +588,34 @@ def fit_prenatal_models(
         prenatal_bin_size,
         roles,
         seed,
+        cohort_gc_q=cohort_gc_q,
     )
     frag_stage = _fit_frag_size_stage(
-        cohort_5k,
-        chry_fit,
-        seed,
-        sample_tables=sample_tables,
+        cohort_5k, chry_fit, seed, sample_tables=sample_tables
     )
-    frag_fit = frag_stage.frag_fit
-    q_list = (
-        [int(x) for x in np.flatnonzero(chry_fit.quarantined)]
-        if np.any(chry_fit.quarantined)
-        else None
+    dm = (
+        _calibrate_standalone_dm(
+            cohort_5k,
+            entries,
+            auto_mask_5k,
+            tracks,
+            min_mappability,
+            chry_fit.ff_targets,
+            threads,
+        )
+        if calibrate_dm
+        else PrenatalDmCalibration()
     )
-    prenatal_meta = PrenatalModelMetadata(
-        prenatal_bin_size=prenatal_bin_size,
-        yfrac_threshold=float(chry_fit.yfrac_threshold),
-        ffy_slope=float(chry_fit.ffy_slope),
-        olm_weights=auto_fit.olm_weights,
-        olm_bias=auto_fit.olm_bias,
-        female_chrx_ratio_mean=auto_fit.alpha_0,
-        female_chrx_ratio_std=auto_fit.sigma_x_sys,
-        alpha_1=auto_fit.alpha_1,
-        ffy_std=float(chry_fit.ffy_std),
-        ffa_std=auto_fit.ffa_std,
-        ffa_logit_mode=True,
-        p_fetal_density=frag_fit.p_fetal_density if frag_fit else None,
-        p_maternal_density=frag_fit.p_maternal_density if frag_fit else None,
-        ff_frag_weights=frag_fit.ff_frag_weights if frag_fit else None,
-        ff_frag_bias=frag_fit.ff_frag_bias if frag_fit else None,
-        ff_frag_feature_mean=frag_fit.ff_frag_feature_mean if frag_fit else None,
-        ff_frag_feature_scale=frag_fit.ff_frag_feature_scale if frag_fit else None,
-        ff_size_std=float(frag_fit.ff_size_std) if frag_fit else 0.018,
-        msy_bg_rate=float(chry_fit.poisson_model.pooled_bg_rate),
-        clean_msy_bins=[int(x) for x in chry_fit.poisson_model.clean_bin_indices],
-        quarantined_samples=q_list,
-        band_fisher_weights=frag_stage.band_fisher_weights,
-        mu_fetal_w=frag_stage.mu_fetal_w,
-        mu_maternal_w=frag_stage.mu_maternal_w,
+    prenatal_meta = _assemble_prenatal_metadata(
+        chry_fit, auto_fit, frag_stage, dm, prenatal_bin_size
     )
     sex_labels: tuple[SexLabel, ...] = tuple(
         "male" if m else "female" for m in chry_fit.is_male_arr.tolist()
     )
-    return (
-        prenatal_meta,
-        (auto_fit.auto_branch_fit, chry_fit.ffy_branch_fit),
-        sex_labels,
-    )
+    branch_fits = (auto_fit.auto_branch_fit, chry_fit.ffy_branch_fit)
+    if return_ff_targets:
+        return prenatal_meta, branch_fits, sex_labels, chry_fit.ff_targets
+    return prenatal_meta, branch_fits, sex_labels
 
 
 def predict_prenatal(
@@ -382,6 +625,7 @@ def predict_prenatal(
     *,
     min_ff_warning: float = 0.04,
     sample_gc_override: NDArray[np.floating] | None = None,
+    sample_gc_q_override: NDArray[np.float32] | None = None,
     sample_mappability_override: NDArray[np.floating] | None = None,
     sample_n_mask_override: NDArray[np.bool_] | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
@@ -413,7 +657,12 @@ def predict_prenatal(
 
     ffy: float | None = None
     ffy_se: float | None = None
-    ovr = (sample_gc_override, sample_mappability_override, sample_n_mask_override)
+    ovr = SampleTrackOverrides(
+        sample_gc_override,
+        sample_gc_q_override,
+        sample_mappability_override,
+        sample_n_mask_override,
+    )
     if fetal_sex == "M" and np.any(hit_y):
         chry_exp, _ = _ensure_msy_exposure(msy, rt, ovr, min_mappability)
         ref_w = col_f64(msy.ffy_ref, "pca_mean")
@@ -433,22 +682,44 @@ def predict_prenatal(
     auto_m, chrx_m, _ = resolve_contig_masks(
         g_100k[0], autosomes=roles[0], sex_contigs=roles[1], sex_signal_contig=roles[2]
     )
-    x_u_ref = build_100k_chrx_usable_mask_from_ref(
-        rt,
-        bufs.meta,
-        bufs_5k.meta,
+    usable_100k, gc_100k, gc_q_100k, map_100k = coarsen_covariates_to_100k(
         *g_100k,
-        n_mask_override=ovr[2],
-        mappability_override=ovr[1],
+        reference_table=rt,
+        sample_meta=bufs.meta,
+        overrides=ovr,
         min_mappability=min_mappability,
+        sex_contigs=roles[1],
+        sex_signal_contig=roles[2],
+    )
+    expected_100k, rx_100k = fit_100k_exogenous_expected(
+        counts_100k,
+        usable_100k,
+        g_100k[0],
+        gc_100k,
+        gc_q_100k,
+        map_100k,
+        starts_100k=g_100k[1],
+        ends_100k=g_100k[2],
+        bin_size=p_bin,
+        min_mappability=min_mappability,
+        autosomes=roles[0],
+        sex_contigs=roles[1],
+        sex_signal_contig=roles[2],
     )
     full_log2, chrx_arr = compute_100k_profiles(
-        counts_100k, *g_100k, p_bin, auto_m, chrx_m, x_u_ref
+        counts_100k,
+        *g_100k,
+        p_bin,
+        auto_m,
+        chrx_m,
+        usable_100k,
+        expected_100k=expected_100k,
     )
-    cov_chrx = compute_covariate_chrx_ratio(
-        bufs, rt, pm, overrides=ovr, min_mappability=min_mappability
+    chrx_ratio = (
+        float(rx_100k[0])
+        if rx_100k.size > 0 and math.isfinite(float(rx_100k[0]))
+        else float(chrx_arr[0])
     )
-    chrx_ratio = float(cov_chrx) if cov_chrx is not None else float(chrx_arr[0])
     feat = _project_100k_auto_features(
         auto_ref, full_log2, *g_100k, len(pm.olm_weights)
     )
@@ -460,13 +731,12 @@ def predict_prenatal(
     )
     ffx = float((chrx_ratio - pm.female_chrx_ratio_mean) / pm.alpha_1)
     frag_meta = bufs.meta.fragmentomics
-    ff_size = chrx_llr_fetal = None
+    ff_size: float | None = None
     if frag_meta is not None:
         ff_size = predict_ff_fragmentomics(
             frag_meta.hist_autosomal,
             frag_meta.end_motif_counts,
             paired_end=frag_meta.paired_end,
-            chromatosome_mode_bp=frag_meta.chromatosome_mode_bp,
             sizing_shift_bp=frag_meta.sizing_shift_bp,
             helical_10bp_amp=frag_meta.helical_10bp_amplitude,
             motif_mds=frag_meta.motif_diversity_score,
@@ -477,20 +747,11 @@ def predict_prenatal(
             ff_frag_feature_mean=pm.ff_frag_feature_mean,
             ff_frag_feature_scale=pm.ff_frag_feature_scale,
         )
-        if (
-            frag_meta.paired_end
-            and int(np.sum(frag_meta.hist_chrx)) >= 50
-            and pm.p_fetal_density is not None
-            and pm.p_maternal_density is not None
-        ):
-            chrx_llr_fetal = compute_fragment_length_llr(
-                frag_meta.hist_chrx,
-                pm.p_fetal_density,
-                pm.p_maternal_density,
-                sizing_shift_bp=frag_meta.sizing_shift_bp,
-                baseline_ff=ffa,
-            )
+    chrx_dm_log_bf = _compute_chrx_dm_log_bf(
+        bufs, rt, pm, roles, ovr, min_mappability, ffa, ff_size
+    )
 
+    ch = _sca_channels(fetal_sex, ffy, ffy_se, chrx_ratio, pm, ff_size)
     sca_res, active_ff, active_ff_se, active_ff_source = _evaluate_sca_and_active_ff(
         fetal_sex,
         ffy,
@@ -500,13 +761,15 @@ def predict_prenatal(
         chrx_ratio,
         pm,
         ff_size=ff_size,
-        chrx_llr_fetal=chrx_llr_fetal,
+        chrx_dm_log_bf=chrx_dm_log_bf,
+        channels=ch,
     )
-    delta_x_val, sigma_x_val, sigma_y_val, sigma_ffa_val, sigma_size_val = (
-        _sca_channels(fetal_sex, ffy, ffy_se, chrx_ratio, pm, ff_size)
+    delta_x_val, sigma_x_val, sigma_y_val, sigma_ffa_val, sigma_size_val = ch
+    olm_norm = (
+        float(np.linalg.norm(np.asarray(pm.olm_weights, dtype=np.float64)))
+        if pm.olm_weights
+        else 0.0
     )
-    olm_w = np.asarray(pm.olm_weights, dtype=np.float64)
-    olm_norm = float(np.linalg.norm(olm_w)) if pm.olm_weights else 0.0
     twin_cls = classify_twin_pregnancy(
         fetal_sex=fetal_sex,
         chry_score=chry_score,
@@ -534,7 +797,7 @@ def predict_prenatal(
             None,
             chrx_ratio,
             pm,
-            chrx_llr_fetal=chrx_llr_fetal,
+            chrx_dm_log_bf=chrx_dm_log_bf,
         )
         sca_res = replace(
             sca_res,
@@ -542,13 +805,7 @@ def predict_prenatal(
             is_aneuploid=sca_2d.is_aneuploid,
             confidence=sca_2d.confidence,
         )
-    active_ff, active_ff_se, active_ff_source = (
-        twin_cls.active_ff,
-        twin_cls.active_ff_se,
-        twin_cls.active_ff_source,
-    )
-    effective_ff = _compute_effective_ff(active_ff, bufs, pm)
-    low_ff_warning = bool(active_ff < min_ff_warning)
+    low_ff_warning = bool(twin_cls.active_ff < min_ff_warning)
     warnings_list: list[str] = []
     if low_ff_warning:
         warnings_list.append(
@@ -556,15 +813,13 @@ def predict_prenatal(
         )
     if sca_res.is_aneuploid:
         warnings_list.append(f"sex chromosome aneuploidy detected: {sca_res.call}")
-    if not twins and twin_cls.gestation == "twin" and twin_cls.fetal_sexes is not None:
-        warnings_list.append(
-            f"suspected twin pregnancy detected: {''.join(twin_cls.fetal_sexes)}"
-        )
+    if not twins and twin_cls.twin.twin_probability > 0.80:
+        warnings_list.append("suspected_twin_discordance")
 
     return FetalFractionResult(
         fetal_sex=fetal_sex,
-        active_ff=active_ff,
-        active_ff_source=active_ff_source,
+        active_ff=twin_cls.active_ff,
+        active_ff_source=twin_cls.active_ff_source,
         ffy=ffy,
         ffx=ffx,
         ffa=ffa,
@@ -575,8 +830,13 @@ def predict_prenatal(
         ff_size=ff_size,
         low_ff_warning=low_ff_warning,
         warnings=tuple(warnings_list),
-        active_ff_se=active_ff_se,
-        effective_ff=effective_ff,
+        active_ff_se=twin_cls.active_ff_se,
+        effective_ff=_compute_effective_ff(twin_cls.active_ff, bufs, pm),
+        gestation=twin_cls.gestation,
+        fetal_sexes=twin_cls.fetal_sexes,
+        male_ff=twin_cls.male_ff,
+        female_ff=twin_cls.female_ff,
+        twin_confidence=twin_cls.twin_confidence,
         twin=twin_cls.twin,
     )
 
@@ -604,16 +864,18 @@ def normalize_prenatal_chry(
         return None
     ffy_ref, n_y, hit_y = msy.ffy_ref, msy.ffy_ref.num_rows, msy.ffy_align >= 0
 
-    bufs, bufs_5k = msy.sample, msy.sample_5k
+    bufs_5k = msy.sample_5k
     sample_chry_c = msy.sample_chry_counts
-    ovr = (sample_gc_override, sample_mappability_override, sample_n_mask_override)
+    ovr = SampleTrackOverrides(
+        sample_gc_override, None, sample_mappability_override, sample_n_mask_override
+    )
     e_b, n_auto_usable = _ensure_msy_exposure(msy, rt, ovr, min_mappability)
     clean_mask = np.zeros(n_y, dtype=np.bool_)
     clean_mask[msy.clean_idx] = True
 
     usable = (
         clean_mask
-        & (~msy.ref_ffy_masked)
+        & ~msy.ref_ffy_masked
         & hit_y
         & np.isfinite(e_b)
         & (e_b > 0.0)
@@ -642,26 +904,14 @@ def normalize_prenatal_chry(
         f_anchor, se_anchor = resolve_chry_anchor_ff(
             c_u, e_u, raw_bg_u, eta_u, kappa_cal, pm, prenatal_result
         )
-        if bufs.kappa_frag is None:
-            f_eff, bg_scale = f_anchor, 1.0
-        else:
-            mu_f, mu_m = resolve_fisher_moment_weights(bufs, pm)
-            is_fm = prenatal_result.fetal_sexes == ("F", "M")
-            f_tot = float(
-                np.clip(prenatal_result.active_ff if is_fm else f_anchor, 0.0, 1.0)
-            )
-            w_mix = (1.0 - f_tot) * mu_m + f_tot * mu_f
-            f_eff = max((f_anchor * mu_f / w_mix) if w_mix > 0.0 else f_anchor, 1e-4)
-            bg_scale = (mu_m / w_mix) if w_mix > 0.0 else 1.0
-
         sigma_f = math.sqrt(
             se_anchor**2
             + (max(f_anchor, 0.02) * min(float(pm.ffy_std) / 0.10, 0.12)) ** 2
         )
         baseline_log2_var = (sigma_f / (max(f_anchor, 0.02) * math.log(2.0))) ** 2
 
-        bg_counts_u = e_u * bg_scale * raw_bg_u
-        lam_u = bg_counts_u + e_u * eta_u * (0.5 * f_eff / kappa_cal)
+        bg_counts_u = e_u * raw_bg_u
+        lam_u = bg_counts_u + e_u * eta_u * (0.5 * f_anchor / kappa_cal)
         r_u = np.log2((c_u + 0.5) / (lam_u + 0.5)) - exact_poisson_log2_jensen_bias(
             lam_u
         )

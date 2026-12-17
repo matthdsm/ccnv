@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Final
+from dataclasses import dataclass, fields
+from typing import Final, Literal, overload
 
 import numpy as np
 import pyarrow as pa
@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from ccnv.features.binning import align_sample_to_grid_indices, compute_bin_exposure
 from ccnv.features.covariates import (
     decode_opt_sentinel_track,
+    fit_exogenous_expected_counts,
     mask_covariates,
     table_col_np,
 )
@@ -37,8 +38,10 @@ from ccnv.stats import (
     LN2_SQ,
     LOG_WAVE_CLIP,
     build_exogenous_covariate_basis,
+    compute_external_kish_loco_inflation,
     compute_kish_loco_inflation,
     estimate_superblock_scales,
+    evaluate_external_prototype_baseline,
     evaluate_loco_prototype_baseline,
     exact_poisson_log2_jensen_bias,
     exact_poisson_log_variance,
@@ -49,6 +52,11 @@ from ccnv.stats import (
     partition_contiguous_superblocks,
     project_huber_pca_wave,
 )
+from ccnv.stats.gonosome import summarize_prototype_donors
+from ccnv.stats.regression import (
+    ExogenousBasisParams,
+    evaluate_poisson_covariate_trends,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,14 +64,19 @@ _COARSE_MASK_BLOCK_BINS: Final[int] = 100
 _COARSE_BLOCK_Z_THRESHOLD: Final[float] = 3.5
 _TAU_MIN: Final[float] = 0.7
 _TAU_MAX: Final[float] = 2.5
+_BRANCH_2D_FIELDS: Final[frozenset[str]] = frozenset(
+    ("gc_quantiles", "pca_loadings", "proto_ids", "proto_weights")
+)
 
 __all__ = [
+    "AutosomalAnchorState",
     "BranchModel",
     "BranchNormalizationResult",
     "align_reference_unmasked_bins",
     "apply_lower_tail_deviance_floor",
     "build_branch_model_from_tables",
     "estimate_adjacent_dispersion_tau",
+    "fit_exogenous_expected_counts",
     "normalize_branch",
     "normalize_sample_branch",
     "shrink_kish_kappa",
@@ -91,12 +104,8 @@ def shrink_kish_kappa(
         else np.asarray(eligible_mask, dtype=np.bool_)
     )
     elig_kap = mask & np.isfinite(counts_arr) & (counts_arr >= 5.0)
-    if np.any(elig_kap):
-        kap_prior = float(np.median(kap_clean[elig_kap]))
-    elif np.any(mask):
-        kap_prior = float(np.median(kap_clean[mask]))
-    else:
-        kap_prior = 1.0
+    kap_ref = elig_kap if np.any(elig_kap) else mask
+    kap_prior = float(np.median(kap_clean[kap_ref])) if np.any(kap_ref) else 1.0
     n_eff = np.where(np.isfinite(counts_arr), np.maximum(counts_arr, 0.0), 0.0)
     return (n_eff * kap_clean + 10.0 * kap_prior) / (n_eff + 10.0)
 
@@ -155,29 +164,20 @@ class BranchModel:
     bin_size: int | None = None
     is_flat: bool = False
     kappa_frag: NDArray[np.float32] | None = None
+    mapq_sum: NDArray[np.uint32] | None = None
+    sample_mean_mapq: NDArray[np.float32] | None = None
+    ref_mean_mapq: NDArray[np.float32] | None = None
 
     def __post_init__(self) -> None:
-        """Enforce Schema v2.0.0 full-length per-bin array invariants."""
+        """Enforce Schema v3.0.0 full-length per-bin array invariants."""
         n_bins = len(self.contigs)
-        for name in (
-            "starts",
-            "ends",
-            "counts",
-            "masked",
-            "pca_mean",
-            "mean_distance",
-            "null_mean",
-            "bio_dispersion",
-            "gc",
-            "mappability",
-            "ref_frag_len",
-            "ref_ep_rate",
-            "kappa_frag",
-        ):
-            arr = getattr(self, name)
-            if arr is not None and arr.shape != (n_bins,):
+        for fld in fields(self):
+            if fld.name in _BRANCH_2D_FIELDS:
+                continue
+            arr = getattr(self, fld.name)
+            if isinstance(arr, np.ndarray) and arr.shape != (n_bins,):
                 raise PredictError(
-                    f"BranchModel.{name} shape {arr.shape} != ({n_bins},)"
+                    f"BranchModel.{fld.name} shape {arr.shape} != ({n_bins},)"
                 )
         if self.gc_quantiles is not None and self.gc_quantiles.shape != (
             n_bins,
@@ -202,8 +202,24 @@ class BranchModel:
 
 
 @dataclass(frozen=True, slots=True)
+class AutosomalAnchorState:
+    """Compact fitted autosomal normalization state transferred to anchored sex branches."""
+
+    basis_params: ExogenousBasisParams
+    intercept_auto: float
+    beta_auto: NDArray[np.float64]
+    s_auto: float
+    eta_scores_auto: NDArray[np.float64]
+    proto_med_auto: NDArray[np.float64]
+    proto_cnt_auto: NDArray[np.int64]
+    b_mode_auto: float
+    hsm_shift_auto: float
+    tau_sample_auto: float
+
+
+@dataclass(frozen=True, slots=True)
 class BranchNormalizationResult:
-    """Full per-bin output of zero-inclusive v2 branch normalization."""
+    """Full per-bin output of zero-inclusive branch normalization."""
 
     counts: NDArray[np.float64]
     expected_counts: NDArray[np.float64]
@@ -213,10 +229,7 @@ class BranchNormalizationResult:
     weights: NDArray[np.float64]
     usable: NDArray[np.bool_]
     reference_sizes: NDArray[np.int64]
-
-
-_col_np = table_col_np
-_opt_sentinel_track = decode_opt_sentinel_track
+    anchor: AutosomalAnchorState | None = None
 
 
 def align_reference_unmasked_bins(
@@ -227,9 +240,9 @@ def align_reference_unmasked_bins(
     if reference.num_rows == 0:
         return unmasked_sample
     ref_c = decode_dictionary_contigs(reference.column("contig"))
-    ref_s = _col_np(reference, "start", np.int64)
-    ref_e = _col_np(reference, "end", np.int64)
-    ref_unmasked = ~_col_np(reference, "masked", np.bool_)
+    ref_s = table_col_np(reference, "start", np.int64)
+    ref_e = table_col_np(reference, "end", np.int64)
+    ref_unmasked = ~table_col_np(reference, "masked", np.bool_)
     s_idx = align_sample_to_grid_indices(sample.meta, ref_c, ref_s, ref_e)
     hit = (s_idx >= 0) & ref_unmasked
     if np.any(hit):
@@ -254,12 +267,15 @@ def build_branch_model_from_tables(
 
         n_bins = sub.num_rows
         contigs = decode_dictionary_contigs(sub.column("contig"))
-        starts, ends = _col_np(sub, "start", np.int64), _col_np(sub, "end", np.int64)
-        masked = _col_np(sub, "masked", np.bool_)
-        pca_mean = _col_np(sub, "pca_mean", np.float64)
-        mean_distance = _col_np(sub, "mean_distance", np.float32)
-        null_mean = _col_np(sub, "null_mean", np.float64)
-        bio_dispersion = np.maximum(_col_np(sub, "bio_dispersion", np.float64), 0.0)
+        starts = table_col_np(sub, "start", np.int64)
+        ends = table_col_np(sub, "end", np.int64)
+        masked = table_col_np(sub, "masked", np.bool_)
+        pca_mean = table_col_np(sub, "pca_mean", np.float64)
+        mean_distance = table_col_np(sub, "mean_distance", np.float32)
+        null_mean = table_col_np(sub, "null_mean", np.float64)
+        bio_dispersion = np.maximum(
+            table_col_np(sub, "bio_dispersion", np.float64), 0.0
+        )
 
         ld_col = sub.column("pca_loadings").combine_chunks()
         if not isinstance(ld_col.type, pa.FixedSizeListType):
@@ -287,10 +303,11 @@ def build_branch_model_from_tables(
         proto_weights = fixed_size_list_to_numpy(
             sub.column("proto_weights"), NUM_PROTOTYPES_PER_BIN, np.float16
         )
-        gc = _opt_sentinel_track(sub, "gc", np.float64)
-        mappability = _opt_sentinel_track(sub, "mappability", np.float64)
-        ref_frag_len = _opt_sentinel_track(sub, "ref_frag_len", np.float32)
-        ref_ep_rate = _opt_sentinel_track(sub, "ref_ep_rate", np.float32)
+        gc = decode_opt_sentinel_track(sub, "gc", np.float64)
+        mappability = decode_opt_sentinel_track(sub, "mappability", np.float64)
+        ref_frag_len = decode_opt_sentinel_track(sub, "ref_frag_len", np.float32)
+        ref_ep_rate = decode_opt_sentinel_track(sub, "ref_ep_rate", np.float32)
+        ref_mean_mapq = decode_opt_sentinel_track(sub, "ref_mean_mapq", np.float32)
 
         gc_q_col = sub.column("gc_quantiles").combine_chunks()
         gc_quantiles: NDArray[np.float32] | None = None
@@ -309,24 +326,28 @@ def build_branch_model_from_tables(
         )
         counts = np.asarray(sample.count, dtype=np.float64)[s_idx]
         kappa_frag = sample.kappa_frag[s_idx] if sample.kappa_frag is not None else None
+        mapq_sum = sample.mapq_sum[s_idx] if sample.mapq_sum is not None else None
+        sample_mean_mapq = (
+            sample.mean_mapq[s_idx] if sample.mean_mapq is not None else None
+        )
     else:
         counts = np.zeros(starts.size, dtype=np.float64)
-        kappa_frag = None
+        kappa_frag = mapq_sum = sample_mean_mapq = None
 
     return BranchModel(
-        branch=branch,
-        contigs=contigs,
-        starts=starts,
-        ends=ends,
-        counts=counts,
-        masked=masked,
-        pca_mean=pca_mean,
-        pca_loadings=pca_loadings,
-        proto_ids=proto_ids,
-        proto_weights=proto_weights,
-        mean_distance=mean_distance,
-        null_mean=null_mean,
-        bio_dispersion=bio_dispersion,
+        branch,
+        contigs,
+        starts,
+        ends,
+        counts,
+        masked,
+        pca_mean,
+        pca_loadings,
+        proto_ids,
+        proto_weights,
+        mean_distance,
+        null_mean,
+        bio_dispersion,
         gc=gc,
         mappability=mappability,
         gc_quantiles=gc_quantiles,
@@ -335,6 +356,9 @@ def build_branch_model_from_tables(
         bin_size=meta.bin_size,
         is_flat=meta.flat,
         kappa_frag=kappa_frag,
+        mapq_sum=mapq_sum,
+        sample_mean_mapq=sample_mean_mapq,
+        ref_mean_mapq=ref_mean_mapq,
     )
 
 
@@ -345,6 +369,39 @@ def _infer_bin_size(model: BranchModel) -> int:
     return int(np.max(spans)) if spans.size > 0 else 5000
 
 
+def _compute_mapq_precision_weights(
+    counts: NDArray[np.float64],
+    mapq_sum: NDArray[np.uint32] | None,
+    ref_mean_mapq: NDArray[np.float32] | None,
+    sample_mean_mapq: NDArray[np.float32] | None = None,
+) -> NDArray[np.float64]:
+    q_bar = np.full(int(counts.size), 60.0, dtype=np.float64)
+    if ref_mean_mapq is not None:
+        ref_q = np.asarray(ref_mean_mapq, dtype=np.float64)
+        q_bar = np.where(np.isfinite(ref_q) & (ref_q >= 0.0), ref_q, q_bar)
+    if sample_mean_mapq is not None:
+        sq = np.asarray(sample_mean_mapq, dtype=np.float64)
+        q_bar = np.where(np.isfinite(sq) & (sq >= 0.0), sq, q_bar)
+    elif mapq_sum is not None:
+        mq = np.asarray(mapq_sum, dtype=np.float64)
+        if float(np.sum(np.where(np.isfinite(mq) & (mq > 0.0), mq, 0.0))) > 0.0:
+            pos = np.isfinite(counts) & (counts > 0.0) & np.isfinite(mq) & (mq >= 0.0)
+            q_bar = np.where(pos, mq / np.where(pos, counts, 1.0), q_bar)
+    return np.square(np.clip(q_bar / 30.0, 0.25, 1.0))
+
+
+@dataclass(frozen=True, slots=True)
+class _ExpectedProjection:
+    hat_lambda: NDArray[np.float64]
+    usable: NDArray[np.bool_]
+    design_u: NDArray[np.float64]
+    basis_params: ExogenousBasisParams
+    intercept: float
+    beta: NDArray[np.float64]
+    scale: float
+    eta_scores: NDArray[np.float64]
+
+
 def _project_expected_counts(
     counts: NDArray[np.float64],
     exposure: NDArray[np.floating],
@@ -352,23 +409,18 @@ def _project_expected_counts(
     contig_ids: NDArray[np.int64],
     *,
     fit_mask: NDArray[np.bool_] | None = None,
-    precomputed_design: NDArray[np.float64] | None = None,
+    cached: tuple[NDArray[np.float64], ExogenousBasisParams] | None = None,
     gc_override: NDArray[np.floating] | None = None,
     gc_quantiles_override: NDArray[np.float32] | None = None,
     mappability_override: NDArray[np.floating] | None = None,
     n_mask_override: NDArray[np.bool_] | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
-) -> tuple[
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.bool_],
-    NDArray[np.float64],
-]:
-    """Fit exogenous Poisson covariate trend, super-block scale, and Huber PCA wave."""
+    anchor: AutosomalAnchorState | None = None,
+) -> _ExpectedProjection:
+    """Fit or anchor-project exogenous Poisson trend, super-block scale, and PCA wave."""
     n_bins = int(counts.size)
     unmasked = ~np.asarray(model.masked, dtype=np.bool_)
     mu_full = np.asarray(model.pca_mean, dtype=np.float64)
-
     gc = model.gc if gc_override is None else gc_override
     gc_q = (
         gc_quantiles_override
@@ -384,16 +436,68 @@ def _project_expected_counts(
         min_mappability=min_mappability,
     )
     active_cov = cov_usable & np.isfinite(counts) & (counts >= 0.0)
+    eff_exp = np.asarray(exposure, dtype=np.float64) * np.where(
+        mu_full > 0.0, mu_full, 1.0
+    )
+    u_idx = np.flatnonzero(unmasked)
+    ld_raw = np.asarray(model.pca_loadings, dtype=np.float64)
+
+    if anchor is not None:
+        hat_lambda = np.zeros(n_bins, dtype=np.float64)
+        design_sex = np.empty((0, anchor.basis_params.n_features), dtype=np.float64)
+        if np.any(active_cov):
+            design_sex = anchor.basis_params.transform(
+                active_cov,
+                gc=gc,
+                gc_quantiles=gc_q,
+                mappability=map_,
+                ref_frag_len=model.ref_frag_len,
+                ref_ep_rate=model.ref_ep_rate,
+            )
+            t_mu = evaluate_poisson_covariate_trends(
+                eff_exp, active_cov, design_sex, anchor.intercept_auto, anchor.beta_auto
+            )
+            e0 = np.zeros(n_bins, dtype=np.float64)
+            e0[active_cov] = np.maximum(anchor.s_auto * t_mu[active_cov], 1e-12)
+            hat_lambda = e0.copy()
+            k_common = min(int(ld_raw.shape[0]), int(anchor.eta_scores_auto.size))
+            if k_common > 0 and u_idx.size > 0:
+                v_u = np.where(
+                    np.isfinite(ld_raw[:k_common, u_idx]), ld_raw[:k_common, u_idx], 0.0
+                )
+                act_in_u = active_cov[u_idx] & (e0[u_idx] > 0.0)
+                ew = np.sqrt(e0[u_idx] + 0.5)
+                wave = v_u.T @ anchor.eta_scores_auto[:k_common]
+                eta_u = np.clip(
+                    np.where(
+                        act_in_u & (ew > 0.0), wave / np.where(ew > 0.0, ew, 1.0), 0.0
+                    ),
+                    -LOG_WAVE_CLIP,
+                    LOG_WAVE_CLIP,
+                )
+                hat_lambda[u_idx] = np.where(
+                    act_in_u, np.maximum(e0[u_idx] * np.exp(eta_u), 1e-12), 0.0
+                )
+        return _ExpectedProjection(
+            hat_lambda,
+            active_cov & np.isfinite(hat_lambda) & (hat_lambda > 0.0),
+            design_sex,
+            anchor.basis_params,
+            anchor.intercept_auto,
+            anchor.beta_auto,
+            anchor.s_auto,
+            anchor.eta_scores_auto,
+        )
+
     if float(np.sum(counts[active_cov])) <= 0.0:
         raise PredictError(
             f"branch {model.branch!r} has zero sample coverage on usable bins"
         )
-
     bin_size = _infer_bin_size(model)
-    design_u = (
-        precomputed_design
-        if precomputed_design is not None
-        else build_exogenous_covariate_basis(
+    if cached is not None:
+        design_u, basis_params = cached
+    else:
+        design_u, basis_params = build_exogenous_covariate_basis(
             active_cov,
             bin_size=bin_size,
             gc=gc,
@@ -401,20 +505,18 @@ def _project_expected_counts(
             mappability=map_,
             ref_frag_len=model.ref_frag_len,
             ref_ep_rate=model.ref_ep_rate,
+            return_params=True,
         )
-    )
-    eff_exp = np.asarray(exposure, dtype=np.float64) * np.where(
-        mu_full > 0.0, mu_full, 1.0
-    )
-    t_mu = fit_poisson_covariate_trends(
+    t_mu_2d, intercepts, coefs = fit_poisson_covariate_trends(
         counts,
         np.array([1.0], dtype=np.float64),
         eff_exp,
         active_cov,
         design_u,
         fit_mask=fit_mask,
-    )[:, 0].astype(np.float64)
-
+        return_coefs=True,
+    )
+    t_mu = t_mu_2d[:, 0].astype(np.float64)
     fit_cov = (
         active_cov & np.asarray(fit_mask, dtype=np.bool_)
         if fit_mask is not None
@@ -422,7 +524,6 @@ def _project_expected_counts(
     )
     if float(np.sum(counts[fit_cov])) <= 0.0:
         fit_cov = active_cov
-
     s_test = float(
         estimate_superblock_scales(
             counts, contig_ids, usable=fit_cov, bin_size=bin_size, reference=t_mu
@@ -432,8 +533,7 @@ def _project_expected_counts(
     e0[active_cov] = np.maximum(s_test * t_mu[active_cov], 1e-12)
     hat_lambda = e0.copy()
 
-    u_idx = np.flatnonzero(unmasked)
-    ld_raw = np.asarray(model.pca_loadings, dtype=np.float64)
+    eta_scores = np.zeros(ld_raw.shape[0], dtype=np.float64)
     if ld_raw.shape[0] > 0 and u_idx.size > 0:
         v_u = ld_raw[:, u_idx]
         act_in_u = active_cov[u_idx] & (e0[u_idx] > 0.0)
@@ -442,9 +542,8 @@ def _project_expected_counts(
             fit_in_u = act_in_u
         if int(np.count_nonzero(fit_in_u)) >= 2:
             fit_u = u_idx[fit_in_u]
-            y_fit = np.log((counts[fit_u] + 0.5) / (e0[fit_u] + 0.5))
-            _, eta_u = project_huber_pca_wave(
-                y_fit,
+            eta_scores, eta_u = project_huber_pca_wave(
+                np.log((counts[fit_u] + 0.5) / (e0[fit_u] + 0.5)),
                 v_u[:, fit_in_u],
                 whitening_scale=np.sqrt(e0[fit_u] + 0.5),
                 eval_loadings=v_u,
@@ -454,9 +553,16 @@ def _project_expected_counts(
             hat_lambda[u_idx] = np.where(
                 act_in_u, np.maximum(e0[u_idx] * np.exp(eta_u), 1e-12), 0.0
             )
-
-    usable = active_cov & np.isfinite(hat_lambda) & (hat_lambda > 0.0)
-    return e0, hat_lambda, usable, design_u
+    return _ExpectedProjection(
+        hat_lambda,
+        active_cov & np.isfinite(hat_lambda) & (hat_lambda > 0.0),
+        design_u,
+        basis_params,
+        float(intercepts[0]),
+        np.asarray(coefs[:, 0], dtype=np.float64),
+        s_test,
+        eta_scores,
+    )
 
 
 def _calibrated_loco_baseline(
@@ -465,41 +571,39 @@ def _calibrated_loco_baseline(
     c_ids_u: NDArray[np.int64],
     pids_u: NDArray[np.uint16],
     pw_u: NDArray[np.float16],
-) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+) -> tuple[NDArray[np.float64], NDArray[np.int64], float]:
     """Evaluate LOCO prototype baseline and center its mode to 1.0 across donors."""
     baselines, sup_u = evaluate_loco_prototype_baseline(
         np.where(donor_elig, q_u, np.nan), c_ids_u, pids_u, pw_u
     )
+    b_mode = 1.0
     b_pos = donor_elig & np.isfinite(baselines) & (baselines > 0.0)
     if q_u.size >= 20 and int(np.count_nonzero(b_pos)) >= 8:
-        b_mode = half_sample_mode(baselines[b_pos])
-        if b_mode > 0.0:
+        cand_mode = half_sample_mode(baselines[b_pos])
+        if cand_mode > 0.0:
+            b_mode = float(cand_mode)
             baselines = baselines / b_mode
-    return baselines, sup_u
+    return baselines, sup_u, b_mode
 
 
 def _evaluate_loco_scores(
     c_u: NDArray[np.float64],
     lam_u: NDArray[np.float64],
     b_cal: NDArray[np.float64],
-    sup_u: NDArray[np.int64],
     ok_u: NDArray[np.bool_],
-    donor_elig: NDArray[np.bool_],
-    c_ids_u: NDArray[np.int64],
-    pids_u: NDArray[np.uint16],
-    pw_u: NDArray[np.float16],
+    f_loco_u: NDArray[np.float64],
     kap_u: NDArray[np.float64],
     phi_u: NDArray[np.float64],
+    w_mapq_u: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """Evaluate effective expected counts, Jensen-debiased log2 ratios, and exact variances on ``ok_u``."""
+    """Evaluate effective expected counts, Jensen-debiased log2 ratios, and MAPQ-weighted variances."""
     eff_lam_v = lam_u[ok_u] * b_cal[ok_u]
     r_raw_v = np.log2(
         (c_u[ok_u] + 0.5) / (eff_lam_v + 0.5)
     ) - exact_poisson_log2_jensen_bias(eff_lam_v)
-    f_loco_u = compute_kish_loco_inflation(
-        c_ids_u, pids_u, pw_u, sup_u, eligible=donor_elig
-    )
-    shot_var_v = kap_u[ok_u] * exact_poisson_log_variance(eff_lam_v) / LN2_SQ
+    shot_var_v = (
+        kap_u[ok_u] * exact_poisson_log_variance(eff_lam_v) / LN2_SQ
+    ) / w_mapq_u[ok_u]
     sig0_sq_v = np.maximum((shot_var_v + phi_u[ok_u] / LN2_SQ) * f_loco_u[ok_u], 1e-12)
     return eff_lam_v, r_raw_v, sig0_sq_v
 
@@ -520,14 +624,8 @@ def apply_lower_tail_deviance_floor(
     lower = (counts < expected) & (expected > 0.0)
     if np.any(lower):
         c_pos = np.maximum(counts, 1e-12)
-        dev_sq = np.maximum(
-            2.0
-            * (
-                np.where(counts > 0.0, counts * np.log(c_pos / expected), 0.0)
-                - (counts - expected)
-            ),
-            1e-12,
-        )
+        term = np.where(counts > 0.0, counts * np.log(c_pos / expected), 0.0)
+        dev_sq = np.maximum(2.0 * (term - (counts - expected)), 1e-12)
         sig_dev = tau * np.sqrt(kappa) * np.abs(ratios) / np.sqrt(dev_sq)
         shot_sd = np.maximum(tau * np.sqrt(shot_pos), sig_dev)
         sig_lower = np.hypot(tau * np.sqrt(bio_pos), shot_sd)
@@ -560,14 +658,17 @@ def normalize_sample_branch(
     *,
     mask_repeats: int = 3,
     kappa_frag: NDArray[np.float32] | None = None,
+    mapq_sum: NDArray[np.uint32] | None = None,
+    sample_mean_mapq: NDArray[np.float32] | None = None,
     min_reference_bins: int = 1,
     gc_override: NDArray[np.floating] | None = None,
     gc_quantiles_override: NDArray[np.float32] | None = None,
     mappability_override: NDArray[np.floating] | None = None,
     n_mask_override: NDArray[np.bool_] | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
+    anchor: AutosomalAnchorState | None = None,
 ) -> BranchNormalizationResult:
-    """Run zero-inclusive v2 normalization, coarse CNV donor masking, HSM, and variance synthesis."""
+    """Run zero-inclusive branch normalization, autosomal anchoring, MAPQ weighting, and variance synthesis."""
     counts_arr = np.asarray(counts, dtype=np.float64)
     exp_arr = np.asarray(exposure, dtype=np.float64)
     n_bins = len(model.contigs)
@@ -581,169 +682,212 @@ def normalize_sample_branch(
     contig_str = np.asarray(model.contigs, dtype=str)
     _, contig_ids_full = np.unique(contig_str, return_inverse=True)
 
-    _, hat_lambda, usable_pre, design_u = _project_expected_counts(
-        counts_arr,
-        exp_arr,
-        model,
-        contig_ids_full,
-        gc_override=gc_override,
-        gc_quantiles_override=gc_quantiles_override,
-        mappability_override=mappability_override,
-        n_mask_override=n_mask_override,
-        min_mappability=min_mappability,
+    eff_mapq = mapq_sum if mapq_sum is not None else model.mapq_sum
+    use_model_mq = mapq_sum is None or mapq_sum is model.mapq_sum
+    eff_sample_mq = (
+        sample_mean_mapq
+        if sample_mean_mapq is not None
+        else (model.sample_mean_mapq if use_model_mq else None)
     )
-
+    w_mapq_full = _compute_mapq_precision_weights(
+        counts_arr, eff_mapq, model.ref_mean_mapq, eff_sample_mq
+    )
     eff_kappa = kappa_frag if kappa_frag is not None else model.kappa_frag
     kappa_full = shrink_kish_kappa(counts_arr, eff_kappa, eligible_mask=unmasked)
-
     reference_sizes = np.zeros(n_bins, dtype=np.int64)
     u_idx = np.flatnonzero(unmasked)
     u_count = int(u_idx.size)
     if u_count == 0:
-        return _empty_norm_result(counts_arr, bio_disp_full, reference_sizes)
+        return _empty_norm_result(
+            counts_arr * w_mapq_full, bio_disp_full, reference_sizes
+        )
 
     c_ids_u = contig_ids_full[u_idx]
     pids_u, pw_u = model.proto_ids[u_idx], model.proto_weights[u_idx]
-    c_u, lam_u = counts_arr[u_idx], hat_lambda[u_idx]
-    phi_u, kap_u, mu0_u = bio_disp_full[u_idx], kappa_full[u_idx], null_mean_full[u_idx]
-    pre_u = usable_pre[u_idx]
-    q_u = np.where(pre_u, (c_u + 0.5) / (lam_u + 0.5), np.nan)
-
-    mask_block_len = (
-        min(_COARSE_MASK_BLOCK_BINS, max(4, u_count // 16)) if u_count >= 16 else 1
+    c_u, phi_u = counts_arr[u_idx], bio_disp_full[u_idx]
+    kap_u, mu0_u, w_mapq_u = (
+        kappa_full[u_idx],
+        null_mean_full[u_idx],
+        w_mapq_full[u_idx],
     )
-    coarse_starts, coarse_ends = partition_contiguous_superblocks(
-        c_ids_u, block_bins=mask_block_len
-    )
-    donor_elig = pre_u.copy()
-    b_cal, sup_u = _calibrated_loco_baseline(q_u, donor_elig, c_ids_u, pids_u, pw_u)
 
-    n_iters = max(1, mask_repeats)
-    for it_idx in range(n_iters):
-        ok_iter = (
-            pre_u & (sup_u >= min_reference_bins) & np.isfinite(b_cal) & (b_cal > 0.0)
-        )
-        if not np.any(ok_iter):
-            break
-        _, r_raw_it, sig0_sq_it = _evaluate_loco_scores(
-            c_u,
-            lam_u,
-            b_cal,
-            sup_u,
-            ok_iter,
-            donor_elig,
-            c_ids_u,
-            pids_u,
-            pw_u,
-            kap_u,
-            phi_u,
-        )
-        prelim_shift = half_sample_mode(r_raw_it)
-        z_u = np.zeros(u_count, dtype=np.float64)
-        z_u[ok_iter] = (r_raw_it - prelim_shift - mu0_u[ok_iter]) / np.sqrt(sig0_sq_it)
-
-        new_elig = pre_u.copy()
-        n_blk = np.add.reduceat(ok_iter.astype(np.int64), coarse_starts)
-        sum_z_blk = np.add.reduceat(z_u, coarse_starts)
-        for b_idx in np.flatnonzero(
-            (n_blk > 0)
-            & (np.abs(sum_z_blk) > _COARSE_BLOCK_Z_THRESHOLD * np.sqrt(n_blk))
-        ):
-            new_elig[coarse_starts[b_idx] : coarse_ends[b_idx]] = False
-
-        logger.debug(
-            "branch %s within-sample iteration %d/%d: %d eligible bins",
-            model.branch,
-            it_idx + 1,
-            n_iters,
-            int(np.count_nonzero(new_elig)),
-        )
-        if int(np.count_nonzero(new_elig)) < max(
-            min_reference_bins, 2
-        ) or np.array_equal(new_elig, donor_elig):
-            break
-        _, cand_sup = _calibrated_loco_baseline(q_u, new_elig, c_ids_u, pids_u, pw_u)
-        if int(np.count_nonzero(pre_u & (cand_sup >= min_reference_bins))) < int(
-            np.count_nonzero(ok_iter)
-        ):
-            break
-        donor_elig = new_elig
-        donor_full = np.zeros(n_bins, dtype=np.bool_)
-        donor_full[u_idx] = donor_elig
-        _, hat_lambda, usable_pre, _ = _project_expected_counts(
+    def _project(
+        fit_mask: NDArray[np.bool_] | None = None,
+        cached: tuple[NDArray[np.float64], ExogenousBasisParams] | None = None,
+        ext_anchor: AutosomalAnchorState | None = None,
+    ) -> _ExpectedProjection:
+        return _project_expected_counts(
             counts_arr,
             exp_arr,
             model,
             contig_ids_full,
-            fit_mask=donor_full,
-            precomputed_design=design_u,
+            fit_mask=fit_mask,
+            cached=cached,
             gc_override=gc_override,
             gc_quantiles_override=gc_quantiles_override,
             mappability_override=mappability_override,
             n_mask_override=n_mask_override,
             min_mappability=min_mappability,
+            anchor=ext_anchor,
         )
-        lam_u, pre_u = hat_lambda[u_idx], usable_pre[u_idx]
+
+    proj = _project(ext_anchor=anchor)
+    lam_u, pre_u = proj.hat_lambda[u_idx], proj.usable[u_idx]
+
+    out_anchor: AutosomalAnchorState | None = None
+    if anchor is not None:
+        pos_med = anchor.proto_med_auto[
+            np.isfinite(anchor.proto_med_auto)
+            & (anchor.proto_med_auto > 0.0)
+            & (anchor.proto_cnt_auto > 0)
+        ]
+        raw_b = evaluate_external_prototype_baseline(
+            anchor.proto_med_auto,
+            pids_u,
+            pw_u,
+            proto_cnt_auto=anchor.proto_cnt_auto,
+            fallback_median=float(np.median(pos_med)) if pos_med.size > 0 else 1.0,
+        )
+        b_cal = raw_b / anchor.b_mode_auto if anchor.b_mode_auto > 0.0 else raw_b
+        f_final, sup_u = compute_external_kish_loco_inflation(
+            anchor.proto_cnt_auto, pids_u, pw_u, return_support=True
+        )
+    else:
         q_u = np.where(pre_u, (c_u + 0.5) / (lam_u + 0.5), np.nan)
-        b_cal, sup_u = _calibrated_loco_baseline(q_u, donor_elig, c_ids_u, pids_u, pw_u)
+        mask_block_len = (
+            min(_COARSE_MASK_BLOCK_BINS, max(4, u_count // 16)) if u_count >= 16 else 1
+        )
+        coarse_starts, coarse_ends = partition_contiguous_superblocks(
+            c_ids_u, block_bins=mask_block_len
+        )
+        donor_elig = pre_u.copy()
+        b_cal, sup_u, b_mode_auto = _calibrated_loco_baseline(
+            q_u, donor_elig, c_ids_u, pids_u, pw_u
+        )
+        cached_basis = (proj.design_u, proj.basis_params)
+        n_iters = max(1, mask_repeats)
+        for it_idx in range(n_iters):
+            ok_iter = (
+                pre_u
+                & (sup_u >= min_reference_bins)
+                & np.isfinite(b_cal)
+                & (b_cal > 0.0)
+            )
+            n_ok = int(np.count_nonzero(ok_iter))
+            if n_ok == 0:
+                break
+            f_it = compute_kish_loco_inflation(
+                c_ids_u, pids_u, pw_u, sup_u, eligible=donor_elig
+            )
+            _, r_raw_it, sig0_sq_it = _evaluate_loco_scores(
+                c_u, lam_u, b_cal, ok_iter, f_it, kap_u, phi_u, w_mapq_u
+            )
+            z_u = np.zeros(u_count, dtype=np.float64)
+            z_u[ok_iter] = (
+                r_raw_it - half_sample_mode(r_raw_it) - mu0_u[ok_iter]
+            ) / np.sqrt(sig0_sq_it)
+            new_elig = pre_u.copy()
+            n_blk = np.add.reduceat(ok_iter.astype(np.int64), coarse_starts)
+            sum_z_blk = np.add.reduceat(z_u, coarse_starts)
+            bad_blks = (n_blk > 0) & (
+                np.abs(sum_z_blk) > _COARSE_BLOCK_Z_THRESHOLD * np.sqrt(n_blk)
+            )
+            for b_idx in np.flatnonzero(bad_blks):
+                new_elig[coarse_starts[b_idx] : coarse_ends[b_idx]] = False
+            n_new = int(np.count_nonzero(new_elig))
+            logger.debug(
+                "branch %s within-sample iteration %d/%d: %d eligible bins",
+                model.branch,
+                it_idx + 1,
+                n_iters,
+                n_new,
+            )
+            if n_new < max(min_reference_bins, 2) or np.array_equal(
+                new_elig, donor_elig
+            ):
+                break
+            _, cand_sup, _ = _calibrated_loco_baseline(
+                q_u, new_elig, c_ids_u, pids_u, pw_u
+            )
+            if int(np.count_nonzero(pre_u & (cand_sup >= min_reference_bins))) < n_ok:
+                break
+            donor_elig = new_elig
+            donor_full = np.zeros(n_bins, dtype=np.bool_)
+            donor_full[u_idx] = donor_elig
+            proj = _project(fit_mask=donor_full, cached=cached_basis)
+            lam_u, pre_u = proj.hat_lambda[u_idx], proj.usable[u_idx]
+            q_u = np.where(pre_u, (c_u + 0.5) / (lam_u + 0.5), np.nan)
+            b_cal, sup_u, b_mode_auto = _calibrated_loco_baseline(
+                q_u, donor_elig, c_ids_u, pids_u, pw_u
+            )
+        f_final = compute_kish_loco_inflation(
+            c_ids_u, pids_u, pw_u, sup_u, eligible=donor_elig
+        )
 
     reference_sizes[u_idx] = sup_u
     valid_u = pre_u & (sup_u >= min_reference_bins) & np.isfinite(b_cal) & (b_cal > 0.0)
     if not np.any(valid_u):
-        return _empty_norm_result(counts_arr, bio_disp_full, reference_sizes)
-
+        return _empty_norm_result(
+            counts_arr * w_mapq_full, bio_disp_full, reference_sizes
+        )
     eff_lam_v, r_raw_v, sig0_sq_v = _evaluate_loco_scores(
-        c_u,
-        lam_u,
-        b_cal,
-        sup_u,
-        valid_u,
-        donor_elig,
-        c_ids_u,
-        pids_u,
-        pw_u,
-        kap_u,
-        phi_u,
+        c_u, lam_u, b_cal, valid_u, f_final, kap_u, phi_u, w_mapq_u
     )
-    r_raw_u = np.zeros(u_count, dtype=np.float64)
-    w0_u = np.zeros(u_count, dtype=np.float64)
-    r_raw_u[valid_u], w0_u[valid_u] = r_raw_v, 1.0 / sig0_sq_v
+    valid_global = u_idx[valid_u]
+    if anchor is not None:
+        hsm_shift, tau_sample = anchor.hsm_shift_auto, anchor.tau_sample_auto
+    else:
+        r_raw_u = np.zeros(u_count, dtype=np.float64)
+        w0_u = np.zeros(u_count, dtype=np.float64)
+        r_raw_u[valid_u], w0_u[valid_u] = r_raw_v, 1.0 / sig0_sq_v
+        hsm_block_len = min(50, max(12, u_count // 48)) if u_count >= 24 else 1
+        hsm_starts, _ = partition_contiguous_superblocks(
+            c_ids_u, block_bins=hsm_block_len
+        )
+        w_blk = np.add.reduceat(w0_u, hsm_starts)
+        r_w_blk = np.add.reduceat(w0_u * r_raw_u, hsm_starts)
+        pos_blk = w_blk > 0.0
+        hsm_shift = (
+            hsm_biweight_mode(r_w_blk[pos_blk] / w_blk[pos_blk], w_blk[pos_blk])
+            if np.any(pos_blk)
+            else 0.0
+        )
+        tau_sample = estimate_adjacent_dispersion_tau(
+            valid_global,
+            contig_str[valid_global],
+            r_raw_v - hsm_shift - null_mean_full[valid_global],
+            sig0_sq_v,
+            tau_min=_TAU_MIN,
+            tau_max=_TAU_MAX,
+        )
+        proto_med_auto, proto_cnt_auto = summarize_prototype_donors(
+            q_u, pids_u, eligible=donor_elig
+        )
+        out_anchor = AutosomalAnchorState(
+            proj.basis_params,
+            proj.intercept,
+            proj.beta,
+            proj.scale,
+            proj.eta_scores,
+            proto_med_auto,
+            proto_cnt_auto,
+            b_mode_auto,
+            float(hsm_shift),
+            float(tau_sample),
+        )
 
-    hsm_block_len = min(50, max(12, u_count // 48)) if u_count >= 24 else 1
-    hsm_starts, _ = partition_contiguous_superblocks(c_ids_u, block_bins=hsm_block_len)
-    w_blk = np.add.reduceat(w0_u, hsm_starts)
-    r_w_blk = np.add.reduceat(w0_u * r_raw_u, hsm_starts)
-    pos_blk = w_blk > 0.0
-    hsm_shift = (
-        hsm_biweight_mode(r_w_blk[pos_blk] / w_blk[pos_blk], w_blk[pos_blk])
-        if np.any(pos_blk)
-        else 0.0
-    )
     r_tilde_v = r_raw_v - hsm_shift
-
     expected_out = np.zeros(n_bins, dtype=np.float64)
     ratios = np.full(n_bins, np.nan, dtype=np.float64)
     zscores = np.full(n_bins, np.nan, dtype=np.float64)
     weights = np.zeros(n_bins, dtype=np.float64)
     usable_final = np.zeros(n_bins, dtype=np.bool_)
-
-    valid_global = u_idx[valid_u]
     usable_final[valid_global] = True
     expected_out[valid_global] = eff_lam_v * float(2.0**hsm_shift)
     ratios[valid_global] = r_tilde_v
 
-    centered_v = r_tilde_v - null_mean_full[valid_global]
-    tau_sample = estimate_adjacent_dispersion_tau(
-        valid_global,
-        contig_str[valid_global],
-        centered_v,
-        sig0_sq_v,
-        tau_min=_TAU_MIN,
-        tau_max=_TAU_MAX,
-    )
-
     sig_v = tau_sample * np.sqrt(sig0_sq_v)
-    zscores[valid_global] = centered_v / sig_v
+    zscores[valid_global] = (r_tilde_v - null_mean_full[valid_global]) / sig_v
     weights_v = 1.0 / np.square(sig_v)
     if model.is_flat:
         d_v = dist_full[valid_global]
@@ -751,11 +895,8 @@ def normalize_sample_branch(
         if pos_d.size > 0:
             d_med = float(np.median(pos_d))
             d_safe = np.where(np.isfinite(d_v) & (d_v > 0.0), d_v, d_med)
-            weights_v = weights_v * np.clip(
-                d_med / np.maximum(d_safe, d_med), 0.05, 1.0
-            )
+            weights_v *= np.clip(d_med / np.maximum(d_safe, d_med), 0.05, 1.0)
     weights[valid_global] = weights_v
-
     logger.debug(
         "branch %s: %d usable bins, median shift=%.4f (tau=%.3f)",
         model.branch,
@@ -764,15 +905,44 @@ def normalize_sample_branch(
         tau_sample,
     )
     return BranchNormalizationResult(
-        counts=counts_arr,
-        expected_counts=expected_out,
-        bio_dispersion=bio_disp_full,
-        ratios=ratios,
-        zscores=zscores,
-        weights=weights,
-        usable=usable_final,
-        reference_sizes=reference_sizes,
+        counts_arr * w_mapq_full,
+        expected_out * w_mapq_full,
+        bio_disp_full,
+        ratios,
+        zscores,
+        weights,
+        usable_final,
+        reference_sizes,
+        out_anchor,
     )
+
+
+@overload
+def normalize_branch(
+    model: BranchModel,
+    config: PredictConfig,
+    *,
+    gc_override: NDArray[np.floating] | None = None,
+    gc_quantiles_override: NDArray[np.float32] | None = None,
+    n_mask_override: NDArray[np.bool_] | None = None,
+    mappability_override: NDArray[np.floating] | None = None,
+    anchor: AutosomalAnchorState | None = None,
+    return_anchor: Literal[False] = False,
+) -> BinResult: ...
+
+
+@overload
+def normalize_branch(
+    model: BranchModel,
+    config: PredictConfig,
+    *,
+    gc_override: NDArray[np.floating] | None = None,
+    gc_quantiles_override: NDArray[np.float32] | None = None,
+    n_mask_override: NDArray[np.bool_] | None = None,
+    mappability_override: NDArray[np.floating] | None = None,
+    anchor: AutosomalAnchorState | None = None,
+    return_anchor: Literal[True],
+) -> tuple[BinResult, AutosomalAnchorState | None]: ...
 
 
 def normalize_branch(
@@ -783,8 +953,10 @@ def normalize_branch(
     gc_quantiles_override: NDArray[np.float32] | None = None,
     n_mask_override: NDArray[np.bool_] | None = None,
     mappability_override: NDArray[np.floating] | None = None,
-) -> BinResult:
-    """Normalize one branch according to PredictConfig and return BinResult."""
+    anchor: AutosomalAnchorState | None = None,
+    return_anchor: bool = False,
+) -> BinResult | tuple[BinResult, AutosomalAnchorState | None]:
+    """Normalize one branch according to PredictConfig and return BinResult (and optional anchor)."""
     logger.debug("normalizing branch %s (%d bins)", model.branch, model.counts.size)
     exposure = compute_bin_exposure(model.starts, model.ends, _infer_bin_size(model))
     try:
@@ -793,18 +965,18 @@ def normalize_branch(
             exposure,
             model,
             mask_repeats=config.mask_repeats,
-            kappa_frag=model.kappa_frag,
             min_reference_bins=config.min_reference_bins,
             gc_override=gc_override,
             gc_quantiles_override=gc_quantiles_override,
             mappability_override=mappability_override,
             n_mask_override=n_mask_override,
             min_mappability=config.min_mappability,
+            anchor=anchor,
         )
     except CovariateError as err:
         raise PredictError(str(err)) from err
 
-    return BinResult(
+    bin_res = BinResult(
         branch=model.branch,
         contigs=model.contigs,
         starts=model.starts,
@@ -817,3 +989,4 @@ def normalize_branch(
         counts=norm.counts,
         expected_counts=norm.expected_counts,
     )
+    return (bin_res, norm.anchor) if return_anchor else bin_res

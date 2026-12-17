@@ -18,8 +18,12 @@ __all__ = [
 def _partition_contig_runs(
     c_ids: NDArray[np.int64],
     bins_per_block: int,
+    *,
+    starts: NDArray[np.int64] | None = None,
+    ends: NDArray[np.int64] | None = None,
+    max_gap_bp: int | None = None,
 ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
-    """Partition contiguous contig runs into [start, end) index slices."""
+    """Partition contiguous contig/arm runs into [start, end) index slices."""
     n = int(c_ids.size)
     if n == 0:
         empty = np.empty(0, dtype=np.int64)
@@ -27,7 +31,13 @@ def _partition_contig_runs(
 
     k = max(1, int(bins_per_block))
     half_k = k // 2
-    run_cuts = np.concatenate(([0], np.flatnonzero(c_ids[1:] != c_ids[:-1]) + 1, [n]))
+    if n > 1:
+        new_run = c_ids[1:] != c_ids[:-1]
+        if starts is not None and ends is not None and max_gap_bp is not None:
+            new_run = new_run | ((starts[1:] - ends[:-1]) > max_gap_bp)
+        run_cuts = np.concatenate(([0], np.flatnonzero(new_run) + 1, [n]))
+    else:
+        run_cuts = np.asarray([0, n], dtype=np.int64)
     starts_list: list[int] = []
     for r_idx in range(run_cuts.size - 1):
         r0 = int(run_cuts[r_idx])
@@ -85,11 +95,37 @@ def partition_contiguous_superblocks(
     block_bp: int = 1_000_000,
     block_bins: int | None = None,
     min_blocks: int = 1,
+    starts: ArrayLike | None = None,
+    ends: ArrayLike | None = None,
+    max_gap_bp: int | None = None,
 ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
     """Partition ordered contig codes into contiguous [start, end) super-block offsets."""
     c_ids = np.asarray(contig_ids, dtype=np.int64)
     if c_ids.ndim != 1:
         raise InvalidInputError("contig_ids must be a 1D integer array")
+
+    if (starts is None) != (ends is None):
+        raise InvalidInputError("starts and ends must both be provided or both omitted")
+    s_arr: NDArray[np.int64] | None = None
+    e_arr: NDArray[np.int64] | None = None
+    if starts is not None and ends is not None:
+        s_arr = np.asarray(starts, dtype=np.int64)
+        e_arr = np.asarray(ends, dtype=np.int64)
+        if (
+            s_arr.ndim != 1
+            or e_arr.ndim != 1
+            or s_arr.shape != c_ids.shape
+            or e_arr.shape != c_ids.shape
+        ):
+            raise InvalidInputError(
+                "starts and ends must be 1D arrays matching contig_ids length"
+            )
+    if max_gap_bp is not None and (
+        not isinstance(max_gap_bp, int)
+        or isinstance(max_gap_bp, bool)
+        or max_gap_bp < 0
+    ):
+        raise InvalidInputError("max_gap_bp must be a non-negative integer")
 
     if block_bins is not None:
         if (
@@ -106,10 +142,14 @@ def partition_contiguous_superblocks(
             raise InvalidInputError("block_bp must be a positive integer")
         k = max(10, round(max(block_bp, 10 * bin_size) / bin_size))
 
-    b_starts, b_ends = _partition_contig_runs(c_ids, k)
-    if min_blocks > 1 and 1 < c_ids.size and b_starts.size < min_blocks:
+    b_starts, b_ends = _partition_contig_runs(
+        c_ids, k, starts=s_arr, ends=e_arr, max_gap_bp=max_gap_bp
+    )
+    if min_blocks > 1 and c_ids.size > 1 and b_starts.size < min_blocks:
         fallback_k = max(1, int(c_ids.size) // max(2 * min_blocks, 8))
-        b_starts, b_ends = _partition_contig_runs(c_ids, fallback_k)
+        b_starts, b_ends = _partition_contig_runs(
+            c_ids, fallback_k, starts=s_arr, ends=e_arr, max_gap_bp=max_gap_bp
+        )
     return b_starts, b_ends
 
 

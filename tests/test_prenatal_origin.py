@@ -49,7 +49,7 @@ def _annotate_prenatal_segments(
         if prenatal_result.effective_ff is not None
         else prenatal_result.active_ff
     )
-    annotated, _ = annotate_prenatal_origin_and_lod(
+    annotated, _, _ = annotate_prenatal_origin_and_lod(
         segments,
         active_ff=eff_ff,
         sca_call=prenatal_result.sca.call,
@@ -166,7 +166,7 @@ class TestAnnotatePrenatalSegments(unittest.TestCase):
             SegmentResult("chr1", 0, 1000, 0.07, 4.0, 10.0, 10, "gain"),
             SegmentResult("chr2", 0, 1000, 0.01, 3.5, 10.0, 10, "gain"),
         ]
-        annotated, _ = annotate_prenatal_origin_and_lod(
+        annotated, _, _ = annotate_prenatal_origin_and_lod(
             segments, active_ff=0.10, sca_call="XY"
         )
         self.assertEqual(len(annotated), 2)
@@ -221,7 +221,7 @@ class TestAnnotatePrenatalSegments(unittest.TestCase):
             SegmentResult("chr1", 0, 10000, 0.07, 4.5, 1.0, 1, "gain"),
             SegmentResult("chr1", 10000, 20000, 0.53605, 60.0, 100.0, 1, "gain"),
         ]
-        annotated, _lod = annotate_sample_prenatal_segments(
+        annotated, _lod, _ = annotate_sample_prenatal_segments(
             segs, sample, prenatal_meta=prenatal_meta, prenatal_result=prenatal_res
         )
         self.assertEqual(len(annotated), 2)
@@ -247,7 +247,7 @@ class TestAnnotatePrenatalSegments(unittest.TestCase):
             "chrX", 0, 1_000_000, math.log2(r_del_xx), -6.0, 80.0, 200, "loss"
         )
         rest = SegmentResult("chrX", 1_000_000, 14_000_000, 0.0, 0.1, 800.0, 2600, None)
-        ann_xx, _ = annotate_prenatal_origin_and_lod(
+        ann_xx, _, _ = annotate_prenatal_origin_and_lod(
             (focal, rest),
             prefix_sums=ps,
             p_fetal_density=p_f,
@@ -260,20 +260,20 @@ class TestAnnotatePrenatalSegments(unittest.TestCase):
         self.assertEqual((ann_xx[1].discordant, ann_xx[1].origin_call), (False, None))
 
         sub = replace(focal, ratio=0.3 * math.log2(2.0 * (1.0 - ff) / (2.0 - ff)))
-        ann_sub, _ = annotate_prenatal_origin_and_lod(
+        ann_sub, _, _ = annotate_prenatal_origin_and_lod(
             (sub, rest), active_ff=ff, sca_call="XY"
         )
         self.assertEqual(ann_sub[0].discordance_reason, "SUB_FETAL_RATIO")
 
         whole = replace(focal, end=14_000_000, bin_count=2800)
-        ann_w_xy, _ = annotate_prenatal_origin_and_lod(
+        ann_w_xy, _, _ = annotate_prenatal_origin_and_lod(
             (whole,), prefix_sums=ps, active_ff=ff, sca_call="XY"
         )
         self.assertFalse(ann_w_xy[0].discordant)
         self.assertIsNone(ann_w_xy[0].discordance_reason)
         self.assertIsNone(ann_w_xy[0].origin_call)
 
-        ann_w_xx, _ = annotate_prenatal_origin_and_lod(
+        ann_w_xx, _, _ = annotate_prenatal_origin_and_lod(
             (whole,), prefix_sums=ps, active_ff=ff, sca_call="XX"
         )
         self.assertTrue(ann_w_xx[0].discordant)
@@ -295,7 +295,7 @@ class TestAnnotatePrenatalSegments(unittest.TestCase):
             SegmentResult("chr1", 0, 50_000, 0.01, 3.8, 25.0, 10, None),
             SegmentResult("chrY", 0, 50_000, 0.05, 3.8, 25.0, 10, None),
         )
-        ann, _ = annotate_prenatal_origin_and_lod(
+        ann, _, _ = annotate_prenatal_origin_and_lod(
             segs,
             prefix_sums=ps,
             p_fetal_density=p_f,
@@ -373,23 +373,21 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             "chr2", 200000, 1200000, math.log2(r_cpm), 3.5, 50.0, 50, "gain"
         )
 
-        r_mat = 1.0 + 0.5 * 0.044 * (1.0 - active_ff)
+        r_mat = 1.0 + 0.5 * 0.20 * (1.0 - active_ff)
         phi_mat = active_ff / r_mat
         p_mat = phi_mat * self.p_f_24 + (1.0 - phi_mat) * self.p_m_24
         for b in range(210, 260):
             sample_bands[b] = np.round(2000 * p_mat).astype(np.uint32)
         seg3 = SegmentResult(
-            "chr3", 200000, 1200000, math.log2(r_mat), 3.5, 50.0, 50, "gain"
+            "chr3", 200000, 1200000, math.log2(r_mat), 12.0, 50.0, 50, "gain"
         )
 
         prefix_sums = BandPrefixSums(
             sample_bands, bin_contigs, contig_names, bin_starts, bin_ends, bin_usable
         )
-        annotated, lod = annotate_prenatal_origin_and_lod(
+        annotated, lod, _ = annotate_prenatal_origin_and_lod(
             segments=(seg0, seg1, seg2, seg3),
-            sample_bands=sample_bands,
             prefix_sums=prefix_sums,
-            bin_usable=bin_usable,
             p_fetal_density=self.p_f_24,
             mu_fetal_w=1.0,
             mu_maternal_w=1.0,
@@ -451,8 +449,8 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         self.assertEqual(int(seg_counts[20]), 0)
         self.assertEqual(int(seg_counts[3]), 150)
 
-        _, lod_low = annotate_prenatal_origin_and_lod([], z_threshold=2.0)
-        _, lod_high = annotate_prenatal_origin_and_lod([], z_threshold=5.0)
+        _, lod_low, _ = annotate_prenatal_origin_and_lod([], z_threshold=2.0)
+        _, lod_high, _ = annotate_prenatal_origin_and_lod([], z_threshold=5.0)
         self.assertGreater(lod_high.lod_ff_35mb, lod_low.lod_ff_35mb)
         self.assertGreater(lod_high.lod_ff_3mb, lod_low.lod_ff_3mb)
 
@@ -492,7 +490,7 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             bin_ends=np.array([5000, 10000, 15000, 20000], dtype=np.int64),
         )
         mu_f_w = (depth_ff * (1.0 - active_ff)) / ((1.0 - depth_ff) * active_ff)
-        annotated, _ = annotate_prenatal_origin_and_lod(
+        annotated, _, _ = annotate_prenatal_origin_and_lod(
             [seg],
             prefix_sums=ps_trisomy,
             p_fetal_density=p_f24,
@@ -525,11 +523,9 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             bin_usable=np.array([True, False]),
         )
         seg = SegmentResult("chr1", 0, 5000, 0.08, 4.0, 20.0, 1, "gain")
-        annotated, _ = annotate_prenatal_origin_and_lod(
+        annotated, _, _ = annotate_prenatal_origin_and_lod(
             [seg],
             prefix_sums=ps,
-            sample_bands=bands,
-            bin_usable=np.array([False, False]),
             active_ff=0.10,
         )
         self.assertAlmostEqual(float(annotated[0].frag_short_ratio or 0.0), 0.60)
@@ -547,7 +543,7 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         p_f = [1.0 / 571.0] * 571
         p_m = [1.0 / 571.0] * 571
 
-        ann_xy, _ = annotate_prenatal_origin_and_lod(
+        ann_xy, _, _ = annotate_prenatal_origin_and_lod(
             [seg_y],
             active_ff=0.10,
             sca_call="XY",
@@ -561,7 +557,7 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         self.assertIsNone(ann_xy[0].origin_call)
         self.assertIsNotNone(ann_xy[0].frag_short_ratio)
 
-        ann_xyy, _ = annotate_prenatal_origin_and_lod(
+        ann_xyy, _, _ = annotate_prenatal_origin_and_lod(
             [seg_y],
             active_ff=0.10,
             sca_call="XYY",
@@ -573,7 +569,7 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         self.assertEqual(ann_xyy[0].discordance_reason, "SCA_DISCORDANT")
 
         seg_y_gain = SegmentResult("chrY", 0, 50_000, 2.5, 6.0, 20.0, 10, "gain")
-        ann_xx_gain, _ = annotate_prenatal_origin_and_lod(
+        ann_xx_gain, _, _ = annotate_prenatal_origin_and_lod(
             [seg_y_gain],
             active_ff=0.10,
             sca_call="XX",
@@ -638,7 +634,7 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             "gain",
         )
 
-        _, lod_singleton = annotate_prenatal_origin_and_lod(
+        _, lod_singleton, _ = annotate_prenatal_origin_and_lod(
             segments=(),
             active_ff=active_ff,
             sample_depth_per_mb=25_000.0,
@@ -647,11 +643,9 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         prefix_sums = BandPrefixSums(
             sample_bands, bin_contigs, contig_names, bin_starts, bin_ends, bin_usable
         )
-        annotated, lod_twin = annotate_prenatal_origin_and_lod(
+        annotated, lod_twin, _ = annotate_prenatal_origin_and_lod(
             segments=(seg_single, seg_conc, seg_male_single),
             prefix_sums=prefix_sums,
-            sample_bands=sample_bands,
-            bin_usable=bin_usable,
             p_fetal_density=p_f_24,
             p_maternal_density=p_m_24,
             active_ff=active_ff,
@@ -733,14 +727,14 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             female_ff=None,
             twin_confidence=None,
         )
-        _, lod_s_single = annotate_sample_prenatal_segments(
+        _, lod_s_single, _ = annotate_sample_prenatal_segments(
             (),
             bufs,
             bin_usable=bin_usable,
             prenatal_meta=pm,
             prenatal_result=pr_single,
         )
-        ann_s, lod_s = annotate_sample_prenatal_segments(
+        ann_s, lod_s, _ = annotate_sample_prenatal_segments(
             (seg_single, seg_conc, seg_male_single),
             bufs,
             bin_usable=bin_usable,
@@ -893,13 +887,13 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
             active_ff_se=0.01,
         )
         seg = SegmentResult("chr1", 0, 20_000, math.log2(r_cpm), 4.0, 50.0, 1, "gain")
-        ann, _ = annotate_sample_prenatal_segments(
+        ann, _, _ = annotate_sample_prenatal_segments(
             (seg,), bufs, prenatal_meta=pm, prenatal_result=pr
         )
         self.assertEqual(ann[0].origin_call, "PLACENTAL_MOSAIC")
 
     def test_twin_lod_capped_at_one(self) -> None:
-        _, lod_extreme = annotate_prenatal_origin_and_lod(
+        _, lod_extreme, _ = annotate_prenatal_origin_and_lod(
             segments=(),
             active_ff=0.25,
             sample_depth_per_mb=1500.0,
