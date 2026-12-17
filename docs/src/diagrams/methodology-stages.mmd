@@ -35,9 +35,11 @@ graph LR
 
     subgraph call_sec [Segmentation & Calling]
         s7a[S7. PELT & BLUE Z-Scores]
-        s7b[Integer CN & Mosaic Calls]
+        s7b[Germline Integer CN & Mosaic]
+        s7y[chrY Pooled Integer CN]
         s9b[S9.4 5-State Origin, LoD_FF & Chaos Guard]
         s7a -->|core| s7b
+        s7a -->|prenatal| s7y
         s7a -->|prenatal| s9b
     end
 

@@ -28,7 +28,7 @@ The `ccnv.models` package defines pure domain types, frozen configuration contai
 
 ## Side Effects
 
-- [`buffers.py:alloc_f32_matrix`](./buffers.py): Creates `scratch_dir` when provided and spills `float32` matrices exceeding `max_batch_memory_mb` to anonymous `tempfile.TemporaryFile`-backed `np.memmap` files (deterministically released via [`close_memmap`](./buffers.py) or weakref finalizers).
+- [`buffers.py:alloc_f32_matrix`](./buffers.py): Spills `float32` matrices exceeding `max_batch_memory_mb` to anonymous `tempfile.TemporaryFile`-backed `np.memmap` files (creating `scratch_dir` when provided only on spill, not for in-memory allocations; deterministically released via [`close_memmap`](./buffers.py) or weakref finalizers).
 
 ## Verification
 
