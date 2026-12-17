@@ -11,7 +11,7 @@ description: Copy-number analysis for whole-genome sequencing
 
 ## Installation
 
-Pre-compiled `manylinux_2_28` (`x86_64`, `aarch64`) and `macOS` (`arm64`) wheels are available on PyPI, alongside Bioconda packages, multi-platform GHCR Docker images (`linux/amd64`, `linux/arm64`), and source builds:
+Pre-compiled `x86_64`, `aarch64` and `arm64` wheels are available on PyPI, alongside Bioconda packages, multi-platform GHCR Docker images (`linux/amd64`, `linux/arm64`), and source builds:
 
 :::code-tabs{sync="install"}
 
@@ -49,7 +49,7 @@ pixi run ccnv --help
 
 ### Galaxy
 
-IUC-compatible Galaxy wrappers and ToolShed suite metadata live under [the `galaxy/` directory](https://github.com/matthdsm/ccnv/tree/master/galaxy) and are available for install in the [Galaxy ToolShed](https://toolshed.g2.bx.psu.edu/repositories/aa0380be26a4eb0a). See [Outputs](outputs/index.md) for output file specifications.
+Galaxy wrappers and ToolShed suite metadata live under [the `galaxy/` directory](https://github.com/matthdsm/ccnv/tree/master/galaxy) and are available for install in the [Galaxy ToolShed](https://toolshed.g2.bx.psu.edu/repositories/aa0380be26a4eb0a). See [Outputs](outputs/index.md) for output file specifications.
 
 ### Nextflow
 
