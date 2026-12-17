@@ -44,6 +44,7 @@ from ccnv.features.fragmentomics import (
     resolve_fragmentomics_compatibility,
 )
 from ccnv.features.normalization import (
+    AutosomalAnchorState,
     BranchModel,
     BranchNormalizationResult,
     align_reference_unmasked_bins,
@@ -57,13 +58,6 @@ from ccnv.features.prenatal import (
     fit_prenatal_models,
     normalize_prenatal_chry,
     predict_prenatal,
-)
-from ccnv.features.prenatal_chrx import (
-    build_100k_chrx_usable_mask_from_cohort,
-    build_100k_chrx_usable_mask_from_ref,
-    calibrate_female_chrx_cov_mean,
-    coarsen_usable_mask_to_grid,
-    compute_covariate_chrx_ratio,
 )
 from ccnv.features.prenatal_grid import (
     col_f64,
@@ -99,6 +93,7 @@ from ccnv.features.sex import (
 )
 
 __all__ = [
+    "AutosomalAnchorState",
     "BandPrefixSums",
     "BranchModel",
     "BranchNormalizationResult",
@@ -117,21 +112,16 @@ __all__ = [
     "annotate_sample_prenatal_segments",
     "apply_prenatal_fisher_weighting",
     "bin_intervals",
-    "build_100k_chrx_usable_mask_from_cohort",
-    "build_100k_chrx_usable_mask_from_ref",
     "build_branch_model_from_tables",
     "build_coordinate_grid",
     "build_fisher_weighted_cohort",
-    "calibrate_female_chrx_cov_mean",
     "classify_segment_origin_5state",
-    "coarsen_usable_mask_to_grid",
     "cohort_from_fasta",
     "col_f64",
     "col_i64",
     "compute_5k_msy_exposure",
     "compute_100k_profiles",
     "compute_bin_exposure",
-    "compute_covariate_chrx_ratio",
     "covariate_features",
     "decode_opt_sentinel_track",
     "estimate_adjacent_dispersion_tau",

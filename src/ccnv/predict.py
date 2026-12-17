@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal, overload
@@ -19,6 +20,7 @@ from ccnv.features.fragmentomics import (
     resolve_fragmentomics_compatibility,
 )
 from ccnv.features.normalization import (
+    AutosomalAnchorState,
     BranchModel,
     BranchNormalizationResult,
     align_reference_unmasked_bins,
@@ -62,10 +64,10 @@ from ccnv.models import (
     AnalysisMode,
     BinCompatibilityError,
     BinResult,
-    CcnvError,
     ContigLookup,
     CovariateError,
     Cytoband,
+    ExtractError,
     FetalFractionResult,
     GeneInterval,
     InvalidInputError,
@@ -92,6 +94,7 @@ from ccnv.report._common import partition_contig_runs
 from ccnv.report.vcf import _validate_vcf_sample_name
 from ccnv.stats.segmentation import (
     ContigSegmentationInput,
+    compute_autosomal_dyadic_kappas,
     segment_and_score_genome,
 )
 
@@ -223,35 +226,61 @@ def _normalize_branches_once(
                 mode=config.mode,
             )
         )
-    if sample_gc is None and sample_map is None:
-        return tuple(normalize_branch(model, config) for model in models)
+    has_overrides = (
+        sample_gc is not None
+        or sample_gc_q is not None
+        or sample_n_mask is not None
+        or sample_map is not None
+    )
+    ordered_indices = [
+        i for i, m in enumerate(models) if m.branch == BRANCH_AUTOSOMAL
+    ] + [i for i, m in enumerate(models) if m.branch != BRANCH_AUTOSOMAL]
+    results: list[BinResult | None] = [None] * len(models)
+    auto_anchor: AutosomalAnchorState | None = None
+    for idx in ordered_indices:
+        model = models[idx]
+        if has_overrides:
+            s_idx = align_sample_to_grid_indices(
+                inputs.sample.meta,
+                model.contigs,
+                model.starts,
+                model.ends,
+                strict_branch=model.branch,
+            )
+            gc_ov = sample_gc[s_idx] if sample_gc is not None else None
+            gc_q_ov = sample_gc_q[s_idx] if sample_gc_q is not None else None
+            n_mask_ov = sample_n_mask[s_idx] if sample_n_mask is not None else None
+            map_ov = sample_map[s_idx] if sample_map is not None else None
+        else:
+            gc_ov = gc_q_ov = n_mask_ov = map_ov = None
 
-    results: list[BinResult] = []
-    for model in models:
-        s_idx = align_sample_to_grid_indices(
-            inputs.sample.meta,
-            model.contigs,
-            model.starts,
-            model.ends,
-            strict_branch=model.branch,
-        )
-        results.append(
-            normalize_branch(
+        if model.branch == BRANCH_AUTOSOMAL:
+            bin_res, auto_anchor = normalize_branch(
                 model,
                 config,
-                gc_override=sample_gc[s_idx] if sample_gc is not None else None,
-                gc_quantiles_override=(
-                    sample_gc_q[s_idx] if sample_gc_q is not None else None
-                ),
-                n_mask_override=(
-                    sample_n_mask[s_idx] if sample_n_mask is not None else None
-                ),
-                mappability_override=(
-                    sample_map[s_idx] if sample_map is not None else None
-                ),
+                gc_override=gc_ov,
+                gc_quantiles_override=gc_q_ov,
+                n_mask_override=n_mask_ov,
+                mappability_override=map_ov,
+                return_anchor=True,
             )
-        )
-    return tuple(results)
+        else:
+            branch_anchor = (
+                auto_anchor
+                if model.branch in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX)
+                else None
+            )
+            bin_res = normalize_branch(
+                model,
+                config,
+                gc_override=gc_ov,
+                gc_quantiles_override=gc_q_ov,
+                n_mask_override=n_mask_ov,
+                mappability_override=map_ov,
+                anchor=branch_anchor,
+            )
+        results[idx] = bin_res
+    return tuple(r for r in results if r is not None)
 
 
 def _sample_usable_from_bin_results(
@@ -338,6 +367,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 prenatal_meta,
                 min_ff_warning=config.min_fetal_fraction_warning,
                 sample_gc_override=sample_gc,
+                sample_gc_q_override=sample_gc_q,
                 sample_mappability_override=sample_map,
                 sample_n_mask_override=sample_n_mask,
                 min_mappability=config.min_mappability,
@@ -381,6 +411,9 @@ def run(config: PredictConfig) -> PredictionOutputs:
             raise PredictError(str(err)) from err
         if chry_bins is not None:
             bin_results = (*bin_results, chry_bins)
+    branch_sys_var_log2 = (
+        inputs.ref_meta.branch_sys_var_log2 if inputs.ref_meta is not None else None
+    )
     segments = segment_and_call(
         bin_results,
         inputs.contig_lengths,
@@ -391,21 +424,40 @@ def run(config: PredictConfig) -> PredictionOutputs:
         threads=config.threads,
         mode=config.mode,
         prenatal_result=prenatal_result,
+        branch_sys_var_log2=branch_sys_var_log2,
+        mosaic=config.mosaic,
+        min_mosaic_fraction=config.min_mosaic_fraction,
     )
     if config.mode == "prenatal" and prenatal_result is not None:
         sample_usable = _sample_usable_from_bin_results(raw_sample, bin_results)
+        dyadic_kappas = compute_autosomal_dyadic_kappas(
+            bin_results, max_blacklist_gap=config.max_blacklist_gap
+        )
+        sys_var_auto = float(
+            branch_sys_var_log2.get(BRANCH_AUTOSOMAL, 0.0)
+            if branch_sys_var_log2 is not None
+            else 0.0
+        )
         try:
-            segments, lod_metrics = annotate_sample_prenatal_segments(
+            segments, lod_metrics, extra_warnings = annotate_sample_prenatal_segments(
                 segments,
                 raw_sample,
                 bin_usable=sample_usable,
                 prenatal_meta=prenatal_meta,
                 prenatal_result=prenatal_result,
                 z_threshold=config.z_threshold,
+                bins=bin_results,
+                dyadic_kappas=dyadic_kappas,
+                sys_var_log2_auto=sys_var_auto,
             )
         except (SchemaError, ValueError) as err:
             raise PredictError(str(err)) from err
-        prenatal_result = replace(prenatal_result, lod_metrics=lod_metrics)
+        merged_warnings = tuple(
+            dict.fromkeys((*prenatal_result.warnings, *extra_warnings))
+        )
+        prenatal_result = replace(
+            prenatal_result, lod_metrics=lod_metrics, warnings=merged_warnings
+        )
 
     qc_json = qc_json_path(config.prefix, "predict")
     try:
@@ -532,7 +584,7 @@ def load_inputs(
         _, ref_meta_obj = read_reference_parquet(
             reference_path, branches=(), check_rows=False
         )
-    except (OSError, pa.ArrowException, CcnvError, ValueError) as err:
+    except (OSError, pa.ArrowException, SchemaError, ExtractError, ValueError) as err:
         raise PredictError(f"failed to read reference {reference_path}: {err}") from err
 
     if sample_path.suffix.lower() in {".bam", ".cram"}:
@@ -542,11 +594,18 @@ def load_inputs(
             threads=threads,
             fasta=fasta,
             collect_bands=(mode == "prenatal"),
+            collect_motifs=(mode == "prenatal"),
         )
     else:
         try:
             sample = read_sample_buffers(sample_path)
-        except (OSError, pa.ArrowException, CcnvError, ValueError) as err:
+        except (
+            OSError,
+            pa.ArrowException,
+            SchemaError,
+            ExtractError,
+            ValueError,
+        ) as err:
             raise PredictError(f"failed to read sample {sample_path}: {err}") from err
 
     if mode == "prenatal" and ref_meta_obj.mode != "prenatal":
@@ -614,7 +673,7 @@ def load_inputs(
         reference, _ = read_reference_parquet(
             reference_path, branches=read_branches, check_rows=False
         )
-    except (OSError, pa.ArrowException, CcnvError, ValueError) as err:
+    except (OSError, pa.ArrowException, SchemaError, ExtractError, ValueError) as err:
         raise PredictError(f"failed to read reference {reference_path}: {err}") from err
 
     resolve_fragmentomics_compatibility(sample, ref_meta_obj)
@@ -699,6 +758,9 @@ def segment_and_call(
     threads: int = 1,
     mode: AnalysisMode = "germline",
     prenatal_result: FetalFractionResult | None = None,
+    branch_sys_var_log2: Mapping[str, float] | None = None,
+    mosaic: bool = True,
+    min_mosaic_fraction: float = 0.15,
 ) -> tuple[SegmentResult, ...]:
     """Segment all selected branches and classify with calibrated multi-scale BLUE scores."""
     if not bins:
@@ -709,6 +771,8 @@ def segment_and_call(
         and prenatal_result.gestation == "twin"
         and prenatal_result.fetal_sexes == ("M", "M")
     )
+    sys_var_map = branch_sys_var_log2 or {}
+    auto_sys_var = float(sys_var_map.get(BRANCH_AUTOSOMAL, 0.0))
     by_contig: dict[str, ContigSegmentationInput] = {}
     for result in bins:
         is_ffy = result.branch == BRANCH_PRENATAL_FFY
@@ -717,6 +781,7 @@ def segment_and_call(
             if (is_ffy and is_mm_twin)
             else (1 if (result.branch == BRANCH_MALE_SEX or is_ffy) else 2)
         )
+        sys_var = float(sys_var_map.get(result.branch, 0.0 if is_ffy else auto_sys_var))
         runs = partition_contig_runs(result.contigs)
         unique_names = dict.fromkeys(r[0] for r in runs)
         if len(runs) == len(unique_names):
@@ -751,6 +816,7 @@ def segment_and_call(
                 baseline_ploidy=ploidy,
                 baseline_log2_var=result.baseline_log2_var,
                 poisson_pooled=is_ffy,
+                sys_var_log2=sys_var,
             )
 
     try:
@@ -763,6 +829,8 @@ def segment_and_call(
             max_blacklist_gap=max_blacklist_gap,
             threads=threads,
             mode=mode,
+            mosaic=mosaic,
+            min_mosaic_fraction=min_mosaic_fraction,
         )
     except InvalidInputError as err:
         raise PredictError(str(err)) from err

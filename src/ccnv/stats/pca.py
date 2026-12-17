@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import warnings
 from dataclasses import dataclass, field
 from typing import Final
@@ -28,6 +29,7 @@ _WINSOR_Z_CLIP: Final[float] = 3.0
 __all__ = [
     "LOG_WAVE_CLIP",
     "WhitenedPCAResult",
+    "fit_cross_projected_pca_loadings",
     "fit_whitened_pca",
     "pca_irlba_numpy",
     "project_huber_pca_wave",
@@ -301,6 +303,72 @@ def fit_whitened_pca(
         mp_sigma=mp_sigma,
         scores=scores,
     )
+
+
+def fit_cross_projected_pca_loadings(
+    counts: NDArray[np.floating],
+    expected: NDArray[np.floating],
+    usable: NDArray[np.bool_],
+    auto_scores: NDArray[np.floating],
+    *,
+    threads: int = 1,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Fit outlier-clipped bin rates and ridge-stabilized cross-projected sex-branch PCA loadings."""
+    counts_arr = counts if isinstance(counts, np.ndarray) else np.asarray(counts)
+    exp_arr = expected if isinstance(expected, np.ndarray) else np.asarray(expected)
+    if counts_arr.ndim != 2 or exp_arr.ndim != 2 or counts_arr.shape != exp_arr.shape:
+        raise InvalidInputError(
+            "counts and expected must be 2D arrays with identical shape"
+        )
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise InvalidInputError("threads must be a positive integer")
+
+    n_bins, n_samples = counts_arr.shape
+    mask = np.asarray(usable, dtype=np.bool_)
+    if mask.ndim != 1 or mask.shape[0] != n_bins:
+        raise InvalidInputError("usable must be a 1D boolean mask aligned with counts")
+
+    s_mat = np.asarray(auto_scores, dtype=np.float64)
+    if s_mat.ndim != 2 or s_mat.shape[1] != n_samples:
+        raise InvalidInputError(
+            f"auto_scores must have shape (K, {n_samples}), got {s_mat.shape}"
+        )
+    k_rank = int(s_mat.shape[0])
+
+    u_idx = np.flatnonzero(mask)
+    u_count = int(u_idx.size)
+    mean_rate = np.zeros(n_bins, dtype=np.float32)
+    loadings = np.zeros((k_rank, u_count), dtype=np.float32)
+    if u_count == 0 or n_samples == 0:
+        return mean_rate, loadings
+
+    if k_rank > 0 and n_samples > 1:
+        s_centered = s_mat - np.mean(s_mat, axis=1, keepdims=True)
+        gram = s_centered @ s_centered.T
+        trace_val = float(np.trace(gram))
+        if math.isfinite(trace_val) and trace_val > 1e-12:
+            lam = trace_val / float(max(n_samples, 1))
+            reg_gram = 0.5 * (gram + gram.T) + lam * np.eye(k_rank, dtype=np.float64)
+            proj_mat: NDArray[np.float64] | None = np.asarray(
+                scipy.linalg.solve(reg_gram, s_centered, assume_a="pos"),
+                dtype=np.float64,
+            )
+        else:
+            proj_mat = None
+    else:
+        proj_mat = None
+
+    chunk_rows = _pca_chunk_rows(n_samples)
+    with threadpool_limits(limits=threads):
+        for c0 in range(0, u_count, chunk_rows):
+            c1 = min(u_count, c0 + chunk_rows)
+            rows = u_idx[c0:c1]
+            mu_chunk, zc = _fit_chunk_mean_and_whitened(counts_arr[rows], exp_arr[rows])
+            mean_rate[rows] = mu_chunk
+            if proj_mat is not None:
+                loadings[:, c0:c1] = (proj_mat @ zc.T).astype(np.float32)
+
+    return mean_rate, loadings
 
 
 def reconstruct_whitened_pca_expected(

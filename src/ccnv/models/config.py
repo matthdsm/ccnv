@@ -335,7 +335,7 @@ class ReferenceConfig:
             _require_pos_int(self.pca_components, "pca_components")
         _require_pos_int(self.max_batch_memory_mb, "max_batch_memory_mb")
         _require_pos_int(self.min_cohort_size, "min_cohort_size")
-        _require_nonneg_int(self.min_sex_group_size, "min_sex_group_size")
+        _require_pos_int(self.min_sex_group_size, "min_sex_group_size")
         if self.bin_size is not None:
             _require_pos_int(self.bin_size, "bin_size")
         _require_pos_int(self.prenatal_bin_size, "prenatal_bin_size")
@@ -433,6 +433,8 @@ class PredictConfig:
     min_fetal_fraction_warning: float = 0.04
     twins: bool = False
     checksum: bool = True
+    mosaic: bool = True
+    min_mosaic_fraction: float = 0.15
 
     def __post_init__(self) -> None:
         """Validate prediction configuration invariants."""
@@ -454,6 +456,16 @@ class PredictConfig:
             raise ValueError("min_fetal_fraction_warning must be between 0.0 and 1.0")
         _require_bool(self.twins, "twins")
         _require_bool(self.checksum, "checksum")
+        _require_bool(self.mosaic, "mosaic")
+        if (
+            isinstance(self.min_mosaic_fraction, bool)
+            or not isinstance(self.min_mosaic_fraction, (int, float))
+            or not math.isfinite(float(self.min_mosaic_fraction))
+            or not (0.05 <= float(self.min_mosaic_fraction) <= 0.85)
+        ):
+            raise ValueError(
+                "min_mosaic_fraction must be a finite number between 0.05 and 0.85"
+            )
 
 
 __all__ = [

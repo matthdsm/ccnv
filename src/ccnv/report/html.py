@@ -6,7 +6,7 @@ import base64
 import functools
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib.resources import files
 from pathlib import Path
 from typing import Final
@@ -18,6 +18,8 @@ from numpy.typing import NDArray
 
 from ccnv.io import write_text_atomic
 from ccnv.models import (
+    BRANCH_MALE_SEX,
+    BRANCH_PRENATAL_FFY,
     BinResult,
     Cytoband,
     FetalFractionResult,
@@ -25,12 +27,12 @@ from ccnv.models import (
     PredictError,
     SegmentResult,
     natural_sort_key,
+    normalize_chr,
 )
 from ccnv.models.schemas import MAX_SCHEMA_CONTIGS, MAX_SCHEMA_COORD
 from ccnv.report.iscn import (
     annotate_segments_iscn,
     infer_contig_ploidies,
-    infer_segment_ploidies,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,6 +262,26 @@ def _finite_or_zero(val: float | None) -> float:
     return f_val if np.isfinite(f_val) else 0.0
 
 
+def _resolve_html_segment_ploidy(
+    seg: SegmentResult,
+    contig_ploidy_map: Mapping[str, int],
+    haploid_branch_contigs: set[str],
+) -> int:
+    is_y = normalize_chr(seg.contig) == "Y"
+    is_maternal_or_sca = (seg.origin_call or "").startswith(
+        "MATERNAL_"
+    ) or seg.discordance_reason == "SCA_DISCORDANT"
+    if is_maternal_or_sca and not is_y:
+        return 2
+    if seg.baseline_ploidy != 2:
+        return int(seg.baseline_ploidy)
+    if seg.contig in haploid_branch_contigs:
+        return int(contig_ploidy_map.get(seg.contig, 1))
+    if seg.origin_call in ("FETAL_CONSTITUTIONAL", "PLACENTAL_MOSAIC"):
+        return int(contig_ploidy_map.get(seg.contig, seg.baseline_ploidy))
+    return int(seg.baseline_ploidy)
+
+
 def render_genome_plot(
     path: Path,
     bins: tuple[BinResult, ...],
@@ -281,7 +303,22 @@ def render_genome_plot(
     )
     parsed_genes: tuple[GeneInterval, ...] = tuple(genes) if genes is not None else ()
     contig_ploidy_map = infer_contig_ploidies(bins, prenatal_result)
-    all_segment_ploidies = infer_segment_ploidies(bins, segments, prenatal_result)
+    is_mm_twin = (
+        prenatal_result is not None
+        and prenatal_result.gestation == "twin"
+        and prenatal_result.fetal_sexes == ("M", "M")
+    )
+    haploid_branch_contigs = {
+        contig
+        for result in bins
+        if result.branch == BRANCH_MALE_SEX
+        or (result.branch == BRANCH_PRENATAL_FFY and not is_mm_twin)
+        for contig in dict.fromkeys(result.contigs)
+    }
+    all_segment_ploidies = tuple(
+        _resolve_html_segment_ploidy(s, contig_ploidy_map, haploid_branch_contigs)
+        for s in segments
+    )
     if parsed_bands and segments:
         segments = annotate_segments_iscn(
             segments,
@@ -430,7 +467,6 @@ def render_genome_plot(
                     s.origin_call,
                 ]
             )
-            segment_mosaic_fracs.append(_finite_or_none(s.mosaic_fraction, 4))
         seg_rows.append(row)
         segment_calls.append(s.call)
         segment_cns.append(int(s.copy_number) if s.copy_number is not None else None)
@@ -438,6 +474,7 @@ def render_genome_plot(
         segment_qvals.append(None if np.isnan(qv) else float(min(1.0, max(0.0, qv))))
         segment_iscns.append(s.iscn)
         segment_ploidies.append(int(seg_ploidy))
+        segment_mosaic_fracs.append(_finite_or_none(s.mosaic_fraction, 4))
 
     band_rows = [
         [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]
@@ -498,6 +535,7 @@ def render_genome_plot(
         "segment_qvals": segment_qvals,
         "segment_iscns": segment_iscns,
         "segment_ploidies": segment_ploidies,
+        "segment_mosaic_fracs": segment_mosaic_fracs,
         "genome_build": genome_build,
         "cytobands": band_rows,
         "genes": {
@@ -510,7 +548,6 @@ def render_genome_plot(
         },
     }
     if prenatal_result is not None:
-        payload["segment_mosaic_fracs"] = segment_mosaic_fracs
         raw_eff_ff = (
             prenatal_result.effective_ff
             if prenatal_result.effective_ff is not None

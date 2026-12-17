@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pysam
@@ -25,18 +26,22 @@ from published_fixtures import (
 from typer.testing import CliRunner
 
 from ccnv.cli import app
-from ccnv.extract import extract_sample_table, run
+from ccnv.extract import extract_for_predict, extract_sample_table, run
 from ccnv.models import (
     FRAGMENTOMICS_METADATA_KEY,
+    NUM_MOTIF_GROUPS,
     AlignmentError,
     ExtractConfig,
     ExtractError,
     FragmentomicsMetadata,
     ReadFilters,
+    ReferenceMetadata,
     SampleMetadata,
+    fixed_size_list_to_numpy,
     is_canonical_contig,
     normalize_chr,
     parquet_path,
+    qc_json_path,
     reconstruct_sample_grid,
     select_layout,
     validate_sample_table,
@@ -247,6 +252,10 @@ class TestExtractAlignment(unittest.TestCase):
             self.assertEqual(starts.tolist(), [0, 100, 200, 0, 0])
             self.assertEqual(ends.tolist(), [100, 200, 250, 99, 50])
             self.assertEqual(table.column("count").to_pylist(), [2, 1, 1, 1, 1])
+            self.assertEqual(
+                table.column("mapq_sum").to_pylist(), [120, 60, 60, 60, 60]
+            )
+            self.assertEqual(table.column("motif_groups").null_count, 0)
 
     def test_extract_applies_configured_min_mapping_quality(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -741,6 +750,84 @@ class TestEffectiveReadMetrics(unittest.TestCase):
             self.assertEqual(int(counts[35]), 1)
             self.assertEqual(int(paired_counts.sum()), 1)
             self.assertEqual(int(frag_len_sums[0]), 167)
+            ep_counts = table.column("endpoint_count").to_numpy()
+            mapq_sums = table.column("mapq_sum").to_numpy()
+            self.assertEqual(
+                (int(ep_counts[0]), int(ep_counts[35]), int(ep_counts.sum())), (4, 0, 4)
+            )
+            self.assertEqual((int(mapq_sums[0]), int(mapq_sums[35])), (180, 60))
+
+    def test_single_path_endpoints_motif_conservation_and_mapq_capping(self) -> None:
+        dinuc_lut = (4, 5, 5, 4, 1, 0, 3, 2, 6, 6, 6, 6, 7, 7, 7, 7)
+        cases = (
+            (255, "CCACGTACGT", "ACGTACGTGA"),
+            (70, "CAACTGACTG", "GTCAGTCAAA"),
+            (25, "GGACTGACTG", "GTCAGTCAAG"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            bam_path = root / "pe_v3.bam"
+            hdr = {
+                "HD": {"VN": "1.6", "SO": "coordinate"},
+                "SQ": [{"SN": "chr1", "LN": 300}],
+            }
+            reads: list[pysam.AlignedSegment] = []
+            for idx, (mq, fwd_seq, rev_seq) in enumerate(cases):
+                for seq, flag, pos, mpos, tl in (
+                    (fwd_seq, 0x1 | 0x2 | 0x20 | 0x40, 10 + idx, 150 + idx, 150),
+                    (rev_seq, 0x1 | 0x2 | 0x10 | 0x80, 150 + idx, 10 + idx, -150),
+                ):
+                    r = _read(f"p{idx}", 0, pos, mq)
+                    r.query_sequence, r.flag = seq, flag
+                    r.next_reference_id, r.next_reference_start, r.template_length = (
+                        0,
+                        mpos,
+                        tl,
+                    )
+                    reads.append(r)
+            _write_bam(bam_path, reads, header=hdr, index=True)
+
+            pfx = root / "out"
+            run(ExtractConfig(bam_path, pfx, bin_size=100, threads=1))
+            tbl_ser = _read_sample_table(parquet_path(pfx))
+            tbl_par = extract_sample_table(
+                ExtractConfig(bam_path, root / "par", bin_size=100, threads=2)
+            )
+            self.assertTrue(tbl_ser.equals(tbl_par, check_metadata=False))
+            self.assertEqual(tbl_ser.column("count").to_pylist(), [3, 0, 0])
+            self.assertEqual(tbl_ser.column("mapq_sum").to_pylist(), [145, 0, 0])
+            self.assertEqual(tbl_ser.column("endpoint_count").to_pylist(), [3, 3, 0])
+
+            motifs = fixed_size_list_to_numpy(
+                tbl_ser.column("motif_groups"), NUM_MOTIF_GROUPS, np.uint32
+            )
+            exp_m = np.array(
+                [[1, 1, 0, 0, 0, 0, 1, 0], [0, 0, 1, 0, 0, 0, 0, 2], [0] * 8],
+                dtype=np.uint32,
+            )
+            np.testing.assert_array_equal(motifs, exp_m)
+            frag = SampleMetadata.from_table(tbl_ser).fragmentomics
+            if frag is None:
+                self.fail("expected fragmentomics metadata")
+            exp_glob = np.zeros(NUM_MOTIF_GROUPS, dtype=np.int64)
+            for m_idx, cnt in enumerate(frag.end_motif_counts):
+                exp_glob[dinuc_lut[m_idx >> 4]] += cnt
+            np.testing.assert_array_equal(motifs.sum(axis=0), exp_glob)
+            qc_json = json.loads(
+                qc_json_path(pfx, "extract").read_text(encoding="utf-8")
+            )
+            self.assertIn("ultra_hmw_fraction", qc_json["fragmentomics"])
+
+            ref_meta = ReferenceMetadata(
+                bin_size=100, contig_lengths={"chr1": 300}, branches=("autosomal",)
+            )
+            buf_no_m = extract_for_predict(bam_path, ref_meta, collect_motifs=False)
+            self.assertIsNone(buf_no_m.motif_groups)
+            np.testing.assert_array_equal(buf_no_m.mapq_sum, [145, 0, 0])
+            buf_with_m = extract_for_predict(bam_path, ref_meta, collect_motifs=True)
+            if buf_with_m.motif_groups is None:
+                self.fail("expected non-None motif_groups when collect_motifs=True")
+            np.testing.assert_array_equal(buf_with_m.motif_groups, motifs)
 
 
 class TestExtractPublishedCram(unittest.TestCase):
@@ -809,6 +896,19 @@ class TestExtractPublishedCram(unittest.TestCase):
             self.assertGreater(frag_meta.total_paired_fragments, 0)
             self.assertGreater(sum(cram_tbl.column("endpoint_count").to_pylist()), 0)
             self.assertGreater(sum(cram_tbl.column("frag_gc_sum").to_pylist()), 0.0)
+            self.assertGreater(sum(cram_tbl.column("mapq_sum").to_pylist()), 0)
+            self.assertEqual(cram_tbl.column("motif_groups").null_count, 0)
+            cram_motifs = fixed_size_list_to_numpy(
+                cram_tbl.column("motif_groups"), NUM_MOTIF_GROUPS, np.uint32
+            )
+            self.assertTrue(
+                bool(
+                    np.all(
+                        cram_motifs.sum(axis=1)
+                        <= cram_tbl.column("endpoint_count").to_numpy()
+                    )
+                )
+            )
 
             for path, thr in ((bam, 2), (csi_bam, 2), (unidx_bam, 1)):
                 other = extract_sample_table(
@@ -874,6 +974,7 @@ class TestExtractPublishedCram(unittest.TestCase):
                     )
                     meta = SampleMetadata.from_table(tbl)
                     self.assertEqual(meta.paired_end, exp_pe)
+                    self.assertEqual(tbl.column("motif_groups").null_count, 0)
                     self.assertEqual(list(meta.contig_order), exp["contig_order"])
                     self.assertEqual(tbl.column("count").to_pylist(), exp["counts"])
                     self.assertEqual(

@@ -17,6 +17,7 @@ from ccnv.models import (
     BRANCH_FEMALE_SEX,
     BRANCH_MALE_SEX,
     NUM_FRAG_BANDS,
+    NUM_MOTIF_GROUPS,
     NUM_PROTOTYPES_PER_BIN,
     SAMPLE_SCHEMA,
     SCHEMA_VERSION,
@@ -97,6 +98,8 @@ def _make_predict_sample_table(
         "endpoint_count": z32,
         "frag_gc_sum": pa.array([0.0] * n, type=pa.float32()),
         "frag_bands": pa.nulls(n, type=pa.list_(pa.uint32(), NUM_FRAG_BANDS)),
+        "mapq_sum": z32,
+        "motif_groups": pa.nulls(n, type=pa.list_(pa.uint32(), NUM_MOTIF_GROUPS)),
     }
     return pa.table(cols, schema=SAMPLE_SCHEMA.with_metadata(metadata))
 
@@ -444,6 +447,10 @@ class TestQCReference(unittest.TestCase):
                 "female_chrx_ratio_mean": 1.0,
                 "female_chrx_ratio_std": 0.015,
                 "alpha_1": -0.5,
+                "ff_size_std": 0.022,
+                "ffa_oof_r2": 0.82,
+                "alpha_dm_frag": 4500.0,
+                "alpha_dm_motif": 3200.0,
             }
             table = make_reference_table(
                 branches=branches,
@@ -478,6 +485,10 @@ class TestQCReference(unittest.TestCase):
             self.assertEqual(p_qc["informative_ffy_bins"], 15)
             self.assertAlmostEqual(float(p_qc["yfrac_threshold"]), 0.005)
             self.assertAlmostEqual(float(p_qc["female_chrx_ratio_std"]), 0.015)
+            self.assertAlmostEqual(float(p_qc["ff_size_std"]), 0.022)
+            self.assertAlmostEqual(float(p_qc["ffa_oof_r2"]), 0.82)
+            self.assertAlmostEqual(float(p_qc["alpha_dm_frag"]), 4500.0)
+            self.assertAlmostEqual(float(p_qc["alpha_dm_motif"]), 3200.0)
 
             branches_dict = outputs.data["branches"]
             if not isinstance(branches_dict, dict):

@@ -24,6 +24,7 @@ import helpers
 import yaml
 
 import ccnv._core as core_mod
+import ccnv.features as features_mod
 import ccnv.features.fragmentomics as ff_mod
 import ccnv.models as models_mod
 import ccnv.predict as pred_mod
@@ -310,6 +311,7 @@ class TestPackagingContracts(unittest.TestCase):
             self.assertFalse(hasattr(mod, "PLOTLY_CDN_URL"))
             self.assertIn("PLOTLY_VERSION", mod.__all__)
             self.assertIn("PLOTLY_BUNDLE_RESOURCE", mod.__all__)
+        self.assertNotIn("infer_segment_ploidies", report_mod.__all__)
         self.assertEqual(report_mod.PLOTLY_VERSION, "2.35.2")
         self.assertEqual(
             report_mod.PLOTLY_BUNDLE_RESOURCE, "plotly-gl2d-2.35.2.min.js.gz"
@@ -629,6 +631,8 @@ class TestStatsPackageExports(unittest.TestCase):
             "FRAG_NUM_BINS",
             "LN2_SQ",
             "LOG_WAVE_CLIP",
+            "QUAD_NODES_16",
+            "QUAD_WEIGHTS_16",
             "ContigSegmentationInput",
             "FragmentomicLandmarks",
             "LogitEnsembleFit",
@@ -638,6 +642,7 @@ class TestStatsPackageExports(unittest.TestCase):
             "TwinClassification",
             "WhitenedPCAResult",
             "align_histogram",
+            "assign_bins_to_prototypes",
             "build_exogenous_covariate_basis",
             "build_fragmentomic_feature_vector",
             "build_whitened_subspace_features",
@@ -645,23 +650,32 @@ class TestStatsPackageExports(unittest.TestCase):
             "classify_sca_ray_4d",
             "classify_twin_pregnancy",
             "compute_autosomal_density",
+            "compute_autosomal_dyadic_kappas",
             "compute_band_fisher_weights",
             "compute_band_weighted_sums",
+            "compute_external_kish_loco_inflation",
             "compute_fragment_length_llr",
             "compute_helical_periodicity",
             "compute_kish_loco_inflation",
             "compute_loco_prototype_support",
             "compute_motif_diversity_score",
             "deconvolve_fetal_maternal_densities",
+            "detect_dispersion_outlier_bins",
             "effective_ffa_sigma",
+            "estimate_branch_arm_sys_var",
+            "estimate_dm_concentration_mom",
             "estimate_dyadic_inflation",
             "estimate_sample_landmarks",
             "estimate_superblock_scales",
             "evaluate_band_weighted_counts",
+            "evaluate_external_prototype_baseline",
+            "evaluate_germline_mosaic_nb_bf",
             "evaluate_loco_prototype_baseline",
             "evaluate_poisson_msy_ffy",
             "exact_poisson_log2_jensen_bias",
             "exact_poisson_log_variance",
+            "fit_autosomal_motif_densities_8",
+            "fit_cross_projected_pca_loadings",
             "fit_ff_fragmentomics_ensemble",
             "fit_forward_ffx_model",
             "fit_logit_linear_ensemble",
@@ -673,6 +687,7 @@ class TestStatsPackageExports(unittest.TestCase):
             "fuse_active_fetal_fraction_student_t4",
             "half_sample_mode",
             "hsm_biweight_mode",
+            "integrate_bounded_loglik_gl16",
             "interpolate_dyadic_inflation",
             "mad_scale",
             "partition_contiguous_superblocks",
@@ -754,6 +769,8 @@ class TestStatsPackageExports(unittest.TestCase):
     ) -> None:
         self.assertFalse(hasattr(ff_mod, "align_reference_to_weighted_sample"))
         self.assertFalse(hasattr(pred_mod, "align_reference_to_weighted_sample"))
+        self.assertNotIn("calibrate_female_chrx_cov_mean", features_mod.__all__)
+        self.assertNotIn("compute_covariate_chrx_ratio", features_mod.__all__)
 
         meta = PrenatalModelMetadata(
             prenatal_bin_size=100_000,

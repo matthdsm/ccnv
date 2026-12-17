@@ -341,15 +341,22 @@ const initAberrationsTable = ({
       if (isDisc) nDisc++;
       const rowType = activeCall || "discordant";
       const cnValid = seg.rawCn !== null && activeCall !== null && (useInitialCalls || seg.origCall === activeCall);
-      const cnDisp = cnValid ? (seg.rawCn >= 4 ? "4+" : String(seg.rawCn)) : "\u2014";
-      const cnVal = cnValid ? Number(seg.rawCn) : null;
+      const mosaicValid = !cnValid && seg.rawCn === null && seg.mosaicFrac !== null && seg.mosaicFrac !== undefined
+        && Number.isFinite(Number(seg.mosaicFrac)) && activeCall !== null && (useInitialCalls || seg.origCall === activeCall);
+      const intCnVal = cnValid ? Number(seg.rawCn) : null;
+      const cnDisp = cnValid
+        ? (seg.rawCn >= 4 ? "4+" : String(seg.rawCn))
+        : (mosaicValid ? `mos (${(Number(seg.mosaicFrac) * 100).toFixed(1)}%)` : "\u2014");
+      const cnVal = cnValid
+        ? intCnVal
+        : (mosaicValid ? (seg.baselinePloidy ?? 2) + (activeCall === "gain" ? 1 : -1) * Number(seg.mosaicFrac) : null);
       let iscnVal = null;
       if (hasCyto && activeCall !== null) {
         if (useInitialCalls && seg.origIscn) iscnVal = seg.origIscn;
         else {
           iscnVal = formatIscnNotation(
             seg.chrom, seg.cytoFirst, seg.cytoLast, seg.s, seg.e,
-            activeCall, cnVal, seg.mosaicFrac, D.genome_build || null, seg.baselinePloidy
+            activeCall, intCnVal, seg.mosaicFrac, D.genome_build || null, seg.baselinePloidy
           );
         }
       }
@@ -490,7 +497,9 @@ const initAberrationsTable = ({
         "contig", "start", "end", "size_bp",
         ...(hasCyto ? ["cytoband", "iscn"] : []),
         ...(hasGenes ? ["gene_count", "genes"] : []),
-        "type", "copy_number", "log2_ratio", "zscore", "q_value", "bins",
+        "type", "copy_number",
+        ...(!isPrenatal ? ["mosaic_fraction"] : []),
+        "log2_ratio", "zscore", "q_value", "bins",
         ...(isPrenatal
           ? [
               "origin", "mosaic_fraction", "implied_ff", "expected_log2r",
@@ -501,6 +510,9 @@ const initAberrationsTable = ({
       const lines = [hdr.join("\t")];
       for (let i = 0; i < abVisibleRows.length; i++) {
         const rec = abVisibleRows[i];
+        const mosaicTsv = rec.mosaicFrac !== null && rec.mosaicFrac !== undefined
+          ? Number(rec.mosaicFrac).toFixed(4)
+          : "";
         const cols = [
           cleanTsv(D.contigs[rec.ci]),
           rec.s,
@@ -510,6 +522,7 @@ const initAberrationsTable = ({
           ...(hasGenes ? [rec.geneCount, cleanTsv(rec.genesTsv)] : []),
           rec.type,
           rec.cnDisp === "\u2014" ? "" : rec.cnDisp,
+          ...(!isPrenatal ? [mosaicTsv] : []),
           rec.r.toFixed(6),
           rec.z === null || Number.isNaN(rec.z)
             ? ""
@@ -519,7 +532,7 @@ const initAberrationsTable = ({
           ...(isPrenatal
             ? [
                 cleanTsv(rec.originCall || ""),
-                rec.mosaicFrac !== null && rec.mosaicFrac !== undefined ? Number(rec.mosaicFrac).toFixed(4) : "",
+                mosaicTsv,
                 rec.impliedFF !== null && rec.impliedFF !== undefined ? Number(rec.impliedFF).toFixed(4) : "",
                 rec.expR !== null && rec.expR !== undefined ? Number(rec.expR).toFixed(5) : "",
                 rec.isDisc,

@@ -48,6 +48,7 @@ class _MergedCall:
     discordant: bool
     discordance_reason: str | None
     origin_call: str | None
+    mosaic_fraction: float | None = None
 
 
 def _merge_adjacent_calls(segments: Sequence[SegmentResult]) -> list[_MergedCall]:
@@ -58,7 +59,8 @@ def _merge_adjacent_calls(segments: Sequence[SegmentResult]) -> list[_MergedCall
     )
     merged: list[_MergedCall] = []
     for seg in called:
-        assert seg.call is not None
+        if seg.call is None:
+            continue
         item = _MergedCall(
             contig=seg.contig,
             start=int(seg.start),
@@ -68,6 +70,7 @@ def _merge_adjacent_calls(segments: Sequence[SegmentResult]) -> list[_MergedCall
             discordant=bool(seg.discordant),
             discordance_reason=seg.discordance_reason,
             origin_call=seg.origin_call,
+            mosaic_fraction=seg.mosaic_fraction,
         )
         if (
             merged
@@ -75,6 +78,7 @@ def _merge_adjacent_calls(segments: Sequence[SegmentResult]) -> list[_MergedCall
             and merged[-1].end == item.start
             and merged[-1].call == item.call
             and merged[-1].copy_number == item.copy_number
+            and (merged[-1].mosaic_fraction is None) == (item.mosaic_fraction is None)
             and merged[-1].origin_call == item.origin_call
             and merged[-1].discordant == item.discordant
             and merged[-1].discordance_reason == item.discordance_reason
@@ -89,6 +93,7 @@ def _merge_adjacent_calls(segments: Sequence[SegmentResult]) -> list[_MergedCall
                 discordant=prev.discordant,
                 discordance_reason=prev.discordance_reason,
                 origin_call=prev.origin_call,
+                mosaic_fraction=prev.mosaic_fraction,
             )
         else:
             merged.append(item)
@@ -145,6 +150,17 @@ class TestSyntheticTestdataRegression(unittest.TestCase):
             obs = unmatched.pop(match_idx)
             if check_copy_number:
                 self.assertEqual(obs.copy_number, raw_ev["copy_number"])
+                if "mosaic_fraction" in raw_ev:
+                    exp_mf = raw_ev["mosaic_fraction"]
+                    if exp_mf is None:
+                        self.assertIsNone(obs.mosaic_fraction)
+                    elif isinstance(exp_mf, (int, float)):
+                        self.assertIsNotNone(obs.mosaic_fraction)
+                        self.assertAlmostEqual(
+                            float(obs.mosaic_fraction or 0.0),
+                            float(exp_mf),
+                            delta=0.05,
+                        )
             if check_prenatal_origin:
                 self.assertEqual(obs.discordant, bool(raw_ev["discordant"]))
                 self.assertEqual(obs.discordance_reason, raw_ev["discordance_reason"])
@@ -242,6 +258,53 @@ class TestSyntheticTestdataRegression(unittest.TestCase):
         with self.assertRaises(SchemaVersionError):
             validate_sample_table(pq.read_table(v1_sample))
 
+    def test_archived_schema_2_fixtures_raise_unwrapped_schema_version_error(
+        self,
+    ) -> None:
+        sample_rels = (
+            "extract/schema_2.0/sample3_equCab-T2T.ccnv",
+            "extract/schema_2.0/sample4_GRCh38-noalt-WGS.ccnv",
+            "predict/prenatal/schema_2.0/twins/twin_ff_01.ccnv",
+            "predict/prenatal/schema_2.0/sca/sca_xo_01.ccnv",
+        )
+        ref_rels = (
+            "reference/schema_2.0/NIPS.GRCh38-noalt.100kb.ccnv",
+            "reference/schema_2.0/WGS-full-pass.GRCh38-noalt.10kb.ccnv",
+            "reference/schema_2.0/WGS-low-pass.GRCh38-noalt.15kb.ccnv",
+            "reference/schema_2.0/flat_equCab-T2T.100kb.ccnv",
+        )
+        sample_paths: list[Path] = []
+        for rel in sample_rels:
+            with self.subTest(archived_sample=rel):
+                sample_p = pf.ensure_testdata_file(rel)
+                sample_paths.append(sample_p)
+                with self.assertRaises(SchemaVersionError):
+                    read_sample_buffers(sample_p)
+
+        ref_paths: list[Path] = []
+        for rel in ref_rels:
+            with self.subTest(archived_reference=rel):
+                ref_p = pf.ensure_testdata_file(rel)
+                ref_paths.append(ref_p)
+                with self.assertRaises(SchemaVersionError):
+                    read_reference_parquet(ref_p, check_rows=False)
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            self.assertRaises(SchemaVersionError),
+        ):
+            run_predict(
+                PredictConfig(
+                    sample=sample_paths[0],
+                    reference=ref_paths[-1],
+                    prefix=Path(tmpdir) / "legacy_v2",
+                    mode=AnalysisMode.germline,
+                    plot=False,
+                    vcf=False,
+                    threads=1,
+                )
+            )
+
     def test_all_synthetic_germline_predict_samples_match_planted_truth(self) -> None:
         truth = pf.load_testdata_truth("predict/germline/synthetic/truth.json")
         samples = pf.require_dict(truth, "samples")
@@ -331,8 +394,24 @@ class TestSyntheticTestdataRegression(unittest.TestCase):
                         qc = json.loads(out.qc_json_path.read_text(encoding="utf-8"))
                         pr = qc["prenatal"]
                         self.assertEqual(pr["fetal_sex"], exp["fetal_sex"])
-                        self.assertEqual(pr["sca"]["call"], exp["sca_call"])
-                        self.assertEqual(pr["gestation"], exp["gestation"])
+                        is_fm_advisory = name == "twin_fm" and not twins_flag
+                        exp_sca = (
+                            exp["sca_call_no_twins"]
+                            if is_fm_advisory
+                            else exp["sca_call"]
+                        )
+                        exp_gest = (
+                            exp["gestation_no_twins"]
+                            if is_fm_advisory
+                            else exp["gestation"]
+                        )
+                        exp_events = (
+                            exp["events_no_twins"] if is_fm_advisory else events
+                        )
+                        if not isinstance(exp_events, list):
+                            self.fail(f"expected events list for {name}")
+                        self.assertEqual(pr["sca"]["call"], exp_sca)
+                        self.assertEqual(pr["gestation"], exp_gest)
                         ff_tol = 0.04 if name != "chry_del_high_mw_xy" else 0.05
                         self.assertAlmostEqual(
                             float(pr["active_ff"]), planted_ff, delta=ff_tol
@@ -340,6 +419,7 @@ class TestSyntheticTestdataRegression(unittest.TestCase):
                         self.assertEqual(qc["fragmentomics"]["warnings"], exp_warnings)
                         if name == "twin_fm":
                             self.assertEqual(pr["twin"]["call"], exp["twin_call"])
+                            self.assertEqual(bool(pr["twin"]["is_twin"]), twins_flag)
                             self.assertGreater(
                                 float(pr["twin"]["twin_probability"]), 0.8
                             )
@@ -353,8 +433,20 @@ class TestSyntheticTestdataRegression(unittest.TestCase):
                                 pf.require_float(exp, "planted_female_ff"),
                                 delta=0.03,
                             )
+                            pr_warnings = pr.get("warnings", [])
+                            if is_fm_advisory:
+                                self.assertIsNone(pr["male_ff"])
+                                self.assertIsNone(pr["female_ff"])
+                                for warn in pf.optional_str_list(
+                                    exp, "warnings_no_twins"
+                                ):
+                                    self.assertIn(warn, pr_warnings)
+                            else:
+                                self.assertNotIn(
+                                    "suspected_twin_discordance", pr_warnings
+                                )
                         self._assert_planted_events(
-                            out.segments, events, check_prenatal_origin=True
+                            out.segments, exp_events, check_prenatal_origin=True
                         )
 
 
@@ -363,33 +455,52 @@ class TestSyntheticTestdataRegression(unittest.TestCase):
     "set CCNV_RUN_REAL_TESTDATA=1 to run full real-world regression suite (~214 MB)",
 )
 class TestRealWorldTestdataRegression(unittest.TestCase):
-    """Full regression checks against all real-world datasets in copynumber-cnv-testdata."""
+    """Full regression checks against real-world Schema 3.0.0 datasets in copynumber-cnv-testdata."""
+
+    def _require_schema3_file(self, relpath: str) -> Path:
+        local_root = pf._local_testdata_root()
+        if local_root is not None:
+            candidate = local_root / relpath
+            if candidate.is_file():
+                return candidate
+        cached = pf.EXTRACT_FIXTURES / "testdata" / relpath
+        if cached.is_file() and cached.stat().st_size > 0:
+            return cached
+        self.skipTest(f"optional Schema 3.0.0 clinical fixture not staged: {relpath}")
+        raise AssertionError("unreachable")
+
+    def _load_schema3_truth(self, relpath: str) -> dict[str, object]:
+        path = self._require_schema3_file(relpath)
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            self.fail(f"expected JSON object in {relpath}")
+        return loaded
 
     def test_real_references_validate_and_match_expected_ref_qc_verdicts(self) -> None:
         cases = (
             (
-                "reference/schema_2.0/NIPS.GRCh38-noalt.100kb.ccnv",
+                "reference/schema_3.0/NIPS.GRCh38-noalt.100kb.ccnv",
                 1060,
                 False,
                 "WARN",
                 "n_refs<150",
             ),
             (
-                "reference/schema_2.0/WGS-full-pass.GRCh38-noalt.10kb.ccnv",
+                "reference/schema_3.0/WGS-full-pass.GRCh38-noalt.10kb.ccnv",
                 79,
                 False,
                 "WARN",
                 "n_refs<150",
             ),
             (
-                "reference/schema_2.0/WGS-low-pass.GRCh38-noalt.15kb.ccnv",
+                "reference/schema_3.0/WGS-low-pass.GRCh38-noalt.15kb.ccnv",
                 715,
                 False,
                 "WARN",
                 "n_refs<150",
             ),
             (
-                "reference/schema_2.0/flat_equCab-T2T.100kb.ccnv",
+                "reference/schema_3.0/flat_equCab-T2T.100kb.ccnv",
                 0,
                 True,
                 "WARN",
@@ -398,7 +509,7 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
         )
         for rel, exp_count, exp_flat, exp_verdict, exp_msg in cases:
             with self.subTest(reference=rel):
-                ref_path = pf.ensure_testdata_file(rel)
+                ref_path = self._require_schema3_file(rel)
                 tbl, meta = read_reference_parquet(ref_path, check_rows=True)
                 self.assertEqual(meta.sample_count, exp_count)
                 self.assertEqual(meta.flat, exp_flat)
@@ -423,8 +534,8 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
         cases = (
             (
                 "equcab_flat",
-                "extract/schema_2.0/sample3_equCab-T2T.ccnv",
-                "reference/schema_2.0/flat_equCab-T2T.100kb.ccnv",
+                "extract/schema_3.0/sample3_equCab-T2T.ccnv",
+                "reference/schema_3.0/flat_equCab-T2T.100kb.ccnv",
                 None,
                 20_000,
                 3.0,
@@ -432,8 +543,8 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
             ),
             (
                 "grch38_wgs",
-                "extract/schema_2.0/sample4_GRCh38-noalt-WGS.ccnv",
-                "reference/schema_2.0/WGS-full-pass.GRCh38-noalt.10kb.ccnv",
+                "extract/schema_3.0/sample4_GRCh38-noalt-WGS.ccnv",
+                "reference/schema_3.0/WGS-full-pass.GRCh38-noalt.10kb.ccnv",
                 "female",
                 250_000,
                 1.35,
@@ -454,8 +565,8 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
                 with self.subTest(sample=name):
                     out = run_predict(
                         PredictConfig(
-                            sample=pf.ensure_testdata_file(sample_rel),
-                            reference=pf.ensure_testdata_file(ref_rel),
+                            sample=self._require_schema3_file(sample_rel),
+                            reference=self._require_schema3_file(ref_rel),
                             prefix=root / name,
                             mode=AnalysisMode.germline,
                             plot=False,
@@ -477,11 +588,15 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
                     self.assertLessEqual(total_calls, max_calls)
 
     def test_real_prenatal_twins_and_scas_match_clinical_truth(self) -> None:
-        nips_ref = pf.ensure_testdata_file(
-            "reference/schema_2.0/NIPS.GRCh38-noalt.100kb.ccnv"
+        nips_ref = self._require_schema3_file(
+            "reference/schema_3.0/NIPS.GRCh38-noalt.100kb.ccnv"
         )
-        twins_truth = pf.load_testdata_truth("predict/prenatal/twins/truth.json")
-        sca_truth = pf.load_testdata_truth("predict/prenatal/sca/truth.json")
+        twins_truth = self._load_schema3_truth(
+            "predict/prenatal/schema_3.0/twins/truth.json"
+        )
+        sca_truth = self._load_schema3_truth(
+            "predict/prenatal/schema_3.0/sca/truth.json"
+        )
         twins_samples = pf.require_dict(twins_truth, "samples")
         sca_samples = pf.require_dict(sca_truth, "samples")
 
@@ -490,8 +605,8 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
             for name in twins_samples:
                 exp = pf.require_dict(twins_samples, name)
                 with self.subTest(twin=name):
-                    sample_p = pf.ensure_testdata_file(
-                        f"predict/prenatal/twins/{exp['file']}"
+                    sample_p = self._require_schema3_file(
+                        f"predict/prenatal/schema_3.0/twins/{exp['file']}"
                     )
                     out = run_predict(
                         PredictConfig(
@@ -521,13 +636,13 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
                         self.assertGreater(f_ff, 0.01)
                         self.assertLess(m_ff, act_ff)
 
-            # Verify automatic mixed-sex twin detection without --twins on twin_fm_01
+            # Verify advisory mixed-sex twin warning without --twins on twin_fm_01.
             fm_auto_exp = pf.require_dict(twins_samples, "twin_fm_01")
             with self.subTest(twin_auto="twin_fm_01"):
                 out_auto = run_predict(
                     PredictConfig(
-                        sample=pf.ensure_testdata_file(
-                            f"predict/prenatal/twins/{fm_auto_exp['file']}"
+                        sample=self._require_schema3_file(
+                            f"predict/prenatal/schema_3.0/twins/{fm_auto_exp['file']}"
                         ),
                         reference=nips_ref,
                         prefix=root / "twin_fm_01_auto",
@@ -541,18 +656,20 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
                 if out_auto.qc_json_path is None:
                     self.fail("expected qc_json_path")
                 qc_auto = json.loads(out_auto.qc_json_path.read_text(encoding="utf-8"))
-                self.assertEqual(qc_auto["prenatal"]["twin"]["call"], "FM")
-                self.assertGreater(
-                    float(qc_auto["prenatal"]["twin"]["twin_probability"]), 0.5
-                )
+                pr_auto = qc_auto["prenatal"]
+                self.assertEqual(pr_auto["gestation"], "singleton")
+                self.assertFalse(pr_auto["twin"]["is_twin"])
+                self.assertEqual(pr_auto["twin"]["call"], "FM")
+                self.assertGreater(float(pr_auto["twin"]["twin_probability"]), 0.8)
+                self.assertIn("suspected_twin_discordance", pr_auto.get("warnings", []))
 
             for name in sca_samples:
                 exp = pf.require_dict(sca_samples, name)
                 with self.subTest(sca=name):
                     out = run_predict(
                         PredictConfig(
-                            sample=pf.ensure_testdata_file(
-                                f"predict/prenatal/sca/{exp['file']}"
+                            sample=self._require_schema3_file(
+                                f"predict/prenatal/schema_3.0/sca/{exp['file']}"
                             ),
                             reference=nips_ref,
                             prefix=root / name,

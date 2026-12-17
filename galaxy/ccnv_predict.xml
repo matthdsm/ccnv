@@ -84,6 +84,8 @@
         --min-reference-bins '$calling.min_reference_bins'
         --mask-repeats '$calling.mask_repeats'
         --max-blacklist-gap '$calling.max_blacklist_gap'
+        $calling.mosaic
+        --min-mosaic-fraction '$calling.min_mosaic_fraction'
         $deliverables.plot
     );
     #if $deliverables.cytobands:
@@ -117,7 +119,7 @@
                 </param>
             </when>
             <when value="prenatal">
-                <param argument="--twins" type="boolean" truevalue="--twins" falsevalue="--no-twins" checked="false" label="Known twin pregnancy" help="Force twin pregnancy modeling; leave unchecked for automatic singleton/twin stoichiometry evaluation."/>
+                <param argument="--twins" type="boolean" truevalue="--twins" falsevalue="--no-twins" checked="false" label="Known twin pregnancy" help="Declare a known twin pregnancy; leave unchecked to preserve singleton calling while emitting an advisory warning on suspected opposite-sex twins."/>
             </when>
         </conditional>
         <expand macro="optional_fasta_macro"/>
@@ -129,6 +131,8 @@
             <param argument="--min-reference-bins" type="integer" value="3" min="1" label="Minimum within-sample reference prototypes"/>
             <param argument="--mask-repeats" type="integer" value="3" min="1" label="Within-sample outlier masking iterations"/>
             <param argument="--max-blacklist-gap" type="integer" value="2000000" min="0" label="Maximum masked gap (bp)" help="Contig gaps exceeding this span split segments into separate euchromatic arm blocks."/>
+            <param argument="--mosaic" type="boolean" truevalue="--mosaic" falsevalue="--no-mosaic" checked="true" label="Enable germline mosaic CNV calling" help="Detect sub-clonal germline mosaic CNVs alongside discrete integer states; disable to restrict germline calling to integer copy numbers."/>
+            <param argument="--min-mosaic-fraction" type="float" value="0.15" min="0.05" max="0.85" label="Minimum germline mosaic fraction" help="Minimum cellular fraction in [0.05, 0.85] required to call a germline mosaic CNV."/>
         </section>
         <section name="deliverables" title="Output deliverables" expanded="false">
             <param argument="--plot" type="boolean" truevalue="--plot" falsevalue="--no-plot" checked="true" label="Generate self-contained offline HTML genome plot" help="Embeds bundled Plotly WebGL, GRCh38/custom cytobands, GRCh38/custom gene annotations, and a collapsible aberrations table with &lt;sample&gt;_aberrations.tsv export."/>
@@ -205,9 +209,9 @@
     <help><![CDATA[
 **What it does**
 
-``ccnv predict`` normalizes a test sample (``.ccnv``, BAM, or CRAM) against a reference model via robust Huber PCA projection and off-chromosome Prototype Graph medians, partitions chromosomes across euchromatic arm blocks using calibrated PELT segmentation, scores intervals with multi-scale BLUE precision Z-scores, and calls discrete copy-number states (``CN in {0, 1, 2, 3, 4+}``).
+``ccnv predict`` normalizes a test sample (``.ccnv``, BAM, or CRAM) against a reference model via robust Huber PCA projection and autosomal-anchored off-chromosome Prototype Graph medians, partitions chromosomes across euchromatic arm blocks using calibrated PELT segmentation, scores intervals with arm-floored multi-scale BLUE precision Z-scores, and calls discrete integer copy-number states (``CN in {0, 1, 2, 3, 4+}``) alongside default-on germline sub-clonal mosaic CNVs (disable with ``--no-mosaic``).
 
-In ``prenatal`` mode, it additionally computes fused multi-modal fetal fraction (``FFY``, ``FFA``, ``FFX``, ``FF_size``), 4D sex-chromosome aneuploidy classification, twin stoichiometry (``FF``, ``FM``, ``MM``), male-fetus 5 kb ``chrY`` MSY normalization, segment discordance checks, and 5-state biological origin classification.
+In ``prenatal`` mode, it additionally computes fused multi-modal fetal fraction (``FFY``, unified 100 kb ``FFA`` and ``FFX``, 35-feature ``FF_size``), normalized 4D sex-chromosome aneuploidy classification with Dirichlet-Multinomial ``45,X`` splitting, opt-in ``--twins`` stoichiometry (``FF``, ``FM``, ``MM``; advisory-only warning when ``--no-twins``), male-fetus 5 kb ``chrY`` MSY normalization, segment discordance checks, 99%-power sample-adaptive ``LoD_FF``, and 5-state biological origin classification with chaotic-genome guarding.
 
 **Outputs**
 

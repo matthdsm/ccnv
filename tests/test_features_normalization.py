@@ -18,7 +18,9 @@ from ccnv.features.cohort import (
     build_fisher_weighted_cohort,
     load_and_assemble_cohort,
 )
+from ccnv.features.covariates import covariate_features
 from ccnv.features.normalization import (
+    AutosomalAnchorState,
     BranchModel,
     BranchNormalizationResult,
     normalize_sample_branch,
@@ -280,21 +282,9 @@ class TestNormalization(unittest.TestCase):
             )
             ref_tbl = build_reference_table(cohort, ref_cfg)
             ref_meta = ReferenceMetadata.from_schema(ref_tbl.schema)
-            branch_model_15x = build_branch_model(ref_tbl, BRANCH_AUTOSOMAL, ref_meta)
-            branch_model_15x = BranchModel(
-                branch=branch_model_15x.branch,
-                contigs=branch_model_15x.contigs,
-                starts=branch_model_15x.starts,
-                ends=branch_model_15x.ends,
-                counts=branch_model_15x.counts,
+            branch_model_15x = replace(
+                build_branch_model(ref_tbl, BRANCH_AUTOSOMAL, ref_meta),
                 masked=mappability < 0.50,
-                pca_mean=branch_model_15x.pca_mean,
-                pca_loadings=branch_model_15x.pca_loadings,
-                proto_ids=branch_model_15x.proto_ids,
-                proto_weights=branch_model_15x.proto_weights,
-                mean_distance=branch_model_15x.mean_distance,
-                null_mean=branch_model_15x.null_mean,
-                bio_dispersion=branch_model_15x.bio_dispersion,
                 gc=gc.astype(np.float32),
                 mappability=mappability.astype(np.float32),
                 bin_size=bin_size,
@@ -470,7 +460,7 @@ class TestNormalization(unittest.TestCase):
             pids[20:, 0] = 0
             pw = np.zeros((n_bins, NUM_PROTOTYPES_PER_BIN), dtype=np.float16)
             pw[:, 0] = np.float16(1.0)
-            _, disp_unscaled = calibrate_prototype_dispersion(
+            _, disp_unscaled, _, _ = calibrate_prototype_dispersion(
                 weighted.counts,
                 exp_mat,
                 c_codes,
@@ -479,7 +469,7 @@ class TestNormalization(unittest.TestCase):
                 pw,
                 pca_rank=0,
             )
-            _, disp_scaled = calibrate_prototype_dispersion(
+            _, disp_scaled, _, _ = calibrate_prototype_dispersion(
                 weighted.counts,
                 exp_mat,
                 c_codes,
@@ -907,6 +897,95 @@ class TestNormalization(unittest.TestCase):
             )
         segs = segment_and_score_genome(seg_inputs, mode="germline", z_threshold=3.0)
         self.assertEqual([s for s in segs if s.call is not None], [])
+
+    def test_autosomal_anchor_w_mapq_and_covariate_fit_mask(self) -> None:
+        from ccnv.models import BRANCH_FEMALE_SEX
+
+        # 1. covariate_features(..., fit_mask=...) fits moments strictly on fit_mask.
+        u_cov = np.array([True, True, True, True, True], dtype=np.bool_)
+        fm_cov = np.array([True, True, True, False, False], dtype=np.bool_)
+        gc_cov = np.array([0.3, 0.4, 0.5, 0.7, 0.8], dtype=np.float64)
+        z_cov = covariate_features(u_cov, gc=gc_cov, fit_mask=fm_cov)
+        if z_cov is None:
+            self.fail("expected non-None covariate_features")
+        np.testing.assert_allclose(np.mean(z_cov[:3, 0]), 0.0, atol=1e-12)
+        np.testing.assert_allclose(np.std(z_cov[:3, 0]), 1.0, atol=1e-12)
+        self.assertGreater(float(np.mean(z_cov[3:, 0])), 3.0)
+
+        # 2. AutosomalAnchorState projects whole-chrX gain/loss without self-cancellation.
+        rng = np.random.default_rng(707)
+        n_a, n_x = 40, 12
+        gc_a = rng.uniform(0.35, 0.55, size=n_a).astype(np.float32)
+        gc_x = rng.uniform(0.35, 0.55, size=n_x).astype(np.float32)
+        pids_a = np.array([[0, 0, 0, 0]] * 20 + [[1, 1, 1, 1]] * 20, dtype=np.uint16)
+        pw_a = np.tile(np.array([1.0, 0.0, 0.0, 0.0], np.float16), (n_a, 1))
+        cnt_a = 100.0 * np.exp(-3.0 * np.square(gc_a.astype(np.float64) - 0.45))
+        auto_m = replace(
+            _make_branch_model(
+                ("chr1",) * 20 + ("chr2",) * 20, cnt_a, 1.0, pids_a, pw_a
+            ),
+            gc=gc_a,
+            bin_size=5000,
+        )
+        auto_res = normalize_sample_branch(cnt_a, np.ones(n_a, np.float32), auto_m)
+        self.assertIsInstance(auto_res.anchor, AutosomalAnchorState)
+        pids_x = np.tile(np.array([0, 1, 0, 0], np.uint16), (n_x, 1))
+        pw_x = np.tile(np.array([0.5, 0.5, 0.0, 0.0], np.float16), (n_x, 1))
+        base_x = 100.0 * np.exp(-3.0 * np.square(gc_x.astype(np.float64) - 0.45))
+        sex_m = replace(
+            _make_branch_model(("chrX",) * n_x, base_x, 1.0, pids_x, pw_x),
+            branch=BRANCH_FEMALE_SEX,
+            gc=gc_x,
+            bin_size=5000,
+        )
+        for mult, exp_log2 in ((1.5, math.log2(1.5)), (0.5, -1.0)):
+            sx = normalize_sample_branch(
+                base_x * mult, np.ones(n_x, np.float32), sex_m, anchor=auto_res.anchor
+            )
+            self.assertAlmostEqual(float(np.median(sx.ratios)), exp_log2, delta=0.05)
+
+        # 3. w_mapq precision weighting, ref_mean_mapq sentinel, and zero-sum guard.
+        c4 = np.full(4, 100.0, dtype=np.float64)
+        e4 = np.ones(4, dtype=np.float32)
+        pw4 = np.tile(np.array([1.0, 0.0, 0.0, 0.0], np.float16), (4, 1))
+        m4 = _make_branch_model(
+            ("chr1", "chr1", "chr2", "chr2"), c4, 1.0, np.zeros((4, 4), np.uint16), pw4
+        )
+        res_mq = normalize_sample_branch(
+            c4,
+            e4,
+            m4,
+            mapq_sum=np.array([6000, 1500, 500, 6000], np.uint32),
+            mask_repeats=1,
+        )
+        np.testing.assert_allclose(res_mq.counts, [100.0, 25.0, 6.25, 100.0], rtol=1e-6)
+        self.assertAlmostEqual(
+            float(res_mq.weights[1] / res_mq.weights[0]), 0.25, delta=1e-3
+        )
+        self.assertAlmostEqual(
+            float(res_mq.weights[2] / res_mq.weights[0]), 0.0625, delta=1e-3
+        )
+        res_zero = normalize_sample_branch(
+            c4, e4, m4, mapq_sum=np.zeros(4, np.uint32), mask_repeats=1
+        )
+        np.testing.assert_allclose(res_zero.counts, c4, rtol=1e-6)
+        m4_ref = replace(
+            m4,
+            counts=np.array([100.0, 0.0, 0.0, 100.0]),
+            ref_mean_mapq=np.array([60.0, 15.0, -1.0, 60.0], np.float32),
+        )
+        res_ref = normalize_sample_branch(
+            m4_ref.counts,
+            e4,
+            m4_ref,
+            mapq_sum=np.array([6000, 0, 0, 6000], np.uint32),
+            mask_repeats=1,
+        )
+        self.assertAlmostEqual(
+            float(res_ref.expected_counts[1] / res_ref.expected_counts[2]),
+            0.25,
+            delta=1e-3,
+        )
 
 
 if __name__ == "__main__":

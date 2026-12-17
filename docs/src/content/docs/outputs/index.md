@@ -11,11 +11,11 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 
 | Stage | Artifact | Controlling Flag | Description |
 | :--- | :--- | :--- | :--- |
-| `extract` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `2.0.0` sample Parquet with binned counts, fragmentomic channels, and header metadata. |
+| `extract` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `3.0.0` sample Parquet with 9 binned count, MAPQ, fragmentomic, and 5' motif channels plus header metadata. |
 | `extract` | `<prefix>.ccnv.extract_qc.json` | always | MultiQC-compatible stage QC report with read filter counters, fragmentomics, and `"run"` provenance ([QC Reports](qc-reports.md#extract)). |
-| `reference` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `2.0.0` reference Parquet with branch models, PCA loadings, prototypes, and optional prenatal models. |
+| `reference` | `<prefix>.ccnv` | always | Zstandard-compressed Schema `3.0.0` reference Parquet with 18-column autosomal-anchored branch models, PCA loadings, prototypes, and optional prenatal models. |
 | `reference` | `<prefix>.ccnv.reference_qc.json` | `--qc-report` (default) | MultiQC-compatible reference audit report with branch verdicts and `"run"` provenance; disable with `--no-qc-report` ([QC Reports](qc-reports.md#reference--ref-qc)). |
-| `ref-gc` | `<prefix>.gc.ccnv` | always | Zstandard-compressed Schema `2.0.0` pre-parsed GC track Parquet storing additive per-bin GC, valid-base, and 200 bp quantile counts for fast `--gc` loading. |
+| `ref-gc` | `<prefix>.gc.ccnv` | always | Zstandard-compressed Schema `3.0.0` pre-parsed GC track Parquet storing additive per-bin GC, valid-base, and 200 bp quantile counts for fast `--gc` loading. |
 | `ref-gc` | `<prefix>.ccnv.ref_gc_qc.json` | always | MultiQC-compatible GC track preparation report with bin counts, mean GC, and `"run"` provenance ([QC Reports](qc-reports.md#ref-gc)). |
 | `ref-qc` | `<prefix>.ccnv.ref_qc.json` | always | MultiQC-compatible standalone reference usability audit (`PASS`, `WARN`, `FAIL`) and `"run"` provenance ([QC Reports](qc-reports.md#reference--ref-qc)). |
 | `predict` | `<prefix>_bins.bed.gz` (+ `.tbi`/`.csi`) | always | Per-bin normalized $\log_2$ ratios, Z-scores, precision weights, reference counts, mask status, and branch. |
@@ -35,11 +35,11 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 
 ## Parquet Artifacts (`<prefix>.ccnv`)
 
-Sample, reference, and pre-parsed GC track `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables adhering to Schema `2.0.0`, validated before computation without persisting internal filesystem paths or clinical patient identifiers.
+Sample, reference, and pre-parsed GC track `.ccnv` files are Zstandard-compressed Apache Arrow Parquet tables adhering to Schema `3.0.0`, validated before computation without persisting internal filesystem paths or clinical patient identifiers.
 
 ### Sample Parquet (`extract`)
 
-Sample tables store 7 coordinate-free per-bin columns; bin intervals `[start, end)` are reconstructed deterministically from `ccnv.contig_order`, `ccnv.contig_lengths`, and `ccnv.bin_size` metadata.
+Sample tables store 9 coordinate-free per-bin columns; bin intervals `[start, end)` are reconstructed deterministically from `ccnv.contig_order`, `ccnv.contig_lengths`, and `ccnv.bin_size` metadata.
 
 | Column | Arrow Type | Description |
 | :--- | :--- | :--- |
@@ -47,29 +47,32 @@ Sample tables store 7 coordinate-free per-bin columns; bin intervals `[start, en
 | `paired_count` | `uint32` | Proper paired-end fragments contributing to fragmentomic sums. |
 | `frag_len_sum` | `uint64` | Sum of fragment insert lengths (bp) across paired fragments in the bin. |
 | `short_frag_count` | `uint32` | Paired fragments with insert length in $[80, 150]\text{ bp}$. |
-| `endpoint_count` | `uint32` | Fragment endpoint count falling inside the bin. |
+| `endpoint_count` | `uint32` | Strand-aware 5' cleavage endpoint count falling inside the bin (covering both mates of kept proper pairs as well as single-end reads). |
 | `frag_gc_sum` | `float32` | Sum of fragment GC fractions across paired fragments in the bin. |
-| `frag_bands` | `list<uint32>[24]` | Counts across 24 fixed-edge variable-width (`20 bp`, `10 bp`, `50 bp`, `201 bp`) fragment length bands. |
+| `frag_bands` | `fixed_size_list<uint32, 24>` (nullable) | Counts across 24 fixed-edge variable-width (`20 bp`, `10 bp`, `50 bp`, `201 bp`) fragment length bands (null on single-end libraries). |
+| `mapq_sum` | `uint32` | Sum of normalized primary-template mapping qualities (`MAPQ == 255` mapped to `60`, else capped at `60`) for continuous MAPQ precision weighting. |
+| `motif_groups` | `fixed_size_list<uint32, 8>` (nullable) | Per-bin 8-channel 5' dinucleotide cleavage counts (`CC**`, `CA**`, `CT**`, `CG**`, `AA**/AT**`, `AC**/AG**`, `G***`, `T***`) recorded at exact 5' cleavage bins on both paired-end and single-end reads. |
 
-JSON-encoded Parquet schema metadata records `ccnv.artifact_kind` (`"sample"`), `ccnv.schema_version` (schema version `2.0.0`), `ccnv.coordinate_system`, `ccnv.contig_order`, `ccnv.contig_lengths`, `ccnv.bin_size`, `ccnv.filters`, `ccnv.qc` (target-contig effective read accounting), and `ccnv.fragmentomics` (insert-size landmarks, 571-bin fragment length histogram, and 256-element 5' 4-mer end-motif counts; dropped only after non-nested in-memory rebinning).
+JSON-encoded Parquet schema metadata records `ccnv.artifact_kind` (`"sample"`), `ccnv.schema_version` (schema version `3.0.0`), `ccnv.coordinate_system`, `ccnv.contig_order`, `ccnv.contig_lengths`, `ccnv.bin_size`, `ccnv.filters`, `ccnv.qc` (target-contig effective read accounting), and `ccnv.fragmentomics` (insert-size landmarks, 571-bin `[30, 600] bp` fragment length histograms yielding zero-storage `(380, 600] bp` `ultra_hmw_fraction`, and 256-element 5' 4-mer end-motif counts; dropped only after non-nested in-memory rebinning).
 
 ### Reference Parquet (`reference`)
 
-Reference tables store 17 columns partitioned by `branch` (`autosomal`, `female_sex`, `male_sex`, plus `prenatal_autosomal` at `100 kb` and `prenatal_ffy` at `5 kb` `chrY` in `--mode prenatal`), alongside model hyperparameters in `ccnv.model` (including optional anonymous `cohort_qc` screening summaries for cohort builds) and scalar prenatal hyperparameters under `ccnv.prenatal` metadata.
+Reference tables store 18 columns partitioned by `branch` (`autosomal`, `female_sex`, `male_sex`, plus `prenatal_autosomal` at `100 kb` and `prenatal_ffy` at `5 kb` `chrY` in `--mode prenatal`), alongside model hyperparameters in `ccnv.model` (including optional anonymous `cohort_qc` screening summaries, per-branch arm systematic variance `branch_sys_var_log2`, and pre-EB repeat auto-mask tallies `repeat_mask_summary`) and scalar prenatal hyperparameters under `ccnv.prenatal` metadata (35-feature `ff_frag_*`, `ffa_oof_r2`, `alpha_dm_frag`, `alpha_dm_motif`, `p_fetal_motif_8`, `p_maternal_motif_8`).
 
 | Column | Arrow Type | Description |
 | :--- | :--- | :--- |
 | `branch` | `string` | Model branch name (`autosomal`, `female_sex`, `male_sex`, `prenatal_autosomal`, `prenatal_ffy`). |
 | `contig` | `string` | Contig name matching the alignment/FASTA header. |
 | `start`, `end` | `uint32` | 0-based half-open bin interval `[start, end)`. |
-| `masked` | `bool` | Whether the bin is excluded due to high `N` content, low mappability, or coverage filters. |
+| `masked` | `bool` | Whether the bin is excluded due to high `N` content, low mappability, coverage filters, `PAR1`/`PAR2`/`XTR` masking on `male_sex`, or pre-EB repeat auto-masking. |
 | `gc`, `mappability` | `float32` | Reference GC fraction and mean mappability score for the bin. |
 | `gc_quantiles` | `fixed_size_list<float32, 8>` | 8-quantile `200 bp` sub-bin GC profile for coarse-grid Poisson bias correction. |
 | `ref_frag_len`, `ref_ep_rate` | `float32` | Cohort reference mean fragment length and endpoint rate covariates. |
-| `pca_mean`, `pca_loadings` | `float32`, `list<float32>` | Cohort variance-whitened PCA baseline mean and SVHT principal component loadings. |
-| `proto_ids`, `proto_weights` | `fixed_size_list<uint16, 4>`, `fixed_size_list<float16, 4>` | $k=4$ nearest off-chromosome prototype indices and normalized inverse-distance weights. |
+| `pca_mean`, `pca_loadings` | `float32`, `list<float32>` | Cohort variance-whitened PCA baseline mean and SVHT principal component loadings (cross-projected onto autosomal scores for `female_sex`/`male_sex`). |
+| `proto_ids`, `proto_weights` | `fixed_size_list<uint16, 4>`, `fixed_size_list<float16, 4>` | $k=4$ nearest off-chromosome prototype indices (indexing `autosomal` prototypes on `female_sex`/`male_sex`) and normalized inverse-distance weights. |
 | `mean_distance` | `float32` | Mean weighted distance to assigned prototypes (used by `ref-qc`). |
 | `null_mean`, `bio_dispersion` | `float32` | Empirical Bayes (`squeeze_var`) null log-ratio offset and depth-decomposed biological dispersion. |
+| `ref_mean_mapq` | `float32` | Post-QC cohort-pooled mean capped MAPQ (`-1.0` sentinel on masked bins, flat FASTA references, zero-MAPQ inputs, and prenatal summary branches). |
 
 ### GC Track Parquet (`ref-gc`)
 
@@ -111,6 +114,7 @@ All BED outputs are bgzipped, tab-delimited, 0-based half-open, and indexed with
 | `discordant`, `discordance_reason` | prenatal only | Boolean discordance flag and trigger (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, or `SUPER_FETAL_RATIO`). |
 | `frag_short_ratio`, `frag_llr_size` | prenatal only | Segment short-fragment ratio ($[80, 150]\text{ bp}$) and fetal-vs-maternal fragment-length log-likelihood ratio. |
 | `origin_call` | prenatal only | 5-state biological origin (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE`). |
+| `mosaic_fraction`, `mosaic_ci_low`, `mosaic_ci_high` | `_segments`, `_calls` (germline & prenatal) | Posterior mean mosaic cell fraction and 95% credible interval bounds (4 decimal places when mosaic, empty otherwise; `11`/`10` columns in germline and `18`/`17` columns in prenatal `_segments`/`_calls`). |
 | `iscn` | `_calls` | Trailing ISCN 2020/2024 copy-number notation (e.g., `seq[GRCh38] 17p12p11.2(14000001_17000000)x3`, mosaic `x3[0.35]`, or non-integer `x2~3`/`x1~2`; empty when no cytobands match). |
 
 ## VCFv4.2 Deliverables (`predict`)
@@ -124,6 +128,7 @@ Generated by default (`--vcf`; disable with `--no-vcf`). `_segments.vcf.gz` cont
 | `INFO/END`, `INFO/SVTYPE` | all VCFs | `Integer`, `String` | 1-based inclusive end coordinate and structural variant type (`DUP`, `DEL`, `CNV`). |
 | `INFO/BRANCH` | `_bins` | `String` | Model branch assigned to the bin. |
 | `INFO/IMPRECISE` | `_segments`, `_calls` | `Flag` | Marks bin-resolution imprecise CNV breakpoints. |
+| `INFO/MOSAIC_FRAC`, `INFO/MOSAIC_CI` | `_segments`, `_calls` (germline & prenatal) | `Float` (`1`, `2`) | Posterior mean mosaic fraction (4 decimals) and 95% credible interval `[low, high]` (`Number=2`, emitted when finite). |
 | `INFO/ISCN` | `_calls` | `String` | ISCN 2020/2024 copy-number notation when cytobands match (spaces percent-encoded as `%20` per VCFv4.2). |
 | `FORMAT/LOG2R`, `FORMAT/ZSCORE`, `FORMAT/WEIGHT` | all VCFs | `Float` | Normalized $\log_2$ ratio, Z-score, and precision weight. |
 | `FORMAT/REF_SIZE` | `_bins` | `Integer` | Number of within-sample reference prototypes used. |
@@ -131,7 +136,7 @@ Generated by default (`--vcf`; disable with `--no-vcf`). `_segments.vcf.gz` cont
 | `##fetalSex`, `##fetalFraction`, `##scaCall` | prenatal `_segments`, `_calls` | Header meta | Sample-level inferred fetal sex, `active_ff`, and SCA classification. |
 | `INFO/DISCORDANT`, `INFO/DISC_REASON` | prenatal `_segments`, `_calls` | `Flag`, `String` | Prenatal dosage discordance flag and reason code. |
 | `INFO/FRAG_SHORT_R`, `INFO/FRAG_LLR` | prenatal `_segments`, `_calls` | `Float` | Segment short-fragment fraction and fragment-length LLR. |
-| `INFO/ORIGIN`, `INFO/MOSAIC_FRAC` | prenatal `_segments`, `_calls` | `String`, `Float` | Biological origin call and inferred mosaic fraction (when mosaic). |
+| `INFO/ORIGIN` | prenatal `_segments`, `_calls` | `String` | 5-state biological origin classification (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE`). |
 | `FORMAT/EXP_LOG2R`, `FORMAT/IMPLIED_FF` | prenatal `_segments`, `_calls` | `Float` | Expected fetal $\log_2$ ratio and implied fetal fraction. |
 
 ## Related Output Guides

@@ -119,6 +119,7 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CORE_VERSION", env!("CARGO_PKG_VERSION"))?;
     m.add("FRAG_BAND_EDGES", frag_edges)?;
     m.add("GC_QUANTILE_EDGES", gc_edges)?;
+    m.add("NUM_MOTIF_GROUPS", alignments::NUM_MOTIF_GROUPS)?;
 
     m.add_function(wrap_pyfunction!(alignments::read_alignment_header, m)?)?;
     m.add_function(wrap_pyfunction!(alignments::scan_alignment_bins, m)?)?;

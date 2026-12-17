@@ -431,8 +431,13 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
         self.assertEqual(res_xo.call, "XO")
         self.assertGreater(res_xo.posteriors["XO"], 0.85)
 
+        res_xo_neutral_dm = classify_sca_ray_4d(
+            -0.05, 0.008, 0.0, 0.004, 0.10, 0.015, 0.10, 0.015, chrx_dm_log_bf=-0.5
+        )
+        self.assertEqual(res_xo_neutral_dm.call, "XO")
+
         res_maternal_xo = classify_sca_ray_4d(
-            -0.05, 0.008, 0.0, 0.004, 0.10, 0.015, 0.10, 0.015, chrx_llr_fetal=-2.5
+            -0.05, 0.008, 0.0, 0.004, 0.10, 0.015, 0.10, 0.015, chrx_dm_log_bf=-2.5
         )
         self.assertEqual(res_maternal_xo.call, "DISCORDANT_MIXED")
 
@@ -463,8 +468,8 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
             ff_size=None,
             clinical_priors={
                 "XX": 0.90,
-                "XO": 0.05,
-                "XXX": 0.05,
+                "XO": 0.0499985,
+                "XXX": 0.0499985,
                 "XY": 1e-6,
                 "XXY": 1e-6,
                 "XYY": 1e-6,
@@ -548,8 +553,28 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
             p_maternal_24=p_m,
             alpha_dm=10000.0,
         )
+        # Under Student-t4 polynomial tails, a 186-sigma outlier (r_obs=1.15) does not
+        # collapse exponentially to 0.95 (exact analytical mean over [0.05, 0.95] ~ 0.667).
         self.assertTrue(math.isfinite(log_ev_b))
-        self.assertGreater(m_hat_b, 0.90)
+        self.assertAlmostEqual(m_hat_b, 0.6671, delta=0.01)
+
+        log_ev_hi, m_hat_hi, _ = _integrate_mosaic_state(
+            0.05,
+            0.95,
+            0.5,
+            f_bio,
+            f_bio,
+            0.0002,
+            is_fetal=True,
+            r_obs=1.0 + 0.5 * 0.94 * f_bio,
+            sigma_r=0.0005,
+            k_band_counts=k_s,
+            p_fetal_24=p_f,
+            p_maternal_24=p_m,
+            alpha_dm=10000.0,
+        )
+        self.assertTrue(math.isfinite(log_ev_hi))
+        self.assertGreater(m_hat_hi, 0.90)
 
 
 class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
@@ -573,6 +598,15 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
 
         sig_floor = effective_ffa_sigma(0.001, unshrunk_weights, has_alt_ff=False)
         self.assertAlmostEqual(sig_floor, 0.005, places=6)
+
+        sig_bad_r2 = effective_ffa_sigma(
+            0.0375, unshrunk_weights, has_alt_ff=True, ffa_oof_r2=0.01
+        )
+        self.assertGreater(sig_bad_r2, 0.20)
+        sig_good_r2 = effective_ffa_sigma(
+            0.0375, shrunk_weights, has_alt_ff=True, ffa_oof_r2=0.45
+        )
+        self.assertAlmostEqual(sig_good_r2, 0.0375, places=6)
 
     def test_classify_twin_pregnancy_and_sca_cohort_concordance(
         self,
@@ -652,8 +686,8 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
                 self.assertEqual(cls.female_ff, 0.0)
 
         p0 = dict.fromkeys(("XX", "XY", "XO", "XXX", "XXY", "XYY"), 1e-6)
-        fem_p = p0 | {"XX": 0.90, "XO": 0.05, "XXX": 0.05}
-        male_p = p0 | {"XY": 0.90, "XXY": 0.05, "XYY": 0.05}
+        fem_p = p0 | {"XX": 0.90, "XO": 0.0499985, "XXX": 0.0499985}
+        male_p = p0 | {"XY": 0.90, "XXY": 0.0499985, "XYY": 0.0499985}
         empirical_scas = [
             ("sample13", "XXX", "F", None, -0.1407, 0.1009, 0.1286, 0.000004),
             ("sample14", "XXY", "M", 0.1322, 0.0130, 0.1002, 0.1186, 0.000220),
@@ -714,12 +748,13 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
             twins=False,
             olm_norm=0.50,
         )
-        self.assertEqual(fm_auto.gestation, "twin")
-        self.assertTrue(fm_auto.twin.is_twin)
+        self.assertEqual(fm_auto.gestation, "singleton")
+        self.assertFalse(fm_auto.twin.is_twin)
         self.assertEqual(fm_auto.twin.call, "FM")
-        self.assertEqual(fm_auto.fetal_sexes, ("F", "M"))
+        self.assertIsNone(fm_auto.fetal_sexes)
         self.assertGreater(fm_auto.twin.twin_probability, 0.80)
-        self.assertAlmostEqual(fm_auto.active_ff, 0.22, places=3)
+        self.assertGreater(fm_auto.twin.female_ff, 0.0)
+        self.assertAlmostEqual(fm_auto.active_ff, 0.14, places=3)
         self.assertEqual(fm_auto.active_ff_source, "FUSED")
 
         ff_high = classify_twin_pregnancy(
@@ -742,7 +777,7 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
         self.assertEqual(ff_high.gestation, "singleton")
         self.assertFalse(ff_high.twin.is_twin)
         self.assertIsNone(ff_high.fetal_sexes)
-        self.assertGreater(ff_high.twin.twin_probability, 0.80)
+        self.assertLess(ff_high.twin.twin_probability, 0.05)
 
         xy_single = classify_twin_pregnancy(
             fetal_sex="M",

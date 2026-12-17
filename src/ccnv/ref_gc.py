@@ -1,4 +1,4 @@
-"""Pre-parse a reference FASTA into a reusable Schema v2.0.0 GC track Parquet artifact."""
+"""Pre-parse a reference FASTA into a reusable Schema v3.0.0 GC track Parquet artifact."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def build_gc_track_table(
     all_contigs: bool = False,
     threads: int = 1,
 ) -> pa.Table:
-    """Scan a FASTA file once and assemble a Schema v2.0.0 GC track Arrow table."""
+    """Scan a FASTA file once and assemble a Schema v3.0.0 GC track Arrow table."""
     if isinstance(bin_size, bool) or not isinstance(bin_size, int) or bin_size <= 0:
         raise CovariateError("bin_size must be a positive integer")
     if bin_size > MAX_SCHEMA_COORD:

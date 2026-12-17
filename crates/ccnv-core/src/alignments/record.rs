@@ -9,6 +9,7 @@ use super::accumulator::{
     ContigRole, FRAG_MAX, FRAG_MIN, FilterSpec, HIST_LEN, NUM_FRAG_BANDS, QcCounters, TargetContig,
     TileAccumulator,
 };
+use super::motif::{MOTIF_DINUC_LUT, extract_motif};
 use crate::FRAG_BAND_EDGES_ARR;
 
 const BAND_LUT: [u8; HIST_LEN] = build_band_lut();
@@ -202,7 +203,7 @@ impl SeqAccess for CramSeq {
 }
 
 #[cfg(test)]
-pub(super) struct AsciiBases<'a>(&'a [u8]);
+pub(super) struct AsciiBases<'a>(pub(super) &'a [u8]);
 
 #[cfg(test)]
 impl SeqAccess for AsciiBases<'_> {
@@ -371,44 +372,6 @@ fn gc_fraction<S: SeqAccess>(seq: &S) -> f64 {
     }
 }
 
-#[inline(always)]
-fn extract_motif<S: SeqAccess>(
-    seq: &S,
-    is_reverse: bool,
-    first_cigar_match: bool,
-    last_cigar_match: bool,
-) -> Option<u8> {
-    let n = seq.len();
-    let valid_end = if is_reverse {
-        last_cigar_match
-    } else {
-        first_cigar_match
-    };
-    if n < 4 || !valid_end {
-        return None;
-    }
-    let (b0, b1, b2, b3) = if !is_reverse {
-        (
-            seq.base2_at(0),
-            seq.base2_at(1),
-            seq.base2_at(2),
-            seq.base2_at(3),
-        )
-    } else {
-        (
-            seq.base2_at(n - 1),
-            seq.base2_at(n - 2),
-            seq.base2_at(n - 3),
-            seq.base2_at(n - 4),
-        )
-    };
-    if (b0 | b1 | b2 | b3) & 0x80 != 0 {
-        return None;
-    }
-    let packed = (b0 << 6) | (b1 << 4) | (b2 << 2) | b3;
-    Some(if is_reverse { packed ^ 0xff } else { packed })
-}
-
 #[inline]
 fn is_match_kind(kind: CigarKind) -> bool {
     matches!(
@@ -493,20 +456,31 @@ pub(super) fn process_record<R: AlignmentRecord>(
 
     let flags = record.flags()?;
     let mapq = record.mapq()?;
-    let Some(start_0) = check_filters(
-        flags,
-        start_opt,
-        mapq,
-        target.length,
-        filters,
-        &mut acc.qc,
-    ) else {
+    let Some(start_0) = check_filters(flags, start_opt, mapq, target.length, filters, &mut acc.qc)
+    else {
         return Ok(());
     };
 
     let tlen = record.template_length()?;
+    let (ref_span, first_m, last_m) = record.cigar_summary()?;
     let seq = record.seq();
     let is_rev = flags.is_reverse_complemented();
+    let max_coord = target.length - 1;
+    let five_prime = (if !is_rev {
+        start_0
+    } else {
+        start_0.saturating_add(ref_span.max(1) - 1)
+    })
+    .min(max_coord);
+    let five_prime_bin = target.bin_offset + (five_prime / bin_size);
+    acc.add_endpoint(five_prime_bin);
+    if let Some(m) = extract_motif(&seq, is_rev, first_m, last_m) {
+        acc.motif_counts[usize::from(m)] += 1;
+        if filters.collect_motifs {
+            acc.add_motif(five_prime_bin, MOTIF_DINUC_LUT[(m >> 4) as usize]);
+        }
+    }
+
     if flags.is_segmented() {
         acc.paired_end = true;
         let is_dup_mate = tlen < 0
@@ -515,16 +489,11 @@ pub(super) fn process_record<R: AlignmentRecord>(
                 && flags.is_last_segment()
                 && !flags.is_first_segment());
         if is_dup_mate {
-            let (_, first_m, last_m) = record.cigar_summary()?;
-            if let Some(m) = extract_motif(&seq, is_rev, first_m, last_m) {
-                acc.motif_counts[usize::from(m)] += 1;
-            }
             acc.qc.mate_dedup_skipped += 1;
             return Ok(());
         }
     }
 
-    let (ref_span, first_m, last_m) = record.cigar_summary()?;
     acc.qc.reads_kept += 1;
     match target.role {
         ContigRole::Autosomal => acc.qc.autosomal_reads_kept += 1,
@@ -533,15 +502,11 @@ pub(super) fn process_record<R: AlignmentRecord>(
     }
 
     let gc_frac = gc_fraction(&seq);
-    let max_coord = target.length - 1;
+    let eff_mapq = if mapq == 255 { 60 } else { mapq.min(60) };
 
     if flags.is_segmented() && tlen > 0 {
         let tlen_usize = tlen as usize;
         let p = start_0.saturating_add(tlen_usize / 2).min(max_coord);
-        let end_pos = start_0.saturating_add(tlen_usize - 1).min(max_coord);
-
-        acc.add_endpoint(target.bin_offset + (start_0 / bin_size));
-        acc.add_endpoint(target.bin_offset + (end_pos / bin_size));
 
         let in_range = (FRAG_MIN..=FRAG_MAX).contains(&tlen);
         let mut band_idx = 0u8;
@@ -565,6 +530,7 @@ pub(super) fn process_record<R: AlignmentRecord>(
             is_short,
             band_idx,
             gc_frac,
+            eff_mapq,
             filters.collect_bands,
         );
     } else {
@@ -586,13 +552,7 @@ pub(super) fn process_record<R: AlignmentRecord>(
                 .saturating_sub(filters.se_fragment_length / 2)
                 .min(max_coord)
         };
-        let five_prime = if !is_rev {
-            start_0.min(max_coord)
-        } else {
-            read_end.saturating_sub(1).min(max_coord)
-        };
 
-        acc.add_endpoint(target.bin_offset + (five_prime / bin_size));
         acc.add_midpoint(
             target.bin_offset + (p / bin_size),
             false,
@@ -600,13 +560,11 @@ pub(super) fn process_record<R: AlignmentRecord>(
             false,
             0,
             gc_frac,
+            eff_mapq,
             filters.collect_bands,
         );
     }
 
-    if let Some(m) = extract_motif(&seq, is_rev, first_m, last_m) {
-        acc.motif_counts[usize::from(m)] += 1;
-    }
     Ok(())
 }
 
@@ -629,6 +587,7 @@ mod tests {
     use crate::alignments::accumulator::{
         ContigRole, FilterSpec, TargetContig, TileAccumulator, reduce_tile_accumulators,
     };
+    use crate::alignments::motif::{MOTIF_DINUC_LUT, NUM_MOTIF_GROUPS, extract_motif};
 
     fn make_record(
         flags: Flags,
@@ -657,6 +616,35 @@ mod tests {
             builder = builder.set_mapping_quality(mq);
         }
         builder.build()
+    }
+
+    fn test_target() -> TargetContig {
+        TargetContig {
+            header_ref_id: 0,
+            length: 1000,
+            bin_offset: 0,
+            role: ContigRole::Autosomal,
+        }
+    }
+
+    fn test_filters(
+        min_mapq: u8,
+        require_proper_pair: bool,
+        collect_bands: bool,
+        collect_motifs: bool,
+        se_fragment_length: usize,
+    ) -> FilterSpec {
+        FilterSpec {
+            min_mapq,
+            require_proper_pair,
+            exclude_duplicates: true,
+            exclude_secondary: true,
+            exclude_supplementary: true,
+            exclude_unmapped: true,
+            collect_bands,
+            collect_motifs,
+            se_fragment_length,
+        }
     }
 
     #[test]
@@ -710,24 +698,10 @@ mod tests {
             writer.try_finish().unwrap();
         }
 
-        let target = TargetContig {
-            header_ref_id: 0,
-            length: 1000,
-            bin_offset: 0,
-            role: ContigRole::Autosomal,
-        };
-        let filters = FilterSpec {
-            min_mapq: 10,
-            require_proper_pair: true,
-            exclude_duplicates: true,
-            exclude_secondary: true,
-            exclude_supplementary: true,
-            exclude_unmapped: true,
-            collect_bands: true,
-            se_fragment_length: 120,
-        };
+        let target = test_target();
+        let filters = test_filters(10, true, true, true, 120);
 
-        let mut acc_bam = TileAccumulator::new(0, 0, 10, true).unwrap();
+        let mut acc_bam = TileAccumulator::new(0, 0, 10, true, true).unwrap();
         let mut reader = bam::io::Reader::new(bam_bytes.as_slice());
         reader.read_header().unwrap();
         let mut bam_rec = bam::Record::default();
@@ -743,7 +717,7 @@ mod tests {
             .unwrap();
         }
 
-        let mut acc_ascii = TileAccumulator::new(0, 0, 10, true).unwrap();
+        let mut acc_ascii = TileAccumulator::new(0, 0, 10, true, true).unwrap();
         for rec in &records {
             process_record(rec, &target, 100, filters, Some((0, 600)), &mut acc_ascii).unwrap();
         }
@@ -762,25 +736,45 @@ mod tests {
             assert_eq!(super::gc_fraction(&cseq), super::gc_fraction(&aseq));
             for is_rev in [false, true] {
                 assert_eq!(
-                    super::extract_motif(&cseq, is_rev, true, true),
-                    super::extract_motif(&aseq, is_rev, true, true)
+                    extract_motif(&cseq, is_rev, true, true),
+                    extract_motif(&aseq, is_rev, true, true)
                 );
             }
         }
 
-        let out_bam = reduce_tile_accumulators(vec![acc_bam], 10, true);
-        let out_ascii = reduce_tile_accumulators(vec![acc_ascii], 10, true);
+        let out_bam = reduce_tile_accumulators(vec![acc_bam], 10, true, true);
+        let out_ascii = reduce_tile_accumulators(vec![acc_ascii], 10, true, true);
 
         assert_eq!(out_bam.count, out_ascii.count);
         assert_eq!(out_bam.paired_count, out_ascii.paired_count);
         assert_eq!(out_bam.frag_len_sum, out_ascii.frag_len_sum);
         assert_eq!(out_bam.short_frag_count, out_ascii.short_frag_count);
         assert_eq!(out_bam.endpoint_count, out_ascii.endpoint_count);
+        assert_eq!(out_bam.mapq_sum, out_ascii.mapq_sum);
         assert_eq!(out_bam.frag_gc_sum, out_ascii.frag_gc_sum);
         assert_eq!(out_bam.frag_bands, out_ascii.frag_bands);
+        assert_eq!(out_bam.motif_groups, out_ascii.motif_groups);
         assert_eq!(out_bam.hist_autosomal, out_ascii.hist_autosomal);
         assert_eq!(out_bam.motif_counts, out_ascii.motif_counts);
         assert_eq!(out_bam.paired_end, out_ascii.paired_end);
+
+        let motifs = out_bam.motif_groups.as_ref().expect("motifs enabled");
+        for bin in 0..10 {
+            let bin_motif_sum: u32 = motifs[bin * NUM_MOTIF_GROUPS..(bin + 1) * NUM_MOTIF_GROUPS]
+                .iter()
+                .sum();
+            assert!(bin_motif_sum <= out_bam.endpoint_count[bin]);
+        }
+        let mut group_from_global = [0u64; NUM_MOTIF_GROUPS];
+        for (m, &cnt) in out_bam.motif_counts.iter().enumerate() {
+            group_from_global[usize::from(MOTIF_DINUC_LUT[m >> 4])] += cnt;
+        }
+        for (g, &expected_cnt) in group_from_global.iter().enumerate() {
+            let group_from_bins: u64 = (0..10)
+                .map(|bin| u64::from(motifs[bin * NUM_MOTIF_GROUPS + g]))
+                .sum();
+            assert_eq!(group_from_bins, expected_cnt);
+        }
         assert_eq!(
             (
                 out_bam.qc.reads_seen,
@@ -806,56 +800,43 @@ mod tests {
 
     #[test]
     fn improper_pair_motif_gating_is_symmetric_and_saturates_large_tlen() {
-        let target = TargetContig {
-            header_ref_id: 0,
-            length: 1000,
-            bin_offset: 0,
-            role: ContigRole::Autosomal,
-        };
+        let target = test_target();
         let improper_fwd = Flags::SEGMENTED | Flags::FIRST_SEGMENT;
         let improper_rev = Flags::SEGMENTED | Flags::LAST_SEGMENT | Flags::REVERSE_COMPLEMENTED;
         let m8 = [(CigarKind::Match, 8)];
         let r_fwd = make_record(improper_fwd, Some(100), 60, i32::MAX, &m8, b"CCCCAAAA");
         let r_rev = make_record(improper_rev, Some(200), 60, -140, &m8, b"TTTTGGGG");
 
-        let filters = FilterSpec {
-            min_mapq: 1,
-            require_proper_pair: false,
-            exclude_duplicates: true,
-            exclude_secondary: true,
-            exclude_supplementary: true,
-            exclude_unmapped: true,
-            collect_bands: false,
-            se_fragment_length: 0,
-        };
-        let mut acc = TileAccumulator::new(0, 0, 10, false).unwrap();
+        let filters = test_filters(1, false, false, true, 0);
+        let mut acc = TileAccumulator::new(0, 0, 10, false, true).unwrap();
         process_record(&r_fwd, &target, 100, filters, None, &mut acc).unwrap();
         process_record(&r_rev, &target, 100, filters, None, &mut acc).unwrap();
-        let out = reduce_tile_accumulators(vec![acc], 10, false);
+        let out = reduce_tile_accumulators(vec![acc], 10, false, true);
 
         // Both CCCC (0b01_01_01_01 = 85) on forward and revcomp(GGGG) = CCCC (85) on reverse
         // must be counted symmetrically when require_proper_pair is false.
         assert_eq!(out.motif_counts[85], 2);
-        // Large i32::MAX tlen clamps midpoint and downstream endpoint to last bin without overflow.
+        // Large i32::MAX tlen clamps midpoint to last bin without overflow; 5' endpoints stay at each mate's cleavage bin.
         assert_eq!(out.count[9], 1);
+        assert_eq!(out.mapq_sum[9], 60);
         assert_eq!(out.endpoint_count[0], 1);
-        assert_eq!(out.endpoint_count[9], 1);
+        assert_eq!(out.endpoint_count[2], 1);
+        assert_eq!(out.endpoint_count[9], 0);
+        let motifs = out.motif_groups.as_ref().expect("motifs enabled");
+        assert_eq!(motifs[0], 1);
+        assert_eq!(motifs[2 * NUM_MOTIF_GROUPS], 1);
     }
 
     #[test]
     fn tlen_zero_pairs_under_improper_pair_keep_first_mate_only() {
-        let target = TargetContig {
-            header_ref_id: 0,
-            length: 1000,
-            bin_offset: 0,
-            role: ContigRole::Autosomal,
-        };
+        let target = test_target();
+        let m8 = [(CigarKind::Match, 8)];
         let r1 = make_record(
             Flags::SEGMENTED | Flags::FIRST_SEGMENT,
             Some(101),
             60,
             0,
-            &[(CigarKind::Match, 8)],
+            &m8,
             b"ACGTACGT",
         );
         let r2 = make_record(
@@ -863,7 +844,7 @@ mod tests {
             Some(201),
             60,
             0,
-            &[(CigarKind::Match, 8)],
+            &m8,
             b"TGCATGCA",
         );
         let r3 = make_record(
@@ -871,50 +852,58 @@ mod tests {
             Some(301),
             60,
             0,
-            &[(CigarKind::Match, 8)],
+            &m8,
             b"GGGGCCCC",
         );
-        let filters = FilterSpec {
-            min_mapq: 1,
-            require_proper_pair: false,
-            exclude_duplicates: true,
-            exclude_secondary: true,
-            exclude_supplementary: true,
-            exclude_unmapped: true,
-            collect_bands: true,
-            se_fragment_length: 0,
-        };
-        let mut acc = TileAccumulator::new(0, 0, 10, true).unwrap();
+        let filters = test_filters(1, false, true, false, 0);
+        let mut acc = TileAccumulator::new(0, 0, 10, true, false).unwrap();
         process_record(&r1, &target, 100, filters, None, &mut acc).unwrap();
         process_record(&r2, &target, 100, filters, None, &mut acc).unwrap();
         process_record(&r3, &target, 100, filters, None, &mut acc).unwrap();
-        let out = reduce_tile_accumulators(vec![acc], 10, true);
+        let out = reduce_tile_accumulators(vec![acc], 10, true, false);
 
         assert_eq!(out.qc.reads_kept, 2);
         assert_eq!(out.qc.mate_dedup_skipped, 1);
         assert_eq!(out.count[1], 1);
         assert_eq!(out.count[2], 0);
         assert_eq!(out.count[3], 1);
+        assert_eq!(out.mapq_sum[1], 60);
+        assert_eq!(out.mapq_sum[2], 0);
+        assert_eq!(out.mapq_sum[3], 60);
+        assert!(out.motif_groups.is_none());
+    }
+
+    #[test]
+    fn mapq_normalization_handles_missing_255_cap_60_and_midpoint_overflow() {
+        let target = test_target();
+        let m8 = [(CigarKind::Match, 8)];
+        let proper_fwd = Flags::SEGMENTED | Flags::PROPERLY_SEGMENTED | Flags::FIRST_SEGMENT;
+        let filters = test_filters(0, false, false, false, 0);
+        let recs = [
+            make_record(Flags::empty(), Some(10), 255, 0, &m8, b"ACGTACGT"),
+            make_record(Flags::empty(), Some(20), 120, 0, &m8, b"ACGTACGT"),
+            make_record(Flags::empty(), Some(30), 25, 0, &m8, b"ACGTACGT"),
+            make_record(Flags::empty(), Some(40), 0, 0, &m8, b"ACGTACGT"),
+            // Midpoint crosses from tile 0 ([0, 500)) into tile 1 bin 5 (start_0=450, tlen=200 => p=550).
+            make_record(proper_fwd, Some(451), 255, 200, &m8, b"ACGTACGT"),
+        ];
+        let mut acc0 = TileAccumulator::new(0, 0, 5, false, false).unwrap();
+        let mut acc1 = TileAccumulator::new(1, 5, 5, false, false).unwrap();
+        for rec in &recs {
+            process_record(rec, &target, 100, filters, Some((0, 500)), &mut acc0).unwrap();
+            process_record(rec, &target, 100, filters, Some((500, 1000)), &mut acc1).unwrap();
+        }
+        let out = reduce_tile_accumulators(vec![acc0, acc1], 10, false, false);
+        assert_eq!(out.count[0], 4);
+        assert_eq!(out.mapq_sum[0], 60 + 60 + 25);
+        assert_eq!(out.count[5], 1);
+        assert_eq!(out.mapq_sum[5], 60);
     }
 
     #[test]
     fn out_of_range_alignment_start_matches_between_single_and_multi_thread_tiles() {
-        let target = TargetContig {
-            header_ref_id: 0,
-            length: 1000,
-            bin_offset: 0,
-            role: ContigRole::Autosomal,
-        };
-        let filters = FilterSpec {
-            min_mapq: 1,
-            require_proper_pair: false,
-            exclude_duplicates: true,
-            exclude_secondary: true,
-            exclude_supplementary: true,
-            exclude_unmapped: true,
-            collect_bands: false,
-            se_fragment_length: 0,
-        };
+        let target = test_target();
+        let filters = test_filters(1, false, false, false, 0);
         // 1-based start 1001 => 0-based start_0 == 1000 == target.length (out of bounds).
         let oob = make_record(
             Flags::empty(),
@@ -925,10 +914,10 @@ mod tests {
             b"ACGTACGT",
         );
 
-        let mut acc_seq = TileAccumulator::new(0, 0, 10, false).unwrap();
+        let mut acc_seq = TileAccumulator::new(0, 0, 10, false, false).unwrap();
         process_record(&oob, &target, 100, filters, None, &mut acc_seq).unwrap();
 
-        let mut acc_single_tile = TileAccumulator::new(0, 0, 10, false).unwrap();
+        let mut acc_single_tile = TileAccumulator::new(0, 0, 10, false, false).unwrap();
         process_record(
             &oob,
             &target,
@@ -939,8 +928,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut acc_tile0 = TileAccumulator::new(0, 0, 5, false).unwrap();
-        let mut acc_tile1 = TileAccumulator::new(1, 5, 5, false).unwrap();
+        let mut acc_tile0 = TileAccumulator::new(0, 0, 5, false, false).unwrap();
+        let mut acc_tile1 = TileAccumulator::new(1, 5, 5, false, false).unwrap();
         process_record(&oob, &target, 100, filters, Some((0, 500)), &mut acc_tile0).unwrap();
         process_record(
             &oob,
@@ -951,7 +940,7 @@ mod tests {
             &mut acc_tile1,
         )
         .unwrap();
-        let out_multi = reduce_tile_accumulators(vec![acc_tile0, acc_tile1], 10, false);
+        let out_multi = reduce_tile_accumulators(vec![acc_tile0, acc_tile1], 10, false, false);
 
         assert_eq!(acc_seq.qc.reads_seen, 1);
         assert_eq!(acc_seq.qc.filter_no_start, 1);

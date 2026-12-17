@@ -34,6 +34,7 @@ SexLabel = Literal["female", "male"]
 
 _SEPARATION_SIGMA_MULTIPLIER: Final[float] = 4.0 / 1.4826
 _QUARANTINE_SIGMA_MULTIPLIER: Final[float] = 4.5
+_DEFAULT_FLAT_SEX_CUTOFF: Final[float] = 1e-3
 _HUMAN_PAR_MIN_CONTIG_BP: Final[int] = 10_000_000
 _HUMAN_PAR1_END_BP: Final[int] = 3_000_000
 _HUMAN_PAR2_TAIL_BP: Final[int] = 1_000_000
@@ -50,6 +51,7 @@ __all__ = [
     "infer_sample_sexes",
     "infer_single_sample_sex",
     "par_xtr_mask",
+    "resolve_flat_sex_cutoff",
 ]
 
 
@@ -199,6 +201,37 @@ def _merge_explicit_sexes(
     return tuple(base)
 
 
+def resolve_flat_sex_cutoff(
+    sex_contigs: Sequence[str],
+    signal_contig: str | None,
+    *,
+    explicit_cutoff: float | None = None,
+) -> float | None:
+    """Return explicit or deterministic haploid-Y sex cutoff for sex-configured flat FASTA references."""
+    if explicit_cutoff is not None:
+        return float(explicit_cutoff)
+    if not sex_contigs or signal_contig is None or signal_contig not in sex_contigs:
+        return None
+    has_female_contig = any(
+        c != signal_contig and normalize_chr(c) != "Y" for c in sex_contigs
+    )
+    return _DEFAULT_FLAT_SEX_CUTOFF if has_female_contig else None
+
+
+def _female_ceiling_cutoff(
+    f_vals: NDArray[np.float64],
+    m_vals: NDArray[np.float64],
+) -> float:
+    max_f = float(np.max(f_vals))
+    min_m = float(np.min(m_vals))
+    med_f = float(np.median(f_vals))
+    mad_f = mad_scale(f_vals)
+    med_m = float(np.median(m_vals))
+    ceiling = max(4.0 * max_f + 2e-4, med_f + 6.0 * mad_f, 0.03 * med_m)
+    midpoint = 0.5 * (max_f + min_m) if max_f < min_m else 0.5 * (med_f + med_m)
+    return float(np.clip(min(midpoint, ceiling), 1e-6, 0.999999))
+
+
 def _calibrate_labeled_cutoff(
     labels: tuple[SexLabel, ...],
     q_mask: NDArray[np.bool_],
@@ -215,23 +248,15 @@ def _calibrate_labeled_cutoff(
         else (lbl_arr == "female", lbl_arr == "male")
     )
     if np.any(cf) and np.any(cm):
-        max_f = float(np.max(y_fracs[cf]))
-        min_m = float(np.min(y_fracs[cm]))
-        return (
-            0.5 * (max_f + min_m)
-            if max_f < min_m
-            else 0.5 * (float(np.median(y_fracs[cf])) + float(np.median(y_fracs[cm])))
-        )
+        return _female_ceiling_cutoff(y_fracs[cf], y_fracs[cm])
     if np.any(cf):
         exp_hap = 0.5 * exp_y / max(denom_exp, 1.0)
         max_f = float(np.max(y_fracs[cf]))
-        return float(
-            np.clip(
-                0.5 * (max_f + max(exp_hap, max_f * 4.0 + 1e-4)),
-                1e-6,
-                0.999999,
-            )
-        )
+        med_f = float(np.median(y_fracs[cf]))
+        mad_f = mad_scale(y_fracs[cf])
+        ceiling = max(4.0 * max_f + 2e-4, med_f + 6.0 * mad_f, 0.03 * exp_hap)
+        midpoint = 0.5 * (max_f + max(exp_hap, max_f * 4.0 + 1e-4))
+        return float(np.clip(min(midpoint, ceiling), 1e-6, 0.999999))
     return float(np.clip(0.5 * float(np.min(y_fracs[cm])), 1e-6, 0.999999))
 
 
@@ -293,7 +318,7 @@ def infer_sample_sexes(
     low = sorted_vals[:best_split]
     high = sorted_vals[best_split:]
     spread = max(mad_scale(low), mad_scale(high), 1e-12)
-    cutoff_val = float((low[-1] + high[0]) / 2.0)
+    cutoff_val = _female_ceiling_cutoff(low, high)
     if float(gaps[best_rel]) < _SEPARATION_SIGMA_MULTIPLIER * spread:
         return SexInference(
             None,
@@ -445,7 +470,7 @@ def infer_germline_sex_2d(
         and int(np.count_nonzero(in_f)) >= min_group_size
         and int(np.count_nonzero(in_m)) >= min_group_size
     ):
-        cut_val = 0.5 * (float(np.max(y_fracs[in_f])) + float(np.min(y_fracs[in_m])))
+        cut_val = _female_ceiling_cutoff(y_fracs[in_f], y_fracs[in_m])
         raw_labels = [
             "female"
             if bool(in_f[i])

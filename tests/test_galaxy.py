@@ -205,10 +205,10 @@ def _command_cases(
         "pca_components=8;max_batch_memory_mb=512;min_cohort_size=12;min_sex_group_size=4;cohort_qc_action=warn;qc_report=--no-qc-report"
     )
     call_min = _ad(
-        "penalty=1.0;z_threshold=5.0;ratio_threshold=;min_reference_bins=3;mask_repeats=3;max_blacklist_gap=2000000"
+        "penalty=1.0;z_threshold=5.0;ratio_threshold=;min_reference_bins=3;mask_repeats=3;max_blacklist_gap=2000000;mosaic=--mosaic;min_mosaic_fraction=0.15"
     )
     call_max = _ad(
-        "penalty=1.2;z_threshold=3.5;ratio_threshold=0.15;min_reference_bins=4;mask_repeats=2;max_blacklist_gap=1500000"
+        "penalty=1.2;z_threshold=3.5;ratio_threshold=0.15;min_reference_bins=4;mask_repeats=2;max_blacklist_gap=1500000;mosaic=--no-mosaic;min_mosaic_fraction=0.20"
     )
     deliv_min = _ad(
         "plot=--no-plot;vcf=--no-vcf;bins_vcf=--no-bins-vcf", cytobands=None, genes=None
@@ -831,13 +831,18 @@ class TestGalaxyToolSuite(unittest.TestCase):
                             ),
                             (True, True, False, False),
                         )
+                    if label == "predict_min":
+                        self.assertIn("--mosaic", argv)
+                        self.assertIn("--min-mosaic-fraction", argv)
                     if label == "predict_max_csi":
                         self.assertEqual(
                             (
+                                "--no-mosaic" in argv,
+                                "--min-mosaic-fraction" in argv,
                                 "--genes" in argv,
                                 (work_dir / "genes.gtf.gz").is_symlink(),
                             ),
-                            (True, True),
+                            (True, True, True, True),
                         )
                     if expected_index_link is not None:
                         self.assertTrue((work_dir / expected_index_link).is_symlink())

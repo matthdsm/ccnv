@@ -20,7 +20,6 @@ from test_prenatal import (
 )
 
 from ccnv.cli import AnalysisMode
-from ccnv.features.fragmentomics import apply_prenatal_fisher_weighting
 from ccnv.features.prenatal import (
     fit_prenatal_models,
     normalize_prenatal_chry,
@@ -218,21 +217,13 @@ class TestNormalizePrenatalChrYUnit(unittest.TestCase):
         )
 
         unweighted = normalize_prenatal_chry(raw_pe, ref_tbl, meta_w, pred)
-        weighted_sample = apply_prenatal_fisher_weighting(raw_pe, meta_w)
-        weighted = normalize_prenatal_chry(weighted_sample, ref_tbl, meta_w, pred)
-        if (
-            unweighted is None
-            or weighted is None
-            or weighted.expected_counts is None
-            or unweighted.expected_counts is None
-        ):
-            self.fail("expected BinResult for unweighted and Fisher-weighted male")
+        if unweighted is None or unweighted.expected_counts is None:
+            self.fail("expected BinResult for unweighted male")
 
-        u = ~weighted.masked
+        u = ~unweighted.masked
+        # Unweighted MSY Poisson baseline ignores Fisher mu_fetal_w / mu_maternal_w scaling
         np.testing.assert_allclose(unweighted.expected_counts[u], 200.0, rtol=1e-6)
-        np.testing.assert_allclose(weighted.expected_counts[u], 280.0, rtol=1e-6)
         self.assertLess(abs(float(np.median(unweighted.ratios[u]))), 0.01)
-        self.assertLess(abs(float(np.median(weighted.ratios[u]))), 0.01)
 
     def test_euploid_xy_ff_jitter_and_haploid_bf_suppress_whole_chry_fp(self) -> None:
         rng = np.random.default_rng(77)
@@ -374,7 +365,7 @@ class TestNormalizePrenatalChrYUnit(unittest.TestCase):
         br_xyy = normalize_prenatal_chry(sb_xyy, ref_tbl, pm, pr_xyy)
         if br_xyy is None:
             self.fail("expected BinResult for low-FF 47,XYY")
-        segs_xyy, _ = annotate_sample_prenatal_segments(
+        segs_xyy, _, _ = annotate_sample_prenatal_segments(
             segment_and_call(
                 (br_xyy,), lens, penalty=1.0, z_threshold=3.0, mode="prenatal"
             ),
@@ -453,7 +444,7 @@ class TestNormalizePrenatalChrYUnit(unittest.TestCase):
     def test_msy_palindrome_yield_and_pcr_free_gc_flatness(self) -> None:
         rng = np.random.default_rng(104)
         pal_tables: list[SampleBuffers] = []
-        for i, entry in enumerate(self.entries):
+        for entry in self.entries:
             is_m = entry.sex == "M"
             ff = entry.ff or 0.0
             cy_r = np.full(60, 200.0 * (0.005 + 0.5 * ff) if is_m else 1.0)

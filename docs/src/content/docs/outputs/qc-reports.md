@@ -56,7 +56,7 @@ Every stage QC JSON report embeds a `"run"` provenance object recording tool, Ru
 
 ## `extract`
 
-Written to `<prefix>.ccnv.extract_qc.json`. Summarizes target-contig read filter accounting, paired-end fragmentomics landmarks, and `"run"` fingerprints for `alignment`, optional `fasta`, and `sample_parquet`.
+Written to `<prefix>.ccnv.extract_qc.json`. Summarizes target-contig read filter accounting, paired-end fragmentomics landmarks over `[30, 600] bp` (emitting `"WARN_HIGH_LEUKOCYTE_DNA"` strictly when `(380, 600] bp` `ultra_hmw_fraction > 0.03`, keeping `high_mw_fraction` descriptive so physiological `[280, 380] bp` dinucleosomes do not trigger false alarms), and `"run"` fingerprints for `alignment`, optional `fasta`, and `sample_parquet`.
 
 ```json title="<prefix>.ccnv.extract_qc.json" expandable={16}
 {
@@ -92,6 +92,7 @@ Written to `<prefix>.ccnv.extract_qc.json`. Summarizes target-contig read filter
     "self_referenced_peak_ratio": "<float>",
     "dinucleosome_fraction": "<float>",
     "high_mw_fraction": "<float>",
+    "ultra_hmw_fraction": "<float>",
     "helical_10bp_amplitude": "<float>",
     "motif_diversity_score": "<float>",
     "warnings": ["<string>"]
@@ -181,7 +182,7 @@ Written to `<prefix>.ccnv.ref_gc_qc.json`. Summarizes pre-parsed GC track bin co
 
 ## `reference` & `ref-qc`
 
-Written to `<prefix>.ccnv.reference_qc.json` (during `ccnv reference`, unless `--no-qc-report` is set) and `<prefix>.ccnv.ref_qc.json` (during `ccnv ref-qc`). Both share the same schema covering overall usability verdict (`PASS`, `WARN`, `FAIL`), cohort sex inference diagnostics, an optional pre-reference anomaly screening block (`cohort.screening`, omitted for flat `--fasta` references and older reference files without `ccnv.model.cohort_qc` metadata; includes basename-hydrated `flagged_samples` during `ccnv reference` and anonymous `flagged_indices` only during standalone `ccnv ref-qc`), per-branch prototype distance summaries, and an optional `"prenatal"` block for `--mode prenatal` references.
+Written to `<prefix>.ccnv.reference_qc.json` (during `ccnv reference`, unless `--no-qc-report` is set) and `<prefix>.ccnv.ref_qc.json` (during `ccnv ref-qc`). Both share the same schema covering overall usability verdict (`PASS`, `WARN`, `FAIL`), cohort sex inference diagnostics, an optional pre-reference anomaly screening block (`cohort.screening`, omitted for flat `--fasta` references and older reference files without `ccnv.model.cohort_qc` metadata; includes basename-hydrated `flagged_samples` during `ccnv reference` and anonymous `flagged_indices` only during standalone `ccnv ref-qc`), per-branch prototype distance summaries (evaluating anchored `female_sex`/`male_sex` prototype donor support against `autosomal` donors), per-branch arm-scale systematic variance (`branch_sys_var_log2`, escalating to `WARN` above `4e-4` germline / `4e-5` prenatal), pre-EB repeat auto-mask tallies (`repeat_mask_summary`), and an optional `"prenatal"` block for `--mode prenatal` references.
 
 For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"` is `{}`; for `ccnv reference`, `"run.inputs"` records `samplesheet` and aggregate `cohort` (or `fasta`) plus optional `gc`/`mappability` tracks, and `"run.outputs"` records `reference_parquet`.
 
@@ -261,11 +262,21 @@ For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"
       "message": "<string>"
     }
   },
+  "branch_sys_var_log2": {
+    "<branch>": "<float>"
+  },
+  "repeat_mask_summary": {
+    "<branch_or_total>": "<int>"
+  },
   "prenatal": {
     "usable_autosomal_bins": "<int>",
     "informative_ffy_bins": "<int>",
     "yfrac_threshold": "<float | null>",
-    "female_chrx_ratio_std": "<float | null>"
+    "female_chrx_ratio_std": "<float | null>",
+    "ff_size_std": "<float>",
+    "ffa_oof_r2": "<float | null>",
+    "alpha_dm_frag": "<float>",
+    "alpha_dm_motif": "<float>"
   },
   "reference_path": "<string>",
   "run": {
@@ -321,7 +332,7 @@ For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"
 
 ## `predict`
 
-Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary`, paired-end `fragmentomics` diagnostics (`WARN_HIGH_LEUKOCYTE_DNA` when `high_mw_fraction > 0.05`), `prenatal` diagnostics (`null` in germline mode; fused fetal fraction estimators, `sca`, `twin`, `origin_summary`, and analytical LODs in prenatal mode), and `"run"` provenance across all inputs and primary deliverables.
+Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary` (including `mosaic_calls`), paired-end `fragmentomics` diagnostics over `[30, 600] bp` (emitting `"WARN_HIGH_LEUKOCYTE_DNA"` strictly when `(380, 600] bp` `ultra_hmw_fraction > 0.03`), `prenatal` diagnostics (`null` in germline mode; fused fetal fraction estimators, `sca`, `twin`, `warnings` surfacing `"suspected_twin_discordance"` and `"WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY"`, `origin_summary`, and sample-adaptive 99%-power `lod_ff_35mb`/`lod_ff_3mb`), and `"run"` provenance across all inputs and primary deliverables.
 
 ```json title="<prefix>.ccnv.predict_qc.json" expandable={18}
 {
@@ -354,6 +365,7 @@ Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effec
     "total_segments": "<int>",
     "gain_calls": "<int>",
     "loss_calls": "<int>",
+    "mosaic_calls": "<int>",
     "discordant_segments": "<int>"
   },
   "fragmentomics": {
@@ -365,6 +377,7 @@ Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effec
     "self_referenced_peak_ratio": "<float>",
     "dinucleosome_fraction": "<float>",
     "high_mw_fraction": "<float>",
+    "ultra_hmw_fraction": "<float>",
     "helical_10bp_amplitude": "<float>",
     "motif_diversity_score": "<float>",
     "warnings": ["<string>"]

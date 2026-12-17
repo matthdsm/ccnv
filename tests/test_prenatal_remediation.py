@@ -237,10 +237,9 @@ class TestPrenatalRemediation(unittest.TestCase):
             n_bins,
             "gain",
         )
-        ann, _ = annotate_prenatal_origin_and_lod(
+        ann, _, _ = annotate_prenatal_origin_and_lod(
             (seg_t21,),
             prefix_sums=ps,
-            sample_bands=sample_bands,
             p_fetal_density=None,
             p_maternal_density=None,
             active_ff=0.10,
@@ -421,7 +420,7 @@ class TestPrenatalRemediation(unittest.TestCase):
             np.array([0, 31_000_000, 33_000_000, 61_600_000], dtype=np.int64),
             np.array([31_000_000, 33_000_000, 58_500_000, 156_040_895], dtype=np.int64),
         )
-        ann_mat, _ = annotate_prenatal_origin_and_lod(
+        ann_mat, _, _ = annotate_prenatal_origin_and_lod(
             (xp_left, seg_mat_dmd, xp_right, xq),
             prefix_sums=ps_mat,
             p_fetal_density=p_f,
@@ -452,7 +451,7 @@ class TestPrenatalRemediation(unittest.TestCase):
             np.array([0, 31_000_000, 33_000_000, 61_600_000], dtype=np.int64),
             np.array([31_000_000, 33_000_000, 58_500_000, 156_040_895], dtype=np.int64),
         )
-        ann_fetal, _ = annotate_prenatal_origin_and_lod(
+        ann_fetal, _, _ = annotate_prenatal_origin_and_lod(
             (xp_left, seg_fetal_dmd, xp_right, xq),
             prefix_sums=ps_fetal,
             p_fetal_density=p_f,

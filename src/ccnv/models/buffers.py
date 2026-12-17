@@ -23,6 +23,7 @@ from ccnv.models.schemas import (
     MAX_SCHEMA_COORD,
     NUM_FRAG_BANDS,
     NUM_GC_QUANTILES,
+    NUM_MOTIF_GROUPS,
     NUM_PROTOTYPES_PER_BIN,
     REFERENCE_SCHEMA,
     SAMPLE_SCHEMA,
@@ -136,6 +137,9 @@ class SampleBuffers:
     frag_gc_sum: NDArray[np.float32]
     frag_bands: NDArray[np.uint32] | None = None
     kappa_frag: NDArray[np.float32] | None = None
+    mean_mapq: NDArray[np.float32] | None = None
+    mapq_sum: NDArray[np.uint32] | None = None
+    motif_groups: NDArray[np.uint32] | None = None
 
     @property
     def num_rows(self) -> int:
@@ -168,6 +172,12 @@ class SampleBuffers:
             None
             if raw_bands_col.null_count == table.num_rows
             else fixed_size_list_to_numpy(raw_bands_col, NUM_FRAG_BANDS, np.uint32)
+        )
+        raw_motifs_col = table.column("motif_groups")
+        motif_groups = (
+            None
+            if raw_motifs_col.null_count == table.num_rows
+            else fixed_size_list_to_numpy(raw_motifs_col, NUM_MOTIF_GROUPS, np.uint32)
         )
         return cls(
             meta=meta,
@@ -203,6 +213,13 @@ class SampleBuffers:
                 dtype=np.float32,
             ),
             frag_bands=frag_bands,
+            mapq_sum=np.asarray(
+                table.column("mapq_sum")
+                .combine_chunks()
+                .to_numpy(zero_copy_only=False),
+                dtype=np.uint32,
+            ),
+            motif_groups=motif_groups,
         )
 
     @classmethod
@@ -222,7 +239,7 @@ class SampleBuffers:
     def to_table(
         self, *, base_metadata: Mapping[bytes, bytes] | None = None
     ) -> pa.Table:
-        """Materialize canonical Schema v2.0.0 Arrow sample table."""
+        """Materialize canonical Schema v3.0.0 Arrow sample table."""
         n_bins = self.num_rows
         if np.issubdtype(self.count.dtype, np.floating):
             u32_max = float(np.iinfo(np.uint32).max)
@@ -242,6 +259,22 @@ class SampleBuffers:
         else:
             bands_col = pa.nulls(n_bins, type=pa.list_(pa.uint32(), NUM_FRAG_BANDS))
 
+        mapq_u32 = (
+            np.asarray(self.mapq_sum, dtype=np.uint32)
+            if self.mapq_sum is not None
+            else np.zeros(n_bins, dtype=np.uint32)
+        )
+        if self.motif_groups is not None:
+            motif_col: pa.Array = pa.FixedSizeListArray.from_arrays(
+                pa.array(
+                    self.motif_groups.astype(np.uint32, copy=False).ravel(),
+                    type=pa.uint32(),
+                ),
+                NUM_MOTIF_GROUPS,
+            )
+        else:
+            motif_col = pa.nulls(n_bins, type=pa.list_(pa.uint32(), NUM_MOTIF_GROUPS))
+
         meta_bytes = dict(base_metadata) if base_metadata is not None else {}
         if self.meta.fragmentomics is None:
             meta_bytes.pop(FRAGMENTOMICS_METADATA_KEY, None)
@@ -255,6 +288,8 @@ class SampleBuffers:
                 "endpoint_count": np.asarray(self.endpoint_count, dtype=np.uint32),
                 "frag_gc_sum": np.asarray(self.frag_gc_sum, dtype=np.float32),
                 "frag_bands": bands_col,
+                "mapq_sum": mapq_u32,
+                "motif_groups": motif_col,
             },
             schema=SAMPLE_SCHEMA.with_metadata(meta_bytes),
         )
@@ -290,6 +325,7 @@ class BranchFitArrays:
     mean_distance: NDArray[np.floating] | None = None
     null_mean: NDArray[np.floating] | None = None
     bio_dispersion: NDArray[np.floating] | None = None
+    ref_mean_mapq: NDArray[np.float32] | None = None
 
     @property
     def num_rows(self) -> int:
@@ -316,7 +352,7 @@ class BranchFitArrays:
         contig_to_code: Mapping[str, int] | None = None,
         metadata: Mapping[bytes, bytes] | None = None,
     ) -> pa.Table:
-        """Serialize branch arrays into a 17-column Schema v2.0.0 Arrow table."""
+        """Serialize branch arrays into an 18-column Schema v3.0.0 Arrow table."""
         n_bins = self.num_rows
         own_rank = self.pca_rank
         p_rank = own_rank if target_pca_rank is None else max(target_pca_rank, own_rank)
@@ -444,6 +480,7 @@ class BranchFitArrays:
                 "mean_distance": _zeros_or_f32(self.mean_distance),
                 "null_mean": _zeros_or_f32(self.null_mean),
                 "bio_dispersion": _zeros_or_f32(self.bio_dispersion),
+                "ref_mean_mapq": _sentinel_f32(self.ref_mean_mapq, n_bins),
             },
             schema=schema,
         )
@@ -455,7 +492,7 @@ def assemble_reference_table(
     contig_order: Sequence[str] | None = None,
     metadata: Mapping[bytes, bytes] | None = None,
 ) -> pa.Table:
-    """Assemble multiple fitted reference branches into one unified Schema v2.0.0 table."""
+    """Assemble multiple fitted reference branches into one unified Schema v3.0.0 table."""
     if not branches:
         schema = REFERENCE_SCHEMA
         return (

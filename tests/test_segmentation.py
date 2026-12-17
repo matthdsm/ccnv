@@ -8,13 +8,22 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
-from helpers import segment_contig
+from helpers import make_bin_result, segment_contig
 
 import ccnv.stats.segmentation as seg_mod
+from ccnv.models import BRANCH_AUTOSOMAL, InvalidInputError
+from ccnv.stats import (
+    QUAD_NODES_16,
+    QUAD_WEIGHTS_16,
+    compute_autosomal_dyadic_kappas,
+    evaluate_germline_mosaic_nb_bf,
+    integrate_bounded_loglik_gl16,
+)
 from ccnv.stats.segmentation import (
     ContigSegmentationInput,
     _evaluate_integer_cn_bf,
     _PreScoredSegment,
+    estimate_dyadic_inflation,
     segment_and_score_genome,
 )
 
@@ -253,6 +262,188 @@ class TestWeightClampingAndBhFdrNanResilience(unittest.TestCase):
         self.assertEqual(
             (by_contig["chr2"].call, by_contig["chr2"].copy_number), ("gain", 3)
         )
+
+
+class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
+    def test_gl16_constants_readonly_and_adaptive_quadrature_matches_dense_grid(
+        self,
+    ) -> None:
+        self.assertEqual(QUAD_NODES_16.shape, (16,))
+        self.assertEqual(QUAD_WEIGHTS_16.shape, (16,))
+        self.assertFalse(QUAD_NODES_16.flags["WRITEABLE"])
+        self.assertFalse(QUAD_WEIGHTS_16.flags["WRITEABLE"])
+        self.assertAlmostEqual(float(np.sum(QUAD_WEIGHTS_16)), 2.0, places=12)
+
+        mu_true, sig_true = 0.28, 0.004
+
+        def _eval_ll(m: np.ndarray) -> np.ndarray:
+            return -0.5 * np.square((m - mu_true) / sig_true)
+
+        log_ev, post_mean, post_var = integrate_bounded_loglik_gl16(
+            _eval_ll,
+            0.15,
+            0.90,
+            mode_hint=mu_true,
+            peak_half_width=8.0 * sig_true,
+        )
+        expected_ev = math.log(math.sqrt(2.0 * math.pi) * sig_true / 0.75)
+        self.assertAlmostEqual(log_ev, expected_ev, delta=1e-3)
+        self.assertAlmostEqual(post_mean, mu_true, places=5)
+        self.assertAlmostEqual(post_var, sig_true * sig_true, places=6)
+
+        log_ev_tight, mean_tight, var_tight = integrate_bounded_loglik_gl16(
+            _eval_ll,
+            0.15,
+            0.90,
+            mode_hint=mu_true,
+            peak_half_width=5.0 * sig_true,
+        )
+        self.assertAlmostEqual(log_ev_tight, expected_ev, delta=1e-5)
+        self.assertAlmostEqual(mean_tight, mu_true, places=6)
+        self.assertAlmostEqual(var_tight, sig_true * sig_true, places=8)
+
+        with self.assertRaises(InvalidInputError):
+            integrate_bounded_loglik_gl16(_eval_ll, 0.5, 0.5)
+        with self.assertRaises(InvalidInputError):
+            integrate_bounded_loglik_gl16(_eval_ll, 0.1, 0.9, mode_hint=math.nan)
+        with self.assertRaises(InvalidInputError):
+            integrate_bounded_loglik_gl16(_eval_ll, 0.1, 0.9, peak_half_width=-1.0)
+
+    def test_evaluate_germline_mosaic_nb_bf_diploid_haploid_and_bounds(self) -> None:
+        bf_g, mean_g, (lo_g, hi_g) = evaluate_germline_mosaic_nb_bf(
+            c_s=22_500.0,
+            lam_s=20_000.0,
+            sigma_s_sq=1.0 / (math.log(2.0) ** 2 * 20_000.0),
+            kappa_s=1.0,
+            baseline_ploidy=2,
+            is_gain=True,
+        )
+        self.assertGreater(bf_g, 20.0)
+        self.assertAlmostEqual(mean_g, 0.25, delta=0.01)
+        self.assertGreaterEqual(lo_g, 0.15)
+        self.assertLessEqual(hi_g, 0.90)
+        self.assertLess(lo_g, mean_g)
+        self.assertLess(mean_g, hi_g)
+
+        bf_h, mean_h, (lo_h, hi_h) = evaluate_germline_mosaic_nb_bf(
+            c_s=3_000.0,
+            lam_s=10_000.0,
+            sigma_s_sq=1.0 / (math.log(2.0) ** 2 * 10_000.0),
+            kappa_s=1.0,
+            baseline_ploidy=1,
+            is_gain=False,
+        )
+        self.assertGreater(bf_h, 100.0)
+        self.assertAlmostEqual(mean_h, 0.70, delta=0.01)
+        self.assertLess(lo_h, mean_h)
+        self.assertLess(mean_h, hi_h)
+
+        bf_lo_prior, _, _ = evaluate_germline_mosaic_nb_bf(
+            c_s=22_500.0,
+            lam_s=20_000.0,
+            sigma_s_sq=1.0 / (math.log(2.0) ** 2 * 20_000.0),
+            kappa_s=1.0,
+            baseline_ploidy=2,
+            is_gain=True,
+            prior_log_odds=math.log(0.01),
+        )
+        self.assertAlmostEqual(
+            bf_g - bf_lo_prior, math.log(0.05) - math.log(0.01), places=6
+        )
+
+        with self.assertRaises(InvalidInputError):
+            evaluate_germline_mosaic_nb_bf(
+                c_s=100.0,
+                lam_s=100.0,
+                sigma_s_sq=0.01,
+                kappa_s=1.0,
+                baseline_ploidy=3,
+                is_gain=True,
+            )
+
+    def test_sys_var_log2_envelope_dyadic_clip_and_removed_qval_gate(self) -> None:
+        z_alt = np.tile(np.array([-3.2, 3.2], dtype=np.float64), 32)
+        infl = estimate_dyadic_inflation(z_alt, np.ones(z_alt.size, dtype=bool))
+        self.assertGreater(float(infl[0]), 9.0)
+
+        n = 200
+        starts = np.arange(n, dtype=np.int64) * 50_000
+        ends = starts + 50_000
+        inp_no_sys = ContigSegmentationInput(
+            starts=starts,
+            ends=ends,
+            ratios=np.full(n, 0.03, dtype=np.float64),
+            weights=np.full(n, 1000.0, dtype=np.float64),
+            contig_length=n * 50_000,
+            counts=np.full(n, 2000.0 * 2.0**0.03),
+            expected=np.full(n, 2000.0),
+            sys_var_log2=0.0,
+        )
+        inp_with_sys = ContigSegmentationInput(
+            starts=starts,
+            ends=ends,
+            ratios=np.full(n, 0.03, dtype=np.float64),
+            weights=np.full(n, 1000.0, dtype=np.float64),
+            contig_length=n * 50_000,
+            counts=np.full(n, 2000.0 * 2.0**0.03),
+            expected=np.full(n, 2000.0),
+            sys_var_log2=1e-4,
+        )
+        seg_no = segment_and_score_genome({"chr1": inp_no_sys}, penalty=500.0)[0]
+        seg_hi = segment_and_score_genome({"chr1": inp_with_sys}, penalty=500.0)[0]
+        self.assertGreater(abs(seg_no.zscore), abs(seg_hi.zscore) * 3.0)
+        self.assertAlmostEqual(
+            abs(seg_hi.zscore),
+            0.03 / math.sqrt(1.0 / 200_000.0 + 1e-4 + 1e-8),
+            delta=0.15,
+        )
+
+        dummy = ContigSegmentationInput(
+            starts=np.array([0, 5000], dtype=np.int64),
+            ends=np.array([5000, 10000], dtype=np.int64),
+            ratios=np.zeros(2),
+            weights=np.ones(2),
+            contig_length=10_000,
+        )
+        pre_many = [
+            _PreScoredSegment(
+                "chr1", i * 100, (i + 1) * 100, 0.0, 10.0, 2, 0.0, 2, 2, 0.0
+            )
+            for i in range(400)
+        ]
+        pre_hit = _PreScoredSegment(
+            "chr2", 0, 10_000, 0.585, 100.0, 10, 3.1, 2, 3, 15.0
+        )
+        with patch.object(
+            seg_mod,
+            "_segment_and_prescore_contig",
+            side_effect=[pre_many, [pre_hit]],
+        ):
+            scored = segment_and_score_genome(
+                {"chr1": dummy, "chr2": dummy}, z_threshold=3.0
+            )
+        hit = next(s for s in scored if s.contig == "chr2")
+        self.assertGreater(hit.q_value, 0.05)
+        self.assertEqual((hit.call, hit.copy_number), ("gain", 3))
+
+        rng = np.random.default_rng(42)
+        n_b = 400
+        st_b = np.arange(n_b, dtype=np.int64) * 100_000
+        z_wave = rng.normal(0.0, 0.8, size=n_b) + 0.6 * np.sin(
+            2.0 * np.pi * np.arange(n_b) / 64.0
+        )
+        b_auto = make_bin_result(
+            BRANCH_AUTOSOMAL,
+            ("chr1",) * n_b,
+            st_b,
+            st_b + 100_000,
+            z_wave * 0.05,
+            z_wave,
+        )
+        k35, k3 = compute_autosomal_dyadic_kappas((b_auto,))
+        self.assertGreaterEqual(k35, k3)
+        self.assertGreater(k35, 1.5)
+        self.assertEqual(compute_autosomal_dyadic_kappas(()), (1.0, 1.0))
 
 
 if __name__ == "__main__":

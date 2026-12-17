@@ -1,4 +1,4 @@
-"""Unit tests for Schema v2.0.0 Arrow contracts, dictionary/list encoding, and table validation."""
+"""Unit tests for Schema v3.0.0 Arrow contracts, dictionary/list encoding, and table validation."""
 
 from __future__ import annotations
 
@@ -121,6 +121,7 @@ def _make_valid_reference_table(n_auto: int, n_fem: int, pca_rank: int = 3) -> p
             "mean_distance": np.full(n_tot, 0.1, f32),
             "null_mean": np.zeros(n_tot, f32),
             "bio_dispersion": np.full(n_tot, 0.005, f32),
+            "ref_mean_mapq": np.full(n_tot, -1.0, f32),
         },
         schema=M.build_reference_schema(pca_rank).with_metadata(meta),
     )
@@ -154,13 +155,16 @@ def _make_read_pair(
 
 
 class TestSchemaContracts(unittest.TestCase):
-    def test_schema_version_is_2_0_0(self) -> None:
-        self.assertEqual(M.SCHEMA_VERSION, "2.0.0")
-        self.assertEqual(M.SUPPORTED_SCHEMA_VERSIONS, frozenset({"2.0.0"}))
+    def test_schema_version_is_3_0_0(self) -> None:
+        self.assertEqual(M.SCHEMA_VERSION, "3.0.0")
+        self.assertEqual(M.SUPPORTED_SCHEMA_VERSIONS, frozenset({"3.0.0"}))
+        self.assertEqual(M.NUM_MOTIF_GROUPS, 8)
         self.assertEqual(M.PRENATAL_METADATA_KEY, b"ccnv.prenatal")
         self.assertEqual(M.FRAGMENTOMICS_METADATA_KEY, b"ccnv.fragmentomics")
+        self.assertTrue(issubclass(M.SchemaVersionError, M.CcnvError))
+        self.assertFalse(issubclass(M.SchemaVersionError, M.SchemaError))
 
-    def test_sample_schema_has_compact_v2_columns(self) -> None:
+    def test_sample_and_reference_schemas_have_compact_v3_columns(self) -> None:
         expected = [
             ("count", pa.uint32(), False),
             ("paired_count", pa.uint32(), False),
@@ -169,11 +173,19 @@ class TestSchemaContracts(unittest.TestCase):
             ("endpoint_count", pa.uint32(), False),
             ("frag_gc_sum", pa.float32(), False),
             ("frag_bands", pa.list_(pa.uint32(), M.NUM_FRAG_BANDS), True),
+            ("mapq_sum", pa.uint32(), False),
+            ("motif_groups", pa.list_(pa.uint32(), M.NUM_MOTIF_GROUPS), True),
         ]
         self.assertEqual(M.SAMPLE_SCHEMA.names, [f[0] for f in expected])
         for name, exp_type, exp_null in expected:
             fld = M.SAMPLE_SCHEMA.field(name)
             self.assertEqual((fld.type, fld.nullable), (exp_type, exp_null), name)
+        self.assertEqual(len(M.REFERENCE_SCHEMA), 18)
+        ref_mapq_field = M.REFERENCE_SCHEMA.field("ref_mean_mapq")
+        self.assertEqual(M.REFERENCE_SCHEMA.names[-1], "ref_mean_mapq")
+        self.assertEqual(
+            (ref_mapq_field.type, ref_mapq_field.nullable), (pa.float32(), False)
+        )
 
     def test_sample_contract_round_trip(self) -> None:
         meta = _sample_meta(
@@ -414,48 +426,62 @@ class TestSchemaContracts(unittest.TestCase):
                 _tbl(["chr1"] * (n_bins - 1) + ["chrUndeclared"])
             )
 
-    def test_legacy_v1_table_rejected_with_version_error(self) -> None:
-        base = {"schema_version": "1.0.0", "coordinate_system": M.COORDINATE_SYSTEM}
-        s_meta = M.encode_metadata(
-            {
-                "artifact_kind": "sample",
-                **base,
-                "contig_lengths": {"chr1": 10_000},
-                "bin_size": 5_000,
-                "source_identity": {"path": "s.bam", "format": "bam"},
-                "reference_identity": {"n_contigs": 1, "contig_order": ["chr1"]},
-                "qc": {},
-                "filters": asdict(M.ReadFilters()),
+    def test_legacy_v1_and_v2_tables_rejected_with_unwrapped_version_error(
+        self,
+    ) -> None:
+        for legacy_ver in ("1.0.0", "2.0.0"):
+            base = {
+                "schema_version": legacy_ver,
+                "coordinate_system": M.COORDINATE_SYSTEM,
             }
-        )
-        v1_tbl = pa.table(
-            {
-                "contig": ["chr1", "chr1"],
-                "start": pa.array([0, 5_000], pa.int64()),
-                "end": pa.array([5_000, 10_000], pa.int64()),
-                "count": pa.array([10, 12], pa.uint64()),
-                "fragment_lengths": pa.array([[166], [170]], pa.list_(pa.uint16())),
-                "endpoint_count": pa.array([20, 24], pa.uint32()),
-                "frag_gc_sum": pa.array([4.2, 5.1], pa.float32()),
-            },
-            metadata=s_meta,
-        )
-        with self.assertRaises(M.SchemaVersionError):
-            M.validate_sample_table(v1_tbl)
-
-        r_meta = M.encode_metadata(
-            {
-                "artifact_kind": "reference",
-                **base,
-                "contig_lengths": {"chr1": 5_000},
-                "sample_identities": ["s1"],
-                "model": {"bin_size": 5_000, "branches": ["autosomal"]},
-            }
-        )
-        with self.assertRaises(M.SchemaVersionError):
-            M.validate_reference_table(
-                pa.table({"branch": ["autosomal"]}, metadata=r_meta)
+            s_meta = M.encode_metadata(
+                {
+                    "artifact_kind": "sample",
+                    **base,
+                    "contig_lengths": {"chr1": 10_000},
+                    "bin_size": 5_000,
+                    "contig_order": ["chr1"],
+                    "qc": {},
+                    "filters": asdict(M.ReadFilters()),
+                }
             )
+            legacy_tbl = pa.table(
+                {"count": pa.array([10, 12], pa.uint32())}, metadata=s_meta
+            )
+            with self.assertRaises(M.SchemaVersionError) as s_ctx:
+                M.validate_sample_table(legacy_tbl)
+            self.assertNotIsInstance(s_ctx.exception, M.SchemaError)
+
+            r_meta = M.encode_metadata(
+                {
+                    "artifact_kind": "reference",
+                    **base,
+                    "contig_lengths": {"chr1": 5_000},
+                    "model": {"bin_size": 5_000, "branches": ["autosomal"]},
+                }
+            )
+            with self.assertRaises(M.SchemaVersionError) as r_ctx:
+                M.validate_reference_table(
+                    pa.table({"branch": ["autosomal"]}, metadata=r_meta)
+                )
+            self.assertNotIsInstance(r_ctx.exception, M.SchemaError)
+
+            g_meta = M.encode_metadata(
+                {
+                    "artifact_kind": "gc_track",
+                    **base,
+                    "contig_lengths": {"chr1": 5_000},
+                    "contig_order": ["chr1"],
+                    "bin_size": 5_000,
+                }
+            )
+            with self.assertRaises(M.SchemaVersionError) as g_ctx:
+                M.validate_gc_track_table(
+                    pa.table(
+                        {"gc_bases": pa.array([100], pa.uint32())}, metadata=g_meta
+                    )
+                )
+            self.assertNotIsInstance(g_ctx.exception, M.SchemaError)
 
     def test_reference_schema_v2_purged_prenatal_and_fast_vectorized_validation(
         self,
@@ -572,6 +598,43 @@ class TestSchemaContracts(unittest.TestCase):
             bad_sample.set_column(6, "frag_bands", clean_null), 10_000
         )
         self.assertEqual(coarsened["frag_bands"][0].as_py(), [2] * M.NUM_FRAG_BANDS)
+
+        m_type = pa.list_(pa.uint32(), M.NUM_MOTIF_GROUPS)
+        bad_motifs = pa.array(
+            [[1, None, *([0] * (M.NUM_MOTIF_GROUPS - 2))], [0] * M.NUM_MOTIF_GROUPS],
+            type=m_type,
+        )
+        with self.assertRaisesRegex(
+            M.SchemaError, "column 'motif_groups' contains null list elements"
+        ):
+            M.validate_sample_table(
+                bad_sample.set_column(6, "frag_bands", pa.nulls(2, b_type)).set_column(
+                    8, "motif_groups", bad_motifs
+                )
+            )
+        null_mapq_schema = pa.schema(
+            [
+                pa.field(f.name, f.type, nullable=(f.name == "mapq_sum" or f.nullable))
+                for f in M.SAMPLE_SCHEMA
+            ],
+            metadata=bad_sample.schema.metadata,
+        )
+        null_mapq_tbl = pa.table(
+            {
+                **{
+                    name: bad_sample.column(name)
+                    for name in M.SAMPLE_SCHEMA.names
+                    if name not in ("frag_bands", "mapq_sum")
+                },
+                "frag_bands": pa.nulls(2, b_type),
+                "mapq_sum": pa.array([60, None], type=pa.uint32()),
+            },
+            schema=null_mapq_schema,
+        )
+        with self.assertRaisesRegex(
+            M.SchemaError, "column 'mapq_sum' contains unexpected null values"
+        ):
+            M.validate_sample_table(null_mapq_tbl)
 
         base_ref = _make_valid_reference_table(2, 0, pca_rank=2)
         for col_name, bad_col in (
@@ -772,6 +835,119 @@ class TestSchemaContracts(unittest.TestCase):
         self.assertEqual(ref_meta.bin_size, 5_000)
         with self.assertRaisesRegex(M.SchemaError, "zero rows"):
             M.validate_reference_table(empty_tbl, check_rows=True)
+
+    def test_schema_v3_sample_mapq_motif_and_reference_validation(self) -> None:
+        motifs = np.array(
+            [[1, 2, 0, 1, 0, 0, 2, 1], [0, 0, 3, 0, 1, 0, 0, 0]], dtype=np.uint32
+        )
+        sample_tbl = make_sample_table(
+            [10, 8],
+            contig_lengths={"chr1": 10_000},
+            bin_size=5_000,
+            endpoint_counts=[8, 4],
+            mapq_sums=[540, 240],
+            motif_groups=motifs,
+        )
+        M.validate_sample_table(sample_tbl)
+        bufs = M.SampleBuffers.from_table(sample_tbl)
+        np.testing.assert_array_equal(bufs.mapq_sum, [540, 240])
+        if bufs.motif_groups is None:
+            self.fail("expected non-None motif_groups")
+        np.testing.assert_array_equal(bufs.motif_groups, motifs)
+        rt_tbl = bufs.to_table(base_metadata=sample_tbl.schema.metadata)
+        self.assertTrue(rt_tbl.equals(sample_tbl, check_metadata=False))
+
+        bad_motif_tbl = make_sample_table(
+            [10, 8],
+            contig_lengths={"chr1": 10_000},
+            bin_size=5_000,
+            endpoint_counts=[6, 4],
+            mapq_sums=[540, 240],
+            motif_groups=motifs,
+        )
+        with self.assertRaises(M.SchemaError):
+            M.validate_sample_table(bad_motif_tbl)
+
+        valid_ref = _make_valid_reference_table(4, 2, pca_rank=1)
+        idx_mapq = valid_ref.schema.get_field_index("ref_mean_mapq")
+        for ok_vals in (
+            [-1.0, 0.0, 42.5, 255.0, -1.0, 60.0],
+            [-1.0] * 6,
+        ):
+            M.validate_reference_table(
+                valid_ref.set_column(
+                    idx_mapq, "ref_mean_mapq", pa.array(ok_vals, pa.float32())
+                ),
+                check_rows=True,
+            )
+        for bad_val in (-0.5, -2.0, 256.0, float("nan"), float("inf")):
+            vals = [-1.0, bad_val, 30.0, 60.0, 30.0, 30.0]
+            with self.assertRaises(M.SchemaError):
+                M.validate_reference_table(
+                    valid_ref.set_column(
+                        idx_mapq, "ref_mean_mapq", pa.array(vals, pa.float32())
+                    ),
+                    check_rows=True,
+                )
+
+        fit = M.BranchFitArrays(
+            branch=M.BRANCH_AUTOSOMAL,
+            contigs=("chr1", "chr1"),
+            starts=np.array([0, 5_000], dtype=np.int64),
+            ends=np.array([5_000, 10_000], dtype=np.int64),
+            masked=np.array([False, False], dtype=np.bool_),
+        )
+        fit_tbl = fit.to_table()
+        np.testing.assert_array_equal(
+            fit_tbl.column("ref_mean_mapq").to_numpy(),
+            np.array([-1.0, -1.0], np.float32),
+        )
+
+        # Sex-branch unmasked proto_ids must stay within autosomal prototype domain.
+        idx_pids = valid_ref.schema.get_field_index("proto_ids")
+        bad_sex_pids = pa.FixedSizeListArray.from_arrays(
+            pa.array([0, 0, 0, 0] * 4 + [999, 0, 0, 0, 0, 0, 0, 0], type=pa.uint16()),
+            M.NUM_PROTOTYPES_PER_BIN,
+        )
+        with self.assertRaises(M.SchemaError):
+            M.validate_reference_table(
+                valid_ref.set_column(idx_pids, "proto_ids", bad_sex_pids),
+                check_rows=True,
+            )
+        # Masked sex-branch rows are exempt from prototype domain check.
+        idx_mask = valid_ref.schema.get_field_index("masked")
+        masked_sex = valid_ref.set_column(
+            idx_pids, "proto_ids", bad_sex_pids
+        ).set_column(
+            idx_mask, "masked", pa.array([False, False, False, False, True, False])
+        )
+        M.validate_reference_table(masked_sex, check_rows=True)
+
+        # branch_sys_var_log2 rejects negative values.
+        bad_sys_var_meta = M.encode_metadata(
+            {
+                "artifact_kind": "reference",
+                "schema_version": M.SCHEMA_VERSION,
+                "coordinate_system": M.COORDINATE_SYSTEM,
+                "contig_lengths": {"chr1": 10_000},
+                "model": {
+                    "bin_size": 5_000,
+                    "branches": [M.BRANCH_AUTOSOMAL],
+                    "branch_sys_var_log2": {M.BRANCH_AUTOSOMAL: -1e-4},
+                },
+            }
+        )
+        bad_sys_var_ref = make_reference_table(
+            branches=[M.BRANCH_AUTOSOMAL, M.BRANCH_AUTOSOMAL],
+            contigs=["chr1", "chr1"],
+            starts=[0, 5_000],
+            ends=[5_000, 10_000],
+            contig_lengths={"chr1": 10_000},
+            pca_loadings=[[0.1], [0.1]],
+            metadata=bad_sys_var_meta,
+        )
+        with self.assertRaises(M.SchemaError):
+            M.validate_reference_table(bad_sys_var_ref)
 
 
 if __name__ == "__main__":

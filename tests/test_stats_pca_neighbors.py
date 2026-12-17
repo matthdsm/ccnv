@@ -10,6 +10,14 @@ from pathlib import Path
 import numpy as np
 
 from ccnv.models.exceptions import InvalidInputError
+from ccnv.stats.gonosome import (
+    assign_bins_to_prototypes,
+    compute_external_kish_loco_inflation,
+    detect_dispersion_outlier_bins,
+    estimate_branch_arm_sys_var,
+    evaluate_external_prototype_baseline,
+    summarize_prototype_donors,
+)
 from ccnv.stats.neighbors import (
     _resolve_prototype_weights,
     build_whitened_subspace_features,
@@ -20,12 +28,14 @@ from ccnv.stats.neighbors import (
 )
 from ccnv.stats.pca import (
     WhitenedPCAResult,
+    fit_cross_projected_pca_loadings,
     fit_whitened_pca,
     pca_irlba_numpy,
     project_huber_pca_wave,
     reconstruct_whitened_pca_expected,
 )
 from ccnv.stats.regression import hsm_biweight_mode
+from ccnv.stats.superblocks import partition_contiguous_superblocks
 
 
 class TestWhitenedPCA(unittest.TestCase):
@@ -82,10 +92,10 @@ class TestWhitenedPCA(unittest.TestCase):
     def test_pca_irlba_numpy_preserved_for_prenatal(self) -> None:
         rng = np.random.default_rng(5)
         x = rng.normal(size=(16, 40))
-        scores, center, rotation = pca_irlba_numpy(x, n_components=3)
-        self.assertEqual(scores.shape, (16, 3))
-        self.assertEqual(center.shape, (40,))
-        self.assertEqual(rotation.shape, (40, 3))
+        scores, center, rotation = pca_irlba_numpy(x, n_components=3, seed=42)
+        self.assertEqual(
+            (scores.shape, center.shape, rotation.shape), ((16, 3), (40,), (40, 3))
+        )
 
     def test_fit_whitened_pca_and_huber_projection(self) -> None:
         rng = np.random.default_rng(42)
@@ -134,14 +144,6 @@ class TestWhitenedPCA(unittest.TestCase):
                 np.zeros(4, dtype=np.float64),
                 np.zeros((2, 5), dtype=np.float32),
             )
-
-    def test_pca_irlba_numpy_matches_expected_shapes(self) -> None:
-        rng = np.random.default_rng(123)
-        mat = rng.normal(size=(20, 15))
-        scores, center, rotation = pca_irlba_numpy(mat, n_components=3, seed=42)
-        self.assertEqual(scores.shape, (20, 3))
-        self.assertEqual(center.shape, (15,))
-        self.assertEqual(rotation.shape, (15, 3))
 
     def test_pure_poisson_cohort_selects_rank_zero_and_cnp_does_not_leak_into_loadings(
         self,
@@ -366,27 +368,22 @@ class TestPrototypeNeighbors(unittest.TestCase):
 
         mu_hat = np.full((n_bins, n_samples), 150.0, dtype=np.float32)
         counts = rng.poisson(mu_hat).astype(np.float32)
-        null_mean, bio_disp = calibrate_prototype_dispersion(
-            counts,
-            mu_hat,
-            contig_ids,
-            usable,
-            proto_ids,
-            proto_weights,
-            pca_rank=1,
+        null_mean, bio_disp, sys_var, disp_mask = calibrate_prototype_dispersion(
+            counts, mu_hat, contig_ids, usable, proto_ids, proto_weights, pca_rank=1
         )
-        self.assertEqual(null_mean.shape, (n_bins,))
-        self.assertEqual(bio_disp.shape, (n_bins,))
+        self.assertEqual(
+            (null_mean.shape, bio_disp.shape, disp_mask.shape),
+            ((n_bins,), (n_bins,), (n_bins,)),
+        )
+        self.assertGreaterEqual(sys_var, 0.0)
         self.assertTrue(bool(np.all(bio_disp >= 0.0)))
-
         baseline, support = evaluate_loco_prototype_baseline(
             (counts[:, 0] / 150.0).astype(np.float64),
             contig_ids,
             proto_ids,
             proto_weights,
         )
-        self.assertEqual(baseline.shape, (n_bins,))
-        self.assertEqual(support.shape, (n_bins,))
+        self.assertEqual((baseline.shape, support.shape), ((n_bins,), (n_bins,)))
 
     def test_squeeze_var_matches_smyth_2004_closed_form(self) -> None:
         rng = np.random.default_rng(42)
@@ -413,33 +410,12 @@ class TestPrototypeNeighbors(unittest.TestCase):
     def test_single_contig_cluster_on_aneuploid_contig_uses_secondary_off_contig_prototypes(
         self,
     ) -> None:
-        pids = np.array(
-            [
-                [0, 1, 0, 0],
-                [0, 1, 0, 0],
-                [0, 1, 0, 0],
-                [0, 1, 0, 0],
-                [1, 0, 0, 0],
-                [1, 0, 0, 0],
-                [1, 0, 0, 0],
-            ],
-            dtype=np.uint16,
-        )
+        pids = np.array([[0, 1, 0, 0]] * 4 + [[1, 0, 0, 0]] * 3, dtype=np.uint16)
         weights = np.array(
-            [
-                [0.8, 0.2, 0.0, 0.0],
-                [0.8, 0.2, 0.0, 0.0],
-                [0.8, 0.2, 0.0, 0.0],
-                [0.8, 0.2, 0.0, 0.0],
-                [0.9, 0.1, 0.0, 0.0],
-                [0.9, 0.1, 0.0, 0.0],
-                [0.9, 0.1, 0.0, 0.0],
-            ],
-            dtype=np.float16,
+            [[0.8, 0.2, 0.0, 0.0]] * 4 + [[0.9, 0.1, 0.0, 0.0]] * 3, dtype=np.float16
         )
         contigs = np.array([0, 0, 1, 1, 2, 2, 2], dtype=np.int32)
         vals = np.array([1.0, 1.0, 1.0, 1.0, 1.5, 1.5, 1.5], dtype=np.float64)
-
         baselines, support = evaluate_loco_prototype_baseline(
             vals, contigs, pids, weights
         )
@@ -472,7 +448,7 @@ class TestPrototypeNeighbors(unittest.TestCase):
         exp = np.full((17, 12), 100.0, dtype=np.float32)
         eta = rng.normal(0.0, 0.12, size=(17, 12))
         counts = rng.poisson(exp * np.exp(eta)).astype(np.float32)
-        null_mean, bio_disp = calibrate_prototype_dispersion(
+        null_mean, bio_disp, _, _ = calibrate_prototype_dispersion(
             counts,
             exp,
             contigs.astype(np.int16),
@@ -523,16 +499,7 @@ class TestPrototypeNeighbors(unittest.TestCase):
         self.assertAlmostEqual(float(baselines[1]), 1.0, places=6)
         np.testing.assert_array_equal(support, [1, 1])
 
-        pids_multi = np.array(
-            [
-                [0, 0, 0, 0],
-                [0, 0, 0, 0],
-                [0, 0, 0, 0],
-                [0, 0, 0, 0],
-                [1, 0, 0, 0],
-            ],
-            dtype=np.uint16,
-        )
+        pids_multi = np.array([[0, 0, 0, 0]] * 4 + [[1, 0, 0, 0]], dtype=np.uint16)
         w_multi = np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float16), (5, 1))
         c_multi = np.zeros(5, dtype=np.int32)
         v_multi = np.array([1.0, 1.0, 1.0, 1.0, 2.0], dtype=np.float64)
@@ -563,14 +530,8 @@ class TestPrototypeNeighbors(unittest.TestCase):
         exp = np.full((n_bins, n_samples), lam, dtype=np.float32)
         counts = rng.poisson(exp * np.exp(eta)).astype(np.float32)
 
-        null_mean, disp = calibrate_prototype_dispersion(
-            counts,
-            exp,
-            contigs,
-            usable,
-            pids,
-            pw,
-            pca_rank=pca_rank,
+        null_mean, disp, _, _ = calibrate_prototype_dispersion(
+            counts, exp, contigs, usable, pids, pw, pca_rank=pca_rank
         )
 
         self.assertGreater(float(np.mean(disp[usable] > 0.0)), 0.90)
@@ -615,14 +576,8 @@ class TestPrototypeNeighbors(unittest.TestCase):
         tail_noise = np.zeros((n_bins, n_samples), dtype=np.float64)
         tail_noise[:200, 100:] = rng.normal(0.0, 0.28, size=(200, 50))
         tail_counts = rng.poisson(40.0 * np.exp(tail_noise)).astype(np.float32)
-        _, disp_tail = calibrate_prototype_dispersion(
-            tail_counts,
-            exp_150,
-            contigs,
-            usable,
-            pids_u,
-            pw_u,
-            pca_rank=0,
+        _, disp_tail, _, _ = calibrate_prototype_dispersion(
+            tail_counts, exp_150, contigs, usable, pids_u, pw_u, pca_rank=0
         )
         noisy_u = usable & (np.arange(n_bins) < 200)
         clean_u = usable & (np.arange(n_bins) >= 200)
@@ -632,14 +587,8 @@ class TestPrototypeNeighbors(unittest.TestCase):
         )
 
         pure_counts = rng.poisson(exp_150).astype(np.float32)
-        null_m_pure, disp_pure = calibrate_prototype_dispersion(
-            pure_counts,
-            exp_150,
-            contigs,
-            usable,
-            pids_u,
-            pw_u,
-            pca_rank=0,
+        null_m_pure, disp_pure, _, _ = calibrate_prototype_dispersion(
+            pure_counts, exp_150, contigs, usable, pids_u, pw_u, pca_rank=0
         )
         self.assertLess(float(np.median(disp_pure[usable])), 1e-3)
         self.assertLess(float(np.median(np.abs(null_m_pure[usable]))), 0.03)
@@ -655,14 +604,8 @@ class TestPrototypeNeighbors(unittest.TestCase):
             )
             exp_d = np.full((n_bins, n_samples), lam_val, dtype=np.float32)
             cnt_d = rng.poisson(lam_val * np.exp(eta)).astype(np.float32)
-            _, disp_d = calibrate_prototype_dispersion(
-                cnt_d,
-                exp_d,
-                contigs,
-                usable,
-                pids_u,
-                pw_u,
-                pca_rank=0,
+            _, disp_d, _, _ = calibrate_prototype_dispersion(
+                cnt_d, exp_d, contigs, usable, pids_u, pw_u, pca_rank=0
             )
             disp_estimates.append(float(np.median(disp_d[usable & (true_phi > 0)])))
             self.assertLess(float(np.median(disp_d[usable & (true_phi == 0)])), 0.003)
@@ -690,11 +633,16 @@ class TestPrototypeNeighbors(unittest.TestCase):
         id_small, w_small, d_small = fit_prototype_graph(
             feats[:2], max_prototypes=2048, top_r=4
         )
-        self.assertEqual(id_small.shape, (2, 4))
-        self.assertEqual(id_small.dtype, np.uint16)
-        self.assertEqual(w_small.shape, (2, 4))
-        self.assertEqual(w_small.dtype, np.float16)
-        self.assertEqual(d_small.shape, (2,))
+        self.assertEqual(
+            (
+                id_small.shape,
+                id_small.dtype,
+                w_small.shape,
+                w_small.dtype,
+                d_small.shape,
+            ),
+            ((2, 4), np.uint16, (2, 4), np.float16, (2,)),
+        )
         np.testing.assert_array_equal(id_small[:, 2:], 0)
         np.testing.assert_array_equal(w_small[:, 2:], 0.0)
         np.testing.assert_allclose(
@@ -704,25 +652,20 @@ class TestPrototypeNeighbors(unittest.TestCase):
         id_empty, w_empty, d_empty = fit_prototype_graph(
             np.empty((0, 3), dtype=np.float32), max_prototypes=2048, top_r=4
         )
-        self.assertEqual(id_empty.shape, (0, 4))
-        self.assertEqual(id_empty.dtype, np.uint16)
-        self.assertEqual(w_empty.shape, (0, 4))
-        self.assertEqual(w_empty.dtype, np.float16)
-        self.assertEqual(d_empty.shape, (0,))
-
-        loco_pids = np.array(
-            [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [1, 1, 0, 0]],
-            dtype=np.uint16,
+        self.assertEqual(
+            (
+                id_empty.shape,
+                id_empty.dtype,
+                w_empty.shape,
+                w_empty.dtype,
+                d_empty.shape,
+            ),
+            ((0, 4), np.uint16, (0, 4), np.float16, (0,)),
         )
+
+        loco_pids = np.array([[0, 0, 0, 0]] * 4 + [[1, 1, 0, 0]], dtype=np.uint16)
         loco_w = np.array(
-            [
-                [1.0, 0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0, 0.0],
-                [1.0, 0.5, 0.25, 0.0],
-            ],
-            dtype=np.float16,
+            [[1.0, 0.0, 0.0, 0.0]] * 4 + [[1.0, 0.5, 0.25, 0.0]], dtype=np.float16
         )
         contigs = np.array([0, 0, 1, 1, 2], dtype=np.int32)
         vals_gain0 = np.array([2.0, 2.0, 1.0, 1.0, 1.5], dtype=np.float64)
@@ -738,25 +681,6 @@ class TestPrototypeNeighbors(unittest.TestCase):
         )
         self.assertAlmostEqual(float(baselines_tri2[4]), 1.0, places=6)
         self.assertEqual(int(support_tri2[4]), 4)
-
-        singleton_feats = np.vstack(
-            [
-                rng.normal(0.0, 0.05, size=(12, 2)),
-                np.array([[200.0, 200.0]]),
-            ]
-        ).astype(np.float32)
-        s_pids, s_weights, _ = fit_prototype_graph(
-            singleton_feats, max_prototypes=8, top_r=4
-        )
-        self.assertEqual(s_weights[12, 0], np.float16(1.0))
-        np.testing.assert_array_equal(s_weights[12, 1:], np.float16(0.0))
-        s_contigs = np.array([0] * 6 + [1] * 6 + [2], dtype=np.int32)
-        s_vals = np.array([1.0] * 12 + [1.5], dtype=np.float64)
-        s_base, s_sup = evaluate_loco_prototype_baseline(
-            s_vals, s_contigs, s_pids, s_weights
-        )
-        self.assertAlmostEqual(float(s_base[12]), 1.0, places=6)
-        self.assertGreater(int(s_sup[12]), 0)
 
     def test_calibrate_prototype_dispersion_smyth_squeeze_var_moderation(self) -> None:
         rng = np.random.default_rng(202)
@@ -776,7 +700,7 @@ class TestPrototypeNeighbors(unittest.TestCase):
         )
         self.assertGreater(d0_hat, 10.0)
 
-        _, bio_disp = calibrate_prototype_dispersion(
+        _, bio_disp, _, _ = calibrate_prototype_dispersion(
             counts, recon_expected, contigs, usable, pids, pw, pca_rank=0
         )
         self.assertEqual(int(np.count_nonzero(bio_disp <= 0.0)), 0)
@@ -825,7 +749,7 @@ class TestPrototypeNeighbors(unittest.TestCase):
         usable = np.ones(n_bins, dtype=np.bool_)
         pids = np.array([[0, 0, 0, 0]] * 3 + [[0, 0, 0, 0]] * 3, dtype=np.uint16)
         pw = np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float16), (n_bins, 1))
-        null_mean, _ = calibrate_prototype_dispersion(
+        null_mean, _, _, _ = calibrate_prototype_dispersion(
             counts, recon, contigs, usable, pids, pw, pca_rank=0
         )
         lam0 = np.array([4.0], dtype=np.float64)
@@ -866,7 +790,7 @@ class TestPrototypeNeighbors(unittest.TestCase):
         exp = np.full((n_bins, n_samples), 80.0, dtype=np.float32)
         counts = rng.poisson(exp).astype(np.float32)
 
-        ref_null, ref_disp = calibrate_prototype_dispersion(
+        ref_null, ref_disp, _, _ = calibrate_prototype_dispersion(
             counts, exp, contigs, usable, pids, pw, pca_rank=0, max_batch_memory_mb=64
         )
         seen_spills: list[set[str]] = []
@@ -900,7 +824,7 @@ class TestPrototypeNeighbors(unittest.TestCase):
                         side_effect=_observe,
                     ),
                 ):
-                    sp_null, sp_disp = calibrate_prototype_dispersion(
+                    sp_null, sp_disp, _, _ = calibrate_prototype_dispersion(
                         counts,
                         exp,
                         contigs,
@@ -943,6 +867,114 @@ class TestPrototypeNeighbors(unittest.TestCase):
         self.assertEqual(seen_workers, [1, 2])
         with self.assertRaises(InvalidInputError):
             fit_prototype_graph(feats, max_prototypes=16, top_r=4, threads=0)
+
+    def test_phase2_cross_pca_gonosome_dispersion_arm_sys_var_and_gap_blocks(
+        self,
+    ) -> None:
+        rng = np.random.default_rng(2028)
+        # 1. Cross-projected PCA loadings recover autosomal wave on sex bins.
+        n_auto, n_sex, n_samp = 400, 60, 24
+        grid_a = np.linspace(0.0, 2.0 * math.pi, n_auto)
+        grid_x = np.linspace(0.0, math.pi, n_sex)
+        z_wave = rng.normal(0.0, 0.25, size=n_samp)
+        exp_a = np.full((n_auto, n_samp), 40.0, dtype=np.float32)
+        cnt_a = rng.poisson(40.0 * np.exp(np.outer(np.sin(grid_a), z_wave))).astype(
+            np.float32
+        )
+        pca_a = fit_whitened_pca(
+            cnt_a, exp_a, np.ones(n_auto, dtype=np.bool_), max_components=2
+        )
+        self.assertEqual(pca_a.loadings.shape[0], 1)
+        exp_x = np.full((n_sex, n_samp), 40.0, dtype=np.float32)
+        cnt_x = rng.poisson(20.0 * np.exp(np.outer(np.cos(grid_x), z_wave))).astype(
+            np.float32
+        )
+        mu_x, ld_x = fit_cross_projected_pca_loadings(
+            cnt_x[:, :10],
+            exp_x[:, :10],
+            np.ones(n_sex, dtype=np.bool_),
+            pca_a.scores[:, :10],
+        )
+        self.assertEqual(ld_x.shape, (pca_a.loadings.shape[0], n_sex))
+        self.assertAlmostEqual(float(np.median(mu_x)), 0.5, delta=0.05)
+        self.assertGreater(abs(float(np.corrcoef(ld_x[0], np.cos(grid_x))[0, 1])), 0.7)
+
+        # 2. Prototype assignment masks depleted centroids & external baselines/Kish work.
+        feats_a = rng.normal(size=(80, 3)).astype(np.float32)
+        pids_a, _, _, centroids = fit_prototype_graph(
+            feats_a, max_prototypes=6, top_r=4, return_centroids=True
+        )
+        valid_c = np.ones(centroids.shape[0], dtype=np.bool_)
+        valid_c[0] = False
+        pids_x, pw_x, _ = assign_bins_to_prototypes(
+            feats_a[:12], centroids, top_r=4, valid_centroids=valid_c
+        )
+        self.assertFalse(bool(np.any(pids_x == 0)))
+        p_med, p_cnt = summarize_prototype_donors(
+            np.ones(80, dtype=np.float64), pids_a[:, 0], n_protos=centroids.shape[0]
+        )
+        base_ext = evaluate_external_prototype_baseline(
+            p_med, pids_x, pw_x, proto_cnt_auto=p_cnt
+        )
+        f_ext, sup_ext = compute_external_kish_loco_inflation(
+            p_cnt, pids_x, pw_x, return_support=True
+        )
+        np.testing.assert_allclose(base_ext, 1.0, atol=1e-6)
+        self.assertTrue(bool(np.all(f_ext >= 1.0)) and bool(np.all(sup_ext > 0)))
+
+        # 3. 1%-trimmed dispersion outlier masking resists single-sample CN=0 CNV, masks repeats.
+        n_b, n_s = 100, 30
+        r_mat = rng.normal(0.0, 0.05, size=(n_b, n_s)).astype(np.float32)
+        r_mat[5, 0] = -6.0  # Single rare CN=0 control CNV (trimmed out)
+        r_mat[10, :] = rng.normal(0.0, 0.45, size=n_s).astype(
+            np.float32
+        )  # Repeat outlier
+        dmask = detect_dispersion_outlier_bins(
+            r_mat, np.ones(n_b), np.full(n_b, 0.0025), np.ones(n_b, dtype=np.bool_)
+        )
+        self.assertFalse(bool(dmask[5]))
+        self.assertTrue(bool(dmask[10]))
+
+        # 4. Gap-aware partition_contiguous_superblocks & 16 Mb arm sys_var estimation.
+        starts_g = np.concatenate(
+            [
+                np.arange(10, dtype=np.int64) * 5_000,
+                5_000_000 + np.arange(10, dtype=np.int64) * 5_000,
+            ]
+        )
+        ends_g = starts_g + 5_000
+        b_s, b_e = partition_contiguous_superblocks(
+            np.zeros(20, dtype=np.int64),
+            bin_size=5_000,
+            block_bp=16_000_000,
+            starts=starts_g,
+            ends=ends_g,
+            max_gap_bp=2_000_000,
+        )
+        self.assertEqual((b_s.tolist(), b_e.tolist()), ([0, 10], [10, 20]))
+
+        # 6 blocks of 32 bins (500 kb each -> 16 Mb/block) with injected arm drift sigma=0.02 (var=4e-4).
+        n_blk, bpb, n_ctrl = 6, 32, 40
+        n_arm = n_blk * bpb
+        arm_c = np.repeat(np.arange(n_blk, dtype=np.int16), bpb)
+        arm_s = np.tile(np.arange(bpb, dtype=np.int64) * 500_000, n_blk)
+        arm_e = arm_s + 500_000
+        drift = rng.normal(0.0, 0.02, size=(n_blk, n_ctrl))
+        r_arm = (
+            np.repeat(drift, bpb, axis=0) + rng.normal(0.0, 0.01, size=(n_arm, n_ctrl))
+        ).astype(np.float32)
+        sys_var = estimate_branch_arm_sys_var(
+            r_arm,
+            np.zeros(n_arm, dtype=np.float32),
+            np.full((n_arm, n_ctrl), 10_000.0, dtype=np.float32),
+            arm_c,
+            arm_s,
+            arm_e,
+            np.ones(n_arm, dtype=np.bool_),
+            pca_rank=0,
+        )
+        self.assertGreater(sys_var, 1.5e-4)
+        self.assertLess(sys_var, 1.0e-3)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
+from sklearn.model_selection import KFold
 
 from ccnv.models import (
     FRAGMENTOMICS_METADATA_KEY,
@@ -27,7 +28,9 @@ from ccnv.stats.fragmentomics import (
     deconvolve_fetal_maternal_densities,
     evaluate_band_weighted_counts,
     fit_ff_fragmentomics_ensemble,
+    predict_ff_fragmentomics,
 )
+from ccnv.stats.regression import fit_logit_linear_ensemble
 
 __all__ = [
     "CohortFragmentomicsFit",
@@ -75,6 +78,26 @@ def extract_sample_fragmentomics(
     if not isinstance(val, Mapping):
         raise SchemaError("ccnv.fragmentomics metadata must be a mapping")
     return FragmentomicsMetadata.from_dict({str(k): v for k, v in val.items()})
+
+
+def _extract_35_features(
+    metas: Sequence[FragmentomicsMetadata],
+    auto_aligned: NDArray[np.float64],
+    indices: NDArray[np.intp],
+    p_maternal: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    x_mat = np.zeros((int(indices.size), 35), dtype=np.float64)
+    for row_i, sample_i in enumerate(indices):
+        meta = metas[int(sample_i)]
+        x_mat[row_i] = build_fragmentomic_feature_vector(
+            auto_aligned[int(sample_i)],
+            meta.end_motif_counts,
+            sizing_shift_bp=0.0,
+            helical_10bp_amp=meta.helical_10bp_amplitude,
+            motif_mds=meta.motif_diversity_score,
+            reference_maternal_571=p_maternal,
+        )
+    return x_mat
 
 
 def fit_cohort_fragmentomics_model(
@@ -130,22 +153,10 @@ def fit_cohort_fragmentomics_model(
         male_clean,
     )
 
-    x_frag = np.zeros((n_clean, 36), dtype=np.float64)
-    for i, meta in enumerate(clean_metas):
-        x_frag[i] = build_fragmentomic_feature_vector(
-            auto_aligned[i],
-            meta.end_motif_counts,
-            chromatosome_mode_bp=meta.chromatosome_mode_bp,
-            sizing_shift_bp=0.0,
-            helical_10bp_amp=meta.helical_10bp_amplitude,
-            motif_mds=meta.motif_diversity_score,
-            reference_maternal_571=p_maternal,
-        )
-
-    finite_mask = np.isfinite(targets_clean)
+    v_idx = np.flatnonzero(np.isfinite(targets_clean))
     p_fet_list = [float(x) for x in p_fetal]
     p_mat_list = [float(x) for x in p_maternal]
-    if int(np.count_nonzero(finite_mask)) < 5:
+    if v_idx.size < 5:
         return CohortFragmentomicsFit(
             p_fetal_density=p_fet_list,
             p_maternal_density=p_mat_list,
@@ -156,11 +167,60 @@ def fit_cohort_fragmentomics_model(
             ff_size_std=0.018,
         )
 
+    x_finite = _extract_35_features(clean_metas, auto_aligned, v_idx, p_maternal)
     ens = fit_ff_fragmentomics_ensemble(
-        x_frag[finite_mask],
-        targets_clean[finite_mask],
+        x_finite,
+        targets_clean[v_idx],
         seed=seed,
     )
+
+    y_cv = np.clip(targets_clean[v_idx], 0.005, 0.85)
+    oof_pred = np.empty(v_idx.size, dtype=np.float64)
+    kf = KFold(n_splits=min(5, int(v_idx.size)), shuffle=True, random_state=seed)
+    ridge_alphas = np.logspace(-2, 4, 20)
+    enet_alphas = np.logspace(-3, 2, 20)
+    for tr_r, va_r in kf.split(v_idx):
+        tr_a, va_a = v_idx[tr_r], v_idx[va_r]
+        deconv_mask = np.ones(n_clean, dtype=np.bool_)
+        deconv_mask[va_a] = False
+        pf_fold, pm_fold = deconvolve_fetal_maternal_densities(
+            auto_aligned[deconv_mask],
+            chry_aligned[deconv_mask],
+            targets_clean[deconv_mask],
+            male_clean[deconv_mask],
+        )
+        x_tr_fold = _extract_35_features(clean_metas, auto_aligned, tr_a, pm_fold)
+        fold_ens = fit_logit_linear_ensemble(
+            x_tr_fold,
+            targets_clean[tr_a],
+            standardize=True,
+            l1_ratios=(0.1, 0.5, 0.9),
+            ridge_alphas=ridge_alphas,
+            enet_alphas=enet_alphas,
+            seed=seed,
+            max_iter=2000,
+            compute_oof=False,
+        )
+        tr_fallback = float(np.mean(y_cv[tr_r]))
+        for local_pos, sample_i in enumerate(va_a):
+            meta = clean_metas[int(sample_i)]
+            pred = predict_ff_fragmentomics(
+                auto_aligned[int(sample_i)],
+                meta.end_motif_counts,
+                paired_end=True,
+                sizing_shift_bp=0.0,
+                helical_10bp_amp=meta.helical_10bp_amplitude,
+                motif_mds=meta.motif_diversity_score,
+                p_fetal_density=pf_fold,
+                p_maternal_density=pm_fold,
+                ff_frag_weights=fold_ens.weights,
+                ff_frag_bias=fold_ens.intercept,
+                ff_frag_feature_mean=fold_ens.feat_mean,
+                ff_frag_feature_scale=fold_ens.feat_std,
+            )
+            oof_pred[va_r[local_pos]] = tr_fallback if pred is None else float(pred)
+
+    ff_size_std = max(float(np.sqrt(np.mean(np.square(oof_pred - y_cv)))), 0.015)
     return CohortFragmentomicsFit(
         p_fetal_density=p_fet_list,
         p_maternal_density=p_mat_list,
@@ -168,7 +228,7 @@ def fit_cohort_fragmentomics_model(
         ff_frag_bias=float(ens.intercept),
         ff_frag_feature_mean=[float(x) for x in ens.feat_mean],
         ff_frag_feature_scale=[float(x) for x in ens.feat_std],
-        ff_size_std=float(ens.oof_rmse),
+        ff_size_std=ff_size_std,
     )
 
 
@@ -187,11 +247,28 @@ def apply_prenatal_fisher_weighting(
     ):
         return bufs
 
+    mean_mapq = bufs.mean_mapq
+    if mean_mapq is None:
+        mean_mapq = np.full(bufs.num_rows, -1.0, dtype=np.float32)
+        if bufs.mapq_sum is not None:
+            mq = np.asarray(bufs.mapq_sum, dtype=np.float64)
+            if float(np.sum(np.where(np.isfinite(mq) & (mq > 0.0), mq, 0.0))) > 0.0:
+                raw_cnt = np.asarray(bufs.count, dtype=np.float64)
+                pos = (
+                    np.isfinite(raw_cnt)
+                    & (raw_cnt > 0.0)
+                    & np.isfinite(mq)
+                    & (mq >= 0.0)
+                )
+                mean_mapq = np.where(
+                    pos, mq / np.where(pos, raw_cnt, 1.0), -1.0
+                ).astype(np.float32)
+
     w_24 = np.asarray(prenatal_meta.band_fisher_weights, dtype=np.float64)
     w_counts, kappa = evaluate_band_weighted_counts(
         bufs.frag_bands, bufs.count, bufs.paired_count, w_24
     )
-    return replace(bufs, count=w_counts, kappa_frag=kappa)
+    return replace(bufs, count=w_counts, kappa_frag=kappa, mean_mapq=mean_mapq)
 
 
 def resolve_fisher_moment_weights(

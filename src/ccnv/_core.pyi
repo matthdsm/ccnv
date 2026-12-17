@@ -1,7 +1,7 @@
 """Type stubs for the compiled ccnv._core Rust extension module."""
 
 from collections.abc import Iterable, Sequence
-from typing import Literal
+from typing import Final, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,10 +17,14 @@ FRAG_BAND_EDGES: tuple[int, ...]
 GC_QUANTILE_EDGES: tuple[float, ...]
 """9 GC-fraction breakpoints `(0.0, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.65, 1.0)` defining 8 sub-bin GC quantile bands."""
 
+NUM_MOTIF_GROUPS: Final[int]
+"""Number of symmetric 5' dinucleotide cleavage-motif groups per genomic bin (`8`)."""
+
 __all__ = [
     "CORE_VERSION",
     "FRAG_BAND_EDGES",
     "GC_QUANTILE_EDGES",
+    "NUM_MOTIF_GROUPS",
     "pelt_weighted_l2",
     "read_alignment_header",
     "read_fasta_contigs_core",
@@ -78,6 +82,7 @@ def scan_alignment_bins(
     exclude_secondary: bool = True,
     exclude_supplementary: bool = True,
     exclude_unmapped: bool = True,
+    collect_motifs: bool = True,
 ) -> _ScanAlignmentResult:
     """Stream BAM/CRAM reads sequentially or across parallel 50 Mb indexed tiles.
 
@@ -95,9 +100,10 @@ def scan_alignment_bins(
         exclude_secondary: Skip secondary alignments.
         exclude_supplementary: Skip supplementary chimeric alignments.
         exclude_unmapped: Skip unmapped reads.
+        collect_motifs: Populate the 8-channel per-bin 5' dinucleotide cleavage-motif matrix.
 
     Returns:
-        Structured dictionary of per-bin count/fragmentomic arrays, histograms, motifs, and QC tallies.
+        Structured dictionary of per-bin count, capped MAPQ sum (``mapq_sum``), 8-channel 5' cleavage-motif (``motif_groups``), and fragmentomic arrays, histograms, 256-mer motifs, and QC tallies.
     """
 
 def read_fasta_contigs_core(fasta_path: str) -> list[tuple[str, int]]:

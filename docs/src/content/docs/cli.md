@@ -52,7 +52,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | --- | --- | --- |
 | `-s`, `--samplesheet` | unset | Cohort samplesheet (`.yaml`, `.yml`, or `.json`) in root-list format listing sample Parquets with optional `sex` and `ff` overrides. Mutually exclusive with `--fasta`. |
 | `--fasta` | unset | Reference FASTA for building a flat uniform-depth reference model without a cohort (germline mode only). Mutually exclusive with `--samplesheet`. |
-| `--mode` | `germline` | Reference model mode: `germline` (standard CNV models) or `prenatal` (fits CNV branches plus Poisson MSY `FFY`, 100 kb logit-ensemble `FFA`, forward $R_X$, fetal/maternal fragment length densities, reference-side 24-band Fisher weighting $w^{\ast}_{0.08}$, and 36-feature logit-ensemble `FF_size`). |
+| `--mode` | `germline` | Reference model mode: `germline` (autosomal-anchored CNV branches with pre-EB repeat masking and arm systematic variance) or `prenatal` (fits CNV branches plus Poisson MSY `FFY`, unified `100 kb` exogenous GLM for orthonormal-PCA `FFA` and `FFX`, `[85, 220] bp` fetal/maternal fragment densities, reference-side 24-band Fisher weighting $w^{\ast}_{0.08}$, 35-feature shift-invariant nested-CV `FF_size`, and within-sample 10 Mb DM + 8-motif calibration). |
 | `--prenatal-binsize` | `100000` | Target bin size in bases for coarsening autosomal and `chrX` counts in memory for prenatal `FFA` and `FFX` models. |
 | `--prefix` | required | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `--bin-size` | `5000` | Target bin size in bases. Cohort samples with different bin sizes are rebinned in memory if contig lengths match. |
@@ -111,7 +111,7 @@ ccnv ref-qc REFERENCE [--prefix PREFIX] [options]
 
 ## `predict`
 
-Normalize a sample against a reference model, segment with compiled Rust PELT change-point detection and a modified BIC penalty, score segments with precision-weighted Z-scores adjusted for neighboring-bin correlation, and call integer copy-number events via Bayes factors ($CN \in \{0, 1, 2, 3, 4+\}$). See [Outputs](outputs/index.md), [`predict` QC](outputs/qc-reports.md#predict), and [Visualization](outputs/visualization.md) for all generated files and schemas.
+Normalize a sample against a reference model (anchoring `female_sex`/`male_sex` to diploid autosomes with continuous MAPQ precision weighting), segment with compiled Rust PELT change-point detection and a modified BIC penalty, score segments with arm-variance- and autocorrelation-adjusted BLUE Z-scores, and call constitutional integer copy-number events ($CN \in \{0, 1, 2, 3, 4+\}$) alongside default-on germline continuous mosaic calls (`--mosaic`, `--min-mosaic-fraction 0.15`). See [Outputs](outputs/index.md), [`predict` QC](outputs/qc-reports.md#predict), and [Visualization](outputs/visualization.md) for all generated files and schemas.
 
 ```console placeholder="SAMPLE,REFERENCE,PREFIX"
 ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
@@ -121,14 +121,16 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | --- | --- | --- |
 | `SAMPLE` | required | Input BAM, CRAM (requires `--fasta`), or sample `.ccnv` Parquet file. |
 | `REFERENCE` | required | Reference `.ccnv` file from `reference`. |
-| `--mode` | `germline` | Prediction mode: `germline` (standard diploid CNV analysis) or `prenatal` (joint CNV, heavy-tailed ($t_4$) precision-weighted fetal fraction fusion, reference-side 24-band Fisher read weighting, joint 4-channel SCA classification, 2-fetus `FF`/`FM`/`MM` twin sex-pair classification, male-fetus $5\text{ kb}$ `chrY` MSY normalization, ratio-based segment discordance, and 5-state joint depth/fragment-length origin calling). |
-| `--twins / --no-twins` | `--no-twins` | Declare a known twin pregnancy in `prenatal` mode (`--twins` forces twin mode, while `--no-twins` runs default automatic detection evaluating twin sex composition `FF`/`FM`/`MM` alongside `sca`). |
+| `--mode` | `germline` | Prediction mode: `germline` (standard diploid/haploid CNV and default-on continuous mosaic analysis) or `prenatal` (joint CNV, heavy-tailed ($t_4$) precision-weighted fetal fraction fusion, reference-side 24-band Fisher read weighting, normalized diagonal 4D SCA classification with vote-safe `chrX` DM `45,X` splitting, advisory 2-fetus `FF`/`FM`/`MM` twin stoichiometry, male-fetus $5\text{ kb}$ `chrY` MSY normalization, sample-adaptive 99%-power `LoD_FF`, coupled Student-$t_4$ + dual 24-band/8-motif DM 5-state origin calling, and chaotic-genome malignancy guarding). |
+| `--twins / --no-twins` | `--no-twins` | Declare a known twin pregnancy in `prenatal` mode (`--twins` enables twin gestation stoichiometry and active-FF handling; `--no-twins` keeps singleton state unmodified and emits an advisory `"suspected_twin_discordance"` warning when opposite-sex twin posterior exceeds `0.80`). |
 | `-o`, `--prefix` | sample stem | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `-t`, `--threads` | CPU count | Total CPU budget for alignment streaming, projection, and segmentation. |
-| `--sex` | `autosomal` | Branch selection: `autosomal` (infers sex when sex branches exist), `female`, or `male`. (In `prenatal` mode, `chrX` always normalizes against the diploid `XX` female branch, and $5\text{ kb}$ `chrY` normalizes via `prenatal_ffy` when `fetal_sex == "M"` and is omitted when `fetal_sex == "F"`). |
+| `--sex` | `autosomal` | Branch selection: `autosomal` (infers sex via female-ceiling `chrY` routing when sex branches exist), `female`, or `male`. (In `prenatal` mode, `chrX` always normalizes against the diploid `XX` female branch, and $5\text{ kb}$ `chrY` normalizes via `prenatal_ffy` when `fetal_sex == "M"` and is omitted when `fetal_sex == "F"`). |
 | `--penalty` | `1.0` | Breakpoint penalty multiplier $\gamma$ for mBIC segmentation over euchromatic arm blocks. |
 | `--z-threshold` | `5.0` | Absolute precision-weighted segment Z-score threshold for calling gains and losses. |
 | `--ratio-threshold` | unset | Absolute $\log_2$ ratio call threshold (overrides `--z-threshold` when set). |
+| `--mosaic / --no-mosaic` | `--mosaic` | Enable or disable continuous single-copy germline mosaic NB Bayes-factor calling (no effect in `--mode prenatal`). |
+| `--min-mosaic-fraction` | `0.15` | Minimum single-copy germline mosaic cell fraction in `[0.05, 0.85]` required for continuous mosaic calls when `--mosaic` is enabled. |
 | `--min-reference-bins` | `3` | Minimum within-sample reference prototypes required to normalize a target bin. |
 | `--mask-repeats` | `3` | Outlier-masking iterations during within-sample normalization. |
 | `--max-blacklist-gap` | `2000000` | Maximum masked gap (bp) bridged within a single segment. |

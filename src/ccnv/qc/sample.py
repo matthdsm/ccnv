@@ -445,6 +445,7 @@ def summarize_fragmentomics_qc(
     """Summarize sample-level fragmentomics landmarks and pre-analytical warnings for QC JSON."""
     if frag_meta is None:
         return None
+    ultra_hmw = float(frag_meta.ultra_hmw_fraction)
     return {
         "paired_end": frag_meta.paired_end,
         "total_paired_fragments": int(frag_meta.total_paired_fragments),
@@ -454,11 +455,10 @@ def summarize_fragmentomics_qc(
         "self_referenced_peak_ratio": float(frag_meta.self_referenced_peak_ratio),
         "dinucleosome_fraction": float(frag_meta.dinucleosome_fraction),
         "high_mw_fraction": float(frag_meta.high_mw_fraction),
+        "ultra_hmw_fraction": ultra_hmw,
         "helical_10bp_amplitude": float(frag_meta.helical_10bp_amplitude),
         "motif_diversity_score": float(frag_meta.motif_diversity_score),
-        "warnings": (
-            ["WARN_HIGH_LEUKOCYTE_DNA"] if frag_meta.high_mw_fraction > 0.05 else []
-        ),
+        "warnings": (["WARN_HIGH_LEUKOCYTE_DNA"] if ultra_hmw > 0.03 else []),
     }
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
+from typing import Final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,6 +18,7 @@ from ccnv.models import (
 )
 
 logger = logging.getLogger(__name__)
+_MAX_EFFECTIVE_MAPQ: Final[int] = 60
 
 __all__ = [
     "rebin_sample_buffers",
@@ -27,6 +29,8 @@ type _MomentChannels = tuple[
     NDArray[np.uint64],
     NDArray[np.uint64],
     NDArray[np.uint64],
+    NDArray[np.uint64] | None,
+    NDArray[np.uint64] | None,
     NDArray[np.uint64] | None,
 ]
 
@@ -97,6 +101,33 @@ def _non_nested_count_coarsen(
     )
 
 
+def _non_nested_mapq_coarsen(
+    meta: SampleMetadata,
+    mapq_sum: NDArray[np.uint32],
+    dst_counts: NDArray[np.uint64] | NDArray[np.uint32] | NDArray[np.float64],
+    target_bin_size: int,
+) -> NDArray[np.uint64]:
+    raw_mapq = np.asarray(
+        _non_nested_count_coarsen(meta, mapq_sum, target_bin_size),
+        dtype=np.uint64,
+    )
+    if np.issubdtype(dst_counts.dtype, np.floating):
+        max_f64 = np.maximum(
+            np.nan_to_num(
+                np.asarray(dst_counts, dtype=np.float64),
+                nan=0.0,
+                posinf=float(np.iinfo(np.uint32).max),
+                neginf=0.0,
+            ),
+            0.0,
+        ) * float(_MAX_EFFECTIVE_MAPQ)
+        return np.floor(np.minimum(raw_mapq.astype(np.float64), max_f64)).astype(
+            np.uint64
+        )
+    max_mapq = np.asarray(dst_counts, dtype=np.uint64) * np.uint64(_MAX_EFFECTIVE_MAPQ)
+    return np.minimum(raw_mapq, max_mapq)
+
+
 def _coarsen_moment_channels(
     meta: SampleMetadata,
     count: NDArray[np.uint32] | NDArray[np.float64],
@@ -105,8 +136,10 @@ def _coarsen_moment_channels(
     endpoint_count: NDArray[np.uint32],
     frag_bands: NDArray[np.uint32] | None,
     target_bin_size: int,
+    mapq_sum: NDArray[np.uint32] | None = None,
+    motif_groups: NDArray[np.uint32] | None = None,
 ) -> _MomentChannels:
-    """Coarsen the 5 Fisher moment channels preserving full uint64/float64 sums."""
+    """Coarsen moment, MAPQ, and motif channels preserving full uint64/float64 sums."""
     _validate_rebin_target(meta, target_bin_size)
     is_float_count = bool(np.issubdtype(count.dtype, np.floating))
     if target_bin_size == meta.bin_size:
@@ -123,6 +156,10 @@ def _coarsen_moment_channels(
             frag_bands.astype(np.uint64, copy=False)
             if frag_bands is not None
             else None,
+            mapq_sum.astype(np.uint64, copy=False) if mapq_sum is not None else None,
+            motif_groups.astype(np.uint64, copy=False)
+            if motif_groups is not None
+            else None,
         )
 
     if target_bin_size % meta.bin_size == 0:
@@ -137,15 +174,32 @@ def _coarsen_moment_channels(
             if frag_bands is not None
             else None
         )
+        dst_mapq = (
+            np.add.reduceat(mapq_sum.astype(np.uint64, copy=False), r_idx)
+            if mapq_sum is not None
+            else None
+        )
+        dst_motifs = (
+            np.add.reduceat(motif_groups.astype(np.uint64, copy=False), r_idx, axis=0)
+            if motif_groups is not None
+            else None
+        )
         return (
             dst_nested_count,
             np.add.reduceat(paired_count.astype(np.uint64, copy=False), r_idx),
             np.add.reduceat(frag_len_sum, r_idx).astype(np.uint64, copy=False),
             np.add.reduceat(endpoint_count.astype(np.uint64, copy=False), r_idx),
             dst_bands,
+            dst_mapq,
+            dst_motifs,
         )
 
-    if meta.paired_end or np.any(paired_count > 0) or np.any(endpoint_count > 0):
+    if (
+        meta.paired_end
+        or np.any(paired_count > 0)
+        or np.any(endpoint_count > 0)
+        or motif_groups is not None
+    ):
         logger.warning(
             "Non-nested sample rebinning (%d bp -> %d bp) clears fragmentomic "
             "channels and ccnv.fragmentomics metadata.",
@@ -153,8 +207,13 @@ def _coarsen_moment_channels(
             target_bin_size,
         )
     dst_counts = _non_nested_count_coarsen(meta, count, target_bin_size)
+    dst_mapq = (
+        _non_nested_mapq_coarsen(meta, mapq_sum, dst_counts, target_bin_size)
+        if mapq_sum is not None
+        else None
+    )
     zeros = np.zeros(int(dst_counts.shape[0]), dtype=np.uint64)
-    return (dst_counts, zeros, zeros, zeros, None)
+    return (dst_counts, zeros, zeros, zeros, None, dst_mapq, None)
 
 
 def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuffers:
@@ -174,6 +233,22 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
                 )
             )
             if bufs.frag_bands is not None
+            else None
+        )
+        dst_mapq = (
+            _saturate_u32(
+                np.add.reduceat(bufs.mapq_sum.astype(np.uint64, copy=False), r_idx)
+            )
+            if bufs.mapq_sum is not None
+            else None
+        )
+        dst_motifs = (
+            _saturate_u32(
+                np.add.reduceat(
+                    bufs.motif_groups.astype(np.uint64, copy=False), r_idx, axis=0
+                )
+            )
+            if bufs.motif_groups is not None
             else None
         )
         dst_count: NDArray[np.uint32] | NDArray[np.float64] = (
@@ -217,6 +292,8 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
                 bufs.frag_gc_sum.astype(np.float64), r_idx
             ).astype(np.float32),
             frag_bands=dst_bands,
+            mapq_sum=dst_mapq,
+            motif_groups=dst_motifs,
             kappa_frag=dst_kappa,
         )
 
@@ -224,6 +301,7 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
         meta.paired_end
         or np.any(bufs.paired_count > 0)
         or np.any(bufs.endpoint_count > 0)
+        or bufs.motif_groups is not None
     ):
         logger.warning(
             "Non-nested sample rebinning (%d bp -> %d bp) clears fragmentomic "
@@ -236,6 +314,13 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
         np.asarray(raw_dst, dtype=np.float64)
         if is_float_count
         else _saturate_u32(np.asarray(raw_dst, dtype=np.uint64))
+    )
+    non_nested_mapq = (
+        _saturate_u32(
+            _non_nested_mapq_coarsen(meta, bufs.mapq_sum, dst_counts, target_bin_size)
+        )
+        if bufs.mapq_sum is not None
+        else None
     )
     n_dst = int(dst_counts.size)
     non_nested_kappa: NDArray[np.float32] | None = None
@@ -272,5 +357,7 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
         endpoint_count=np.zeros(n_dst, dtype=np.uint32),
         frag_gc_sum=np.zeros(n_dst, dtype=np.float32),
         frag_bands=None,
+        mapq_sum=non_nested_mapq,
+        motif_groups=None,
         kappa_frag=non_nested_kappa,
     )

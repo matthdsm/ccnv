@@ -51,7 +51,6 @@ from ccnv.report.iscn import (
     annotate_segments_iscn,
     format_iscn_notation,
     infer_contig_ploidies,
-    infer_segment_ploidies,
     resolve_cytoband_bounds,
 )
 from ccnv.report.vcf import (
@@ -82,7 +81,6 @@ __all__ = [
     "encode_b64",
     "format_iscn_notation",
     "infer_contig_ploidies",
-    "infer_segment_ploidies",
     "max_table_end",
     "natural_sort_key",
     "render_genome_plot",
@@ -137,14 +135,10 @@ def write_outputs(
     segments = sort_segments(segments)
     is_prenatal = mode == "prenatal"
     if cytobands is not None:
-        seg_ploidies = infer_segment_ploidies(
-            bins, segments, prenatal_result if is_prenatal else None
-        )
         segments = annotate_segments_iscn(
             segments,
             cytobands,
             genome_build=genome_build,
-            segment_ploidies=seg_ploidies,
         )
     bins_bed = Path(f"{prefix}_bins.bed.gz")
     segments_bed = Path(f"{prefix}_segments.bed.gz")

@@ -77,6 +77,12 @@ def _fmt_vcf_float(v: float | None, decimals: int = 6) -> str:
     return f"{s}0" if s.endswith(".") else s
 
 
+def _fmt_vcf_fixed4(v: float) -> str:
+    """Format a finite float to exactly four decimal places without negative zero."""
+    v_norm = 0.0 if abs(v) < 0.5e-4 else v
+    return f"{v_norm:.4f}"
+
+
 def _extract_header_contigs(header_lines: Sequence[str]) -> tuple[list[str], int]:
     names: list[str] = []
     max_len = 0
@@ -172,6 +178,8 @@ def build_vcf_header(
                 '##ALT=<ID=DEL,Description="Deletion / copy number loss">',
                 '##ALT=<ID=CNV,Description="Copy number variation">',
                 '##INFO=<ID=IMPRECISE,Number=0,Type=Flag,Description="Imprecise structural variation">',
+                '##INFO=<ID=MOSAIC_FRAC,Number=1,Type=Float,Description="Estimated mosaic fraction for mosaic CNV calls">',
+                '##INFO=<ID=MOSAIC_CI,Number=2,Type=Float,Description="95% credible interval (low,high) for estimated mosaic fraction">',
                 '##FORMAT=<ID=BINS,Number=1,Type=Integer,Description="Number of bins in segment">',
             ]
         )
@@ -205,10 +213,6 @@ def build_vcf_header(
                         'Description="Fragmentomic origin call: FETAL_CONSTITUTIONAL, '
                         "PLACENTAL_MOSAIC, MATERNAL_UNINHERITED, "
                         'MATERNAL_AND_FETAL_INHERITED, MATERNAL_MOSAIC, or INDETERMINATE">'
-                    ),
-                    (
-                        "##INFO=<ID=MOSAIC_FRAC,Number=1,Type=Float,"
-                        'Description="Inferred mosaic fraction for mosaic origin calls">'
                     ),
                 ]
             )
@@ -339,9 +343,25 @@ def _format_segment_vcf_batch(
     bin_counts = batch.column("bin_count").to_pylist()
     calls = batch.column("call").to_pylist()
     n = batch.num_rows
+    col_names = set(batch.column_names)
     iscns = (
         batch.column("iscn").to_pylist()
-        if include_iscn and "iscn" in batch.column_names
+        if include_iscn and "iscn" in col_names
+        else [None] * n
+    )
+    mosaic_fracs = (
+        batch.column("mosaic_fraction").to_pylist()
+        if "mosaic_fraction" in col_names
+        else [None] * n
+    )
+    mosaic_ci_lows = (
+        batch.column("mosaic_ci_low").to_pylist()
+        if "mosaic_ci_low" in col_names
+        else [None] * n
+    )
+    mosaic_ci_highs = (
+        batch.column("mosaic_ci_high").to_pylist()
+        if "mosaic_ci_high" in col_names
         else [None] * n
     )
     if is_prenatal:
@@ -352,12 +372,11 @@ def _format_segment_vcf_batch(
         frag_srs = batch.column("frag_short_ratio").to_pylist()
         frag_llrs = batch.column("frag_llr_size").to_pylist()
         origins = batch.column("origin_call").to_pylist()
-        mosaic_fracs = batch.column("mosaic_fraction").to_pylist()
         fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS:EXP_LOG2R:IMPLIED_FF"
     else:
-        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = (
-            mosaic_fracs
-        ) = [None] * n
+        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = [
+            None
+        ] * n
         fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS"
 
     lines: list[str] = []
@@ -371,6 +390,20 @@ def _format_segment_vcf_batch(
             svtype, alt, flt = "CNV", "<CNV>", "."
 
         info_tokens: list[str] = [f"END={ends[idx]}", f"SVTYPE={svtype}", "IMPRECISE"]
+        mfrac = mosaic_fracs[idx]
+        if mfrac is not None and math.isfinite(mfrac):
+            info_tokens.append(f"MOSAIC_FRAC={_fmt_vcf_fixed4(mfrac)}")
+        mci_lo = mosaic_ci_lows[idx]
+        mci_hi = mosaic_ci_highs[idx]
+        if (
+            mci_lo is not None
+            and mci_hi is not None
+            and math.isfinite(mci_lo)
+            and math.isfinite(mci_hi)
+        ):
+            info_tokens.append(
+                f"MOSAIC_CI={_fmt_vcf_fixed4(mci_lo)},{_fmt_vcf_fixed4(mci_hi)}"
+            )
         iscn_val = iscns[idx]
         if include_iscn and isinstance(iscn_val, str) and iscn_val:
             info_tokens.append(f"ISCN={escape_vcf_info_str(iscn_val)}")
@@ -389,9 +422,6 @@ def _format_segment_vcf_batch(
             orig = origins[idx]
             if isinstance(orig, str) and orig:
                 info_tokens.append(f"ORIGIN={escape_vcf_info_str(orig)}")
-            mfrac = mosaic_fracs[idx]
-            if mfrac is not None and math.isfinite(mfrac):
-                info_tokens.append(f"MOSAIC_FRAC={_fmt_vcf_float(mfrac, 4)}")
 
         bc = bin_counts[idx]
         bc_str = "." if bc is None else str(bc)

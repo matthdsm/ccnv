@@ -550,7 +550,7 @@ class TestPredictPublishedCrams(unittest.TestCase):
                 Path(f"{pred_pfx}.ccnv.predict_qc.json").read_text(encoding="utf-8")
             )
             self.assertEqual(qc_data["mode"], "germline")
-            self.assertEqual(qc_data["schema_version"], "2.0.0")
+            self.assertEqual(qc_data["schema_version"], "3.0.0")
             self.assertEqual(qc_data["sample"], "cnv_events_female")
             self.assertEqual(qc_data["sex"], cnv_exp["sex"])
             self.assertGreaterEqual(qc_data["cnv_summary"]["gain_calls"], 1)

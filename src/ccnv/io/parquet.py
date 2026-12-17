@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 
 from ccnv.models import (
     NUM_FRAG_BANDS,
-    SAMPLE_SCHEMA,
+    NUM_MOTIF_GROUPS,
     ArtifactKind,
     GcTrackMetadata,
     ReferenceMetadata,
@@ -61,7 +61,7 @@ def _atomic_tmp_path(path: Path | str) -> Iterator[tuple[Path, Path]]:
 
 
 def read_gc_track_parquet(path: Path | str) -> tuple[pa.Table, GcTrackMetadata]:
-    """Read and validate a Schema v2.0.0 pre-parsed GC track Parquet artifact."""
+    """Read and validate a Schema v3.0.0 pre-parsed GC track Parquet artifact."""
     pf = pq.ParquetFile(Path(path).expanduser())
     validate_schema(pf.schema_arrow, ArtifactKind.GC_TRACK)
     table = pf.read()
@@ -103,12 +103,38 @@ def read_sample_buffers(path: Path | str) -> SampleBuffers:
     )
 
 
-_PRUNED_COHORT_SAMPLE_COLS: tuple[str, str, str, str] = (
+_PRUNED_COHORT_SAMPLE_COLS: tuple[str, str, str, str, str] = (
     "count",
     "paired_count",
     "frag_len_sum",
     "endpoint_count",
+    "mapq_sum",
 )
+
+_NON_NULLABLE_SAMPLE_COLS: tuple[str, ...] = (
+    "count",
+    "paired_count",
+    "frag_len_sum",
+    "short_frag_count",
+    "endpoint_count",
+    "frag_gc_sum",
+    "mapq_sum",
+)
+
+
+def _check_nullable_fixed_list_rg(
+    col_meta: pq.ColumnChunkMetaData,
+    n_rg: int,
+    col_name: str,
+    list_width: int,
+) -> bool:
+    stats = col_meta.statistics if col_meta.is_stats_set else None
+    if stats is not None and stats.has_null_count:
+        non_null_rows = (int(col_meta.num_values) - n_rg) // (list_width - 1)
+        if int(stats.null_count) > n_rg - non_null_rows:
+            raise SchemaError(f"column {col_name!r} contains null list elements")
+        return int(stats.null_count) < int(col_meta.num_values)
+    return int(col_meta.num_values) > n_rg
 
 
 def read_pruned_cohort_sample(
@@ -120,9 +146,11 @@ def read_pruned_cohort_sample(
     NDArray[np.uint32],
     NDArray[np.uint64],
     NDArray[np.uint32],
+    NDArray[np.uint32],
+    bool,
     bool,
 ]:
-    """Validate a sample Parquet footer and read only the 4 scalar cohort assembly columns."""
+    """Validate a sample Parquet footer and read only the 5 scalar cohort assembly columns."""
     resolved = Path(path).expanduser()
     pf = pq.ParquetFile(resolved)
     validate_schema(pf.schema_arrow, ArtifactKind.SAMPLE)
@@ -135,14 +163,20 @@ def read_pruned_cohort_sample(
             f"{expected_rows} for bin_size={sample_meta.bin_size}"
         )
 
+    non_null_col_indices = [
+        (col_name, pf.schema_arrow.get_field_index(col_name))
+        for col_name in _NON_NULLABLE_SAMPLE_COLS
+    ]
     bands_col_idx = pf.schema_arrow.get_field_index("frag_bands")
+    motifs_col_idx = pf.schema_arrow.get_field_index("motif_groups")
     has_frag_bands = False
+    has_motif_groups = False
     for rg_idx in range(pf.num_row_groups):
         rg_meta = pf.metadata.row_group(rg_idx)
         n_rg = int(rg_meta.num_rows)
         if n_rg <= 0:
             continue
-        for ci in range(bands_col_idx):
+        for col_name, ci in non_null_col_indices:
             c_meta = rg_meta.column(ci)
             c_stats = c_meta.statistics if c_meta.is_stats_set else None
             if (
@@ -151,18 +185,16 @@ def read_pruned_cohort_sample(
                 and c_stats.null_count > 0
             ):
                 raise SchemaError(
-                    f"column {SAMPLE_SCHEMA.field(ci).name!r} contains unexpected null values"
+                    f"column {col_name!r} contains unexpected null values"
                 )
-        col_meta = rg_meta.column(bands_col_idx)
-        stats = col_meta.statistics if col_meta.is_stats_set else None
-        if stats is not None and stats.has_null_count:
-            non_null_rows = (int(col_meta.num_values) - n_rg) // (NUM_FRAG_BANDS - 1)
-            if int(stats.null_count) > n_rg - non_null_rows:
-                raise SchemaError("column 'frag_bands' contains null list elements")
-            if int(stats.null_count) < int(col_meta.num_values):
-                has_frag_bands = True
-        elif int(col_meta.num_values) > n_rg:
+        if _check_nullable_fixed_list_rg(
+            rg_meta.column(bands_col_idx), n_rg, "frag_bands", NUM_FRAG_BANDS
+        ):
             has_frag_bands = True
+        if _check_nullable_fixed_list_rg(
+            rg_meta.column(motifs_col_idx), n_rg, "motif_groups", NUM_MOTIF_GROUPS
+        ):
+            has_motif_groups = True
 
     tbl = pf.read(columns=list(_PRUNED_COHORT_SAMPLE_COLS))
     if tbl.num_rows != expected_rows:
@@ -195,7 +227,12 @@ def read_pruned_cohort_sample(
             .to_numpy(zero_copy_only=False),
             dtype=np.uint32,
         ),
+        np.asarray(
+            tbl.column("mapq_sum").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.uint32,
+        ),
         has_frag_bands,
+        has_motif_groups,
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -41,6 +42,8 @@ CHRY_MIN_USABLE_PCT_FAIL: Final[float] = 20.0
 CHRY_MEAN_DIST_WARN: Final[float] = 5.0
 CHRY_MEAN_DIST_FAIL: Final[float] = 100.0
 COHORT_EXCLUDED_PCT_WARN: Final[float] = 20.0
+GERMLINE_SYS_VAR_WARN: Final[float] = 4e-4
+PRENATAL_SYS_VAR_WARN: Final[float] = 4e-5
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +66,9 @@ __all__ = [
     "CHRY_MIN_USABLE_PCT_WARN",
     "COHORT_EXCLUDED_PCT_WARN",
     "DEFAULT_MIN_REF_BINS",
+    "GERMLINE_SYS_VAR_WARN",
     "OUTLIER_N_SIGMA",
+    "PRENATAL_SYS_VAR_WARN",
     "SEVERITY_TO_VERDICT",
     "VERDICT_SEVERITY",
     "ReferenceQCError",
@@ -313,6 +318,57 @@ def evaluate_male_verdict(
     return _escalate_outlier_pct(result, m)
 
 
+def _autosomal_prototype_donor_counts(
+    table: pa.Table,
+) -> tuple[NDArray[np.int64], int] | None:
+    """Extract unmasked primary prototype donor counts and donor total from autosomal rows."""
+    auto_table = table.filter(pc.equal(table["branch"], BRANCH_AUTOSOMAL))
+    if auto_table.num_rows == 0:
+        return None
+    auto_unmasked = auto_table.filter(pc.invert(auto_table["masked"]))
+    if auto_unmasked.num_rows == 0:
+        return None
+    auto_pids = fixed_size_list_to_numpy(
+        auto_unmasked.column("proto_ids"), NUM_PROTOTYPES_PER_BIN, np.uint16
+    )
+    auto_pw = fixed_size_list_to_numpy(
+        auto_unmasked.column("proto_weights"), NUM_PROTOTYPES_PER_BIN, np.float16
+    )
+    auto_active = auto_pw > np.float16(0.0)
+    if not bool(np.any(auto_active)):
+        return None
+    n_auto_protos = int(np.max(auto_pids[auto_active])) + 1
+    has_prim = auto_pw[:, 0] > np.float16(0.0)
+    if not bool(np.any(has_prim)):
+        return None
+    donor_counts = np.bincount(
+        auto_pids[has_prim, 0].astype(np.intp), minlength=n_auto_protos
+    ).astype(np.int64, copy=False)
+    return donor_counts, int(np.count_nonzero(has_prim))
+
+
+def _anchored_prototype_support(
+    proto_ids: NDArray[np.uint16],
+    proto_weights: NDArray[np.floating],
+    donor_counts: NDArray[np.int64],
+) -> NDArray[np.int64]:
+    """Compute per-bin external donor support from autosomal primary prototype counts."""
+    n_protos = int(donor_counts.size)
+    pids_i = np.asarray(proto_ids, dtype=np.intp)
+    pw_f = np.asarray(proto_weights, dtype=np.float64)
+    in_domain = (pids_i >= 0) & (pids_i < n_protos)
+    safe_pids = np.where(in_domain, pids_i, 0)
+    p_cnt = np.where(in_domain, donor_counts[safe_pids], 0)
+    active_slot = in_domain & (p_cnt > 0) & (pw_f > 0.0)
+    first_active = active_slot.copy()
+    for col_j in range(1, pids_i.shape[1]):
+        for prev_j in range(col_j):
+            first_active[:, col_j] &= ~(
+                active_slot[:, prev_j] & (pids_i[:, col_j] == pids_i[:, prev_j])
+            )
+    return np.sum(np.where(first_active, p_cnt, 0), axis=1, dtype=np.int64)
+
+
 def compute_branch_qc(
     table: pa.Table,
     branch_name: str,
@@ -357,8 +413,18 @@ def compute_branch_qc(
     c_codes = c_dict.indices.to_numpy(zero_copy_only=False)
     contigs = list(decode_dictionary_contigs(c_dict))
 
-    n_refs, _ = compute_loco_prototype_support(c_codes, pids, pweights)
-    eff_min_refs = min(min_ref_bins, max(1, n_unmasked // 2))
+    auto_donors = (
+        _autosomal_prototype_donor_counts(table)
+        if branch_name in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX)
+        else None
+    )
+    if auto_donors is not None:
+        donor_counts, n_auto_donors = auto_donors
+        n_refs = _anchored_prototype_support(pids, pweights, donor_counts)
+        eff_min_refs = min(min_ref_bins, max(1, n_auto_donors // 2))
+    else:
+        n_refs, _ = compute_loco_prototype_support(c_codes, pids, pweights)
+        eff_min_refs = min(min_ref_bins, max(1, n_unmasked // 2))
 
     sum_proto_w = np.sum(pweights, axis=1)
     zero_weight = (sum_proto_w <= 0.0) | (n_refs == 0)
@@ -593,6 +659,31 @@ def run_reference_qc_on_table(
             "flat FASTA reference lacks empirical cohort noise models and sex branches"
         )
 
+    sys_var_map = {str(k): float(v) for k, v in ref_meta.branch_sys_var_log2.items()}
+    for b_name, sys_var in sys_var_map.items():
+        if not math.isfinite(sys_var) or sys_var < 0.0:
+            severities.append(2)
+            messages.append(
+                f"[{b_name}] invalid non-finite or negative branch_sys_var_log2={sys_var!r}"
+            )
+    auto_sys_var = sys_var_map.get(BRANCH_AUTOSOMAL, 0.0)
+    sys_var_warn = (
+        PRENATAL_SYS_VAR_WARN if ref_meta.mode == "prenatal" else GERMLINE_SYS_VAR_WARN
+    )
+    if math.isfinite(auto_sys_var) and auto_sys_var > sys_var_warn:
+        severities.append(1)
+        messages.append(
+            f"[{BRANCH_AUTOSOMAL}] arm systematic variance "
+            f"branch_sys_var_log2={auto_sys_var:.2e} exceeds {sys_var_warn:.1e} "
+            f"({ref_meta.mode} threshold)"
+        )
+
+    repeat_summary = (
+        {str(k): int(v) for k, v in ref_meta.repeat_mask_summary.items()}
+        if ref_meta.repeat_mask_summary is not None
+        else None
+    )
+
     screening_data, screen_sev, screen_msg = _evaluate_cohort_screening(
         ref_meta.cohort_qc, cohort_sample_names
     )
@@ -650,6 +741,26 @@ def run_reference_qc_on_table(
             "female_chrx_ratio_std": (
                 float(p_meta.female_chrx_ratio_std) if p_meta is not None else 0.0
             ),
+            "ff_size_std": (
+                float(p_meta.ff_size_std)
+                if (p_meta is not None and math.isfinite(p_meta.ff_size_std))
+                else 0.018
+            ),
+            "ffa_oof_r2": (
+                float(p_meta.ffa_oof_r2)
+                if (
+                    p_meta is not None
+                    and p_meta.ffa_oof_r2 is not None
+                    and math.isfinite(p_meta.ffa_oof_r2)
+                )
+                else None
+            ),
+            "alpha_dm_frag": (
+                float(p_meta.alpha_dm_frag) if p_meta is not None else 10_000.0
+            ),
+            "alpha_dm_motif": (
+                float(p_meta.alpha_dm_motif) if p_meta is not None else 10_000.0
+            ),
         }
 
     worst = max(severities) if severities else 0
@@ -701,6 +812,8 @@ def run_reference_qc_on_table(
             **({"screening": screening_data} if screening_data is not None else {}),
         },
         "branches": branches_qc,
+        "branch_sys_var_log2": sys_var_map,
+        "repeat_mask_summary": repeat_summary,
     }
     if prenatal_qc is not None:
         qc_data["prenatal"] = prenatal_qc

@@ -85,6 +85,7 @@ def scan_alignment_bins(
     threads: int = 1,
     fasta: Path | str | None = None,
     collect_bands: bool = True,
+    collect_motifs: bool = True,
     se_fragment_length: int = 0,
 ) -> ScanAlignmentResult:
     """Scan BAM or CRAM alignments into per-bin summary arrays via `ccnv._core`."""
@@ -101,6 +102,7 @@ def scan_alignment_bins(
         str(resolved_fasta) if resolved_fasta is not None else None,
         collect_bands,
         se_fragment_length,
+        collect_motifs=collect_motifs,
         exclude_duplicates=active_filters.exclude_duplicates,
         exclude_secondary=active_filters.exclude_secondary,
         exclude_supplementary=active_filters.exclude_supplementary,

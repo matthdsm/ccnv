@@ -128,6 +128,8 @@ class TestVcfReport(unittest.TestCase):
         )
         self.assertTrue(any("##FORMAT=<ID=LOG2R," in line for line in header))
         self.assertTrue(any("##INFO=<ID=SVTYPE," in line for line in header))
+        self.assertTrue(any("##INFO=<ID=MOSAIC_FRAC," in line for line in header))
+        self.assertTrue(any("##INFO=<ID=MOSAIC_CI," in line for line in header))
         self.assertTrue(header[-1].endswith("\tTEST_SAMPLE"))
 
     def test_write_segments_vcf(self) -> None:
@@ -398,17 +400,29 @@ class TestReport(unittest.TestCase):
                 tuple(seg_lines[0].split("\t")), PRENATAL_SEGMENTS_BED_HEADER
             )
             self.assertEqual(
-                seg_lines[1].split("\t")[10:15],
-                ["false", "", "0.350000", "2.450000", "FETAL_CONSTITUTIONAL"],
+                seg_lines[1].split("\t")[10:18],
+                [
+                    "false",
+                    "",
+                    "0.350000",
+                    "2.450000",
+                    "FETAL_CONSTITUTIONAL",
+                    "",
+                    "",
+                    "",
+                ],
             )
             self.assertEqual(
-                seg_lines[2].split("\t")[10:15],
+                seg_lines[2].split("\t")[10:18],
                 [
                     "true",
                     "SUB_FETAL_RATIO",
                     "0.150000",
                     "-3.200000",
                     "MATERNAL_UNINHERITED",
+                    "",
+                    "",
+                    "",
                 ],
             )
 
@@ -490,6 +504,7 @@ class TestReport(unittest.TestCase):
                     "ID=FRAG_LLR,",
                     "ID=ORIGIN,",
                     "ID=MOSAIC_FRAC,",
+                    "ID=MOSAIC_CI,",
                     "ID=EXP_LOG2R,",
                     "ID=IMPLIED_FF,",
                 ):
@@ -497,7 +512,12 @@ class TestReport(unittest.TestCase):
                 for meta in ("##fetalSex=", "##fetalFraction=", "##scaCall="):
                     self.assertNotIn(meta, hdr)
                 with pysam.VariantFile(str(vcf_path)) as vf:
-                    self.assertEqual(next(iter(vf)).info["ORIGIN"], "PLACENTAL_MOSAIC")
+                    rec = next(iter(vf))
+                    self.assertEqual(rec.info["ORIGIN"], "PLACENTAL_MOSAIC")
+                    self.assertAlmostEqual(
+                        float(rec.info["MOSAIC_FRAC"]), 0.35, places=4
+                    )
+                    self.assertNotIn("MOSAIC_CI", rec.info)
 
     def test_natural_sort_key(self) -> None:
         raw = ["chr1", "chr10", "chr11", "chr2", "chr20", "chrX", "chrY"]

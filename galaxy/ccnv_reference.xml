@@ -234,9 +234,9 @@
     <help><![CDATA[
 **What it does**
 
-``ccnv reference`` builds a reusable Schema v2.0.0 CNV reference model (``.ccnv``) from a cohort of control sample Parquets or a flat reference FASTA (germline mode only).
+``ccnv reference`` builds a reusable Schema v3.0.0 CNV reference model (``.ccnv``) from a cohort of control sample Parquets or a flat reference FASTA (germline mode only).
 
-In cohort mode, it performs 1 Mb super-block DESeq2 depth scaling, optional GC/mappability/fragmentomic Poisson bias regression, sex inference and outlier quarantine, Gavish-Donoho SVHT PCA denoising, off-chromosome Prototype Graph construction, and Smyth Empirical Bayes biological overdispersion shrinkage. In ``prenatal`` mode, it additionally fits closed-form Poisson MSY ``FFY``, 100 kb ``FFA`` and ``FFX`` regressions, fetal/maternal fragment-length density deconvolution, 24-band Fisher read weights, and the 36-feature ``FF_size`` ensemble.
+In cohort mode, it performs 1 Mb super-block DESeq2 depth scaling, optional GC/mappability/fragmentomic Poisson bias regression, sex inference and outlier quarantine, Gavish-Donoho SVHT PCA denoising, autosomal-anchored off-chromosome Prototype Graph construction, and Smyth Empirical Bayes biological overdispersion shrinkage. In ``prenatal`` mode, it additionally fits closed-form Poisson MSY ``FFY``, unified 100 kb ``FFA`` and ``FFX`` regressions, fetal/maternal fragment-length density deconvolution, 24-band Fisher read weights, within-sample Dirichlet-Multinomial dispersion and 8-motif densities, and the 35-feature ``FF_size`` ensemble.
 
 **Outputs**
 

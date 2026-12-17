@@ -59,6 +59,7 @@ if TYPE_CHECKING:
         assemble_reference_table,
         close_memmap,
     )
+    from ccnv.models.prenatal_meta import PrenatalModelMetadata
     from ccnv.models.results import (
         ActiveFFSource,
         BinResult,
@@ -94,6 +95,7 @@ if TYPE_CHECKING:
         METADATA_PREFIX,
         NUM_FRAG_BANDS,
         NUM_GC_QUANTILES,
+        NUM_MOTIF_GROUPS,
         NUM_PROTOTYPES_PER_BIN,
         PRENATAL_METADATA_KEY,
         REFERENCE_SCHEMA,
@@ -103,7 +105,6 @@ if TYPE_CHECKING:
         ArtifactKind,
         FragmentomicsMetadata,
         GcTrackMetadata,
-        PrenatalModelMetadata,
         ReferenceMetadata,
         SampleMetadata,
         build_reference_schema,
@@ -162,6 +163,7 @@ _LAZY_EXPORTS: Final[dict[str, str]] = {
     "METADATA_PREFIX": "schemas",
     "NUM_FRAG_BANDS": "schemas",
     "NUM_GC_QUANTILES": "schemas",
+    "NUM_MOTIF_GROUPS": "schemas",
     "NUM_PROTOTYPES_PER_BIN": "schemas",
     "PRENATAL_METADATA_KEY": "schemas",
     "REFERENCE_SCHEMA": "schemas",
@@ -171,7 +173,7 @@ _LAZY_EXPORTS: Final[dict[str, str]] = {
     "ArtifactKind": "schemas",
     "FragmentomicsMetadata": "schemas",
     "GcTrackMetadata": "schemas",
-    "PrenatalModelMetadata": "schemas",
+    "PrenatalModelMetadata": "prenatal_meta",
     "ReferenceMetadata": "schemas",
     "SampleMetadata": "schemas",
     "build_reference_schema": "schemas",
@@ -219,6 +221,7 @@ __all__ = [
     "METADATA_PREFIX",
     "NUM_FRAG_BANDS",
     "NUM_GC_QUANTILES",
+    "NUM_MOTIF_GROUPS",
     "NUM_PROTOTYPES_PER_BIN",
     "PRENATAL_METADATA_KEY",
     "REFERENCE_SCHEMA",

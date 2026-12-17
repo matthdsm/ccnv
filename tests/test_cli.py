@@ -412,7 +412,7 @@ class TestReferenceSampleExpansion(unittest.TestCase):
         self.assertIn("Usage: ccnv", _cli_text(result.output))
 
     def test_predict_help_shows_sex_choices_and_defaults(self) -> None:
-        result = CliRunner().invoke(app, ["predict", "--help"])
+        result = CliRunner().invoke(app, ["predict", "--help"], env={"COLUMNS": "140"})
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("BAM, CRAM, or sample Parquet input", _cli_text(result.output))
         self.assertIn("[default: autosomal]", _cli_text(result.output))

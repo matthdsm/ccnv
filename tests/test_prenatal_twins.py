@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 import unittest
 from dataclasses import replace
@@ -145,7 +146,7 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
             mode="prenatal",
             prenatal_result=pr_mm,
         )
-        ann_segs, _ = annotate_sample_prenatal_segments(
+        ann_segs, _, _ = annotate_sample_prenatal_segments(
             segs, sb, prenatal_meta=self.pm, prenatal_result=pr_mm, z_threshold=3.0
         )
 
@@ -280,7 +281,7 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         from ccnv.stats.prenatal_math import classify_sca_ray_4d
 
         p0 = dict.fromkeys(("XX", "XY", "XO", "XXX", "XXY", "XYY"), 1e-6)
-        fem_priors = p0 | {"XX": 0.90, "XO": 0.05, "XXX": 0.05}
+        fem_priors = p0 | {"XX": 0.90, "XO": 0.0499985, "XXX": 0.0499985}
         res_ghost = classify_sca_ray_4d(
             delta_x=0.0,
             sigma_x=0.01,
@@ -407,11 +408,9 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
                 "chr18", 0, 10_000_000, extreme_ratio, 15.0, 1.0, 100, "gain"
             ),
         )
-        annotated, _ = annotate_prenatal_origin_and_lod(
+        annotated, _, _ = annotate_prenatal_origin_and_lod(
             segs,
             prefix_sums=None,
-            sample_bands=None,
-            bin_usable=None,
             p_fetal_density=p_f,
             p_maternal_density=p_m,
             mu_fetal_w=4.0,
@@ -448,11 +447,9 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
             ),
             SegmentResult("chrX", 0, 10_000_000, -20.0, -18.0, 1.0, 100, "loss"),
         )
-        ext_ann, _ = annotate_prenatal_origin_and_lod(
+        ext_ann, _, _ = annotate_prenatal_origin_and_lod(
             ext_segs,
             prefix_sums=None,
-            sample_bands=None,
-            bin_usable=None,
             p_fetal_density=p_f,
             p_maternal_density=p_m,
             mu_fetal_w=1.0,
@@ -676,6 +673,45 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         if chry_subset is None:
             self.fail("expected BinResult for pm_subset")
         self.assertLessEqual(int(np.sum(~chry_subset.masked)), 2)
+
+    def test_sca_4d_ray_densities_integrate_to_one(self) -> None:
+        from ccnv.stats.prenatal_sca import classify_sca_ray_4d
+
+        # Recover exact p(y | k) = p(y | XX) * P(k | y) / P(XX | y) under uniform priors
+        sig = 0.15
+        unif = dict.fromkeys(("XX", "XY", "XO", "XXX", "XXY", "XYY"), 1.0 / 6.0)
+        gx = np.linspace(-1.05, 1.05, 71)
+        gy = np.linspace(-0.75, 2.05, 95)
+        dx, dy = float(gx[1] - gx[0]), float(gy[1] - gy[0])
+        log_norm = -math.log(2.0 * math.pi * sig * sig)
+        integrals = dict.fromkeys(("XY", "XO", "XXX", "XXY", "XYY"), 0.0)
+        for xv in gx:
+            for yv in gy:
+                log_p_xx = log_norm - 0.5 * (xv * xv + yv * yv) / (sig * sig)
+                res = classify_sca_ray_4d(
+                    delta_x=float(xv),
+                    sigma_x=sig,
+                    ffy=float(yv),
+                    sigma_ffy=sig,
+                    ffa=None,
+                    sigma_ffa=0.02,
+                    ff_size=None,
+                    clinical_priors=unif,
+                )
+                post_xx = res.posteriors["XX"]
+                if post_xx <= 0.0:
+                    continue
+                log_post_xx = math.log(post_xx)
+                for ray_k in integrals:
+                    pk = res.posteriors[ray_k]
+                    if pk > 0.0:
+                        integrals[ray_k] += (
+                            math.exp(log_p_xx + math.log(pk) - log_post_xx) * dx * dy
+                        )
+        for ray_k, val in integrals.items():
+            self.assertAlmostEqual(
+                val, 1.0, delta=1e-3, msg=f"ray {ray_k} 2D integral {val:.6f} != 1.0"
+            )
 
 
 if __name__ == "__main__":

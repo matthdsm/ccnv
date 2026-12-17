@@ -6,9 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-17
+
+### Added
+
+- **Schema `3.0.0` MAPQ & 8-Channel Cleavage Motifs**: Extended sample Parquet files to 9 columns (`mapq_sum`, `motif_groups`) and references to 18 columns (`ref_mean_mapq`) with continuous MAPQ precision weighting and single-end 5' cleavage motif origin calling.
+- **Default-On Germline Continuous Mosaic Calling**: Added `--mosaic/--no-mosaic` and `--min-mosaic-fraction` (default `0.15`) to `ccnv predict` with mosaic fractions/CIs across BED, VCF (`INFO/MOSAIC_FRAC`, `INFO/MOSAIC_CI`), ISCN, HTML reports, and `predict_qc.json`.
+- **Pre-EB Repeat Auto-Masking & Arm Systematic Variance**: Added 1%-trimmed polymorphic-repeat masking (`repeat_mask_summary`) and per-branch 16 Mb arm-scale systematic variance (`branch_sys_var_log2`) calibrated in `ccnv reference` and audited by `ccnv ref-qc`.
+- **Chaotic-Genome Malignancy Guard & Sample-Adaptive `LoD_FF`**: Added multi-chromosome chaotic-genome detection (`WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY`) overriding prenatal origin calls to `INDETERMINATE`, plus sample-adaptive 99%-power `35 Mb`/`3 Mb` `LoD_FF`.
+
+### Changed
+
+- **Breaking Parquet Schema `3.0.0` Upgrade**: Bumped `SCHEMA_VERSION` from `2.0.0` to `3.0.0` with actionable regeneration errors for legacy `2.0.0` sample, GC track, and reference artifacts.
+- **Autosomal-Anchored Gonosome Reference & Prediction**: Anchored `female_sex` and `male_sex` (with `PAR1`/`PAR2`/`XTR` masking and female-ceiling `chrY` routing) strictly to diploid autosomes so `45,X`, `47,XXX`, `47,XXY`, `47,XYY`, and mosaic sex aneuploidies stay unbiased.
+- **Advisory-Only Twin Detection Under `--no-twins`**: Locked `twins=False` so singleton `gestation` and `active_ff` are never silently mutated, emitting `"suspected_twin_discordance"` when opposite-sex twin posterior exceeds `0.80`.
+- **Prenatal Calibration & Origin Model Upgrade**: Unified `100 kb` `FFA`/`FFX` exogenous GLMs, moved `FF_size` to 35 shift-invariant nested-CV features, calibrated within-sample 10 Mb DM concentrations, and switched 5-state origin depth scoring to Student-t4 with span priors.
+- **Ultra-HMW Leukocyte Lysis QC & Ungated Calling**: Gated `WARN_HIGH_LEUKOCYTE_DNA` strictly on `(380, 600] bp` `ultra_hmw_fraction > 0.03` to avoid physiological dinucleosome false alarms, and removed post-PELT `q <= 0.05` call gating.
+
 ### Fixed
 
-- **Prenatal Reference Empty-Slice Warning**: Fixed a spurious NumPy `Mean of empty slice` `RuntimeWarning` during `ccnv reference --mode prenatal` on zero-coverage 100 kb autosomal gap and centromere bins.
+- **Prenatal SCA & Origin Edge Cases**: Fixed diagonal 4D SCA ray normalization and vote-safe `chrX` `45,X` splitting, corrected `5/4` Student-t4 active-FF curvature, and fixed GL16 quadrature aliasing and `100 kb` empty-slice warnings during prenatal reference fitting.
 
 ## [1.4.0] - 2026-12-10
 
@@ -99,7 +116,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Reports, Visualization & QC**: Indexed BED tracks, optional VCFv4.2 calls, interactive Plotly WebGL HTML genome plots with cytoband ideograms, and structured JSON QC reports with `ref-qc` usability verdicts.
 - **Galaxy Suite, Docs & Packaging**: Four-tool IUC-compatible Galaxy suite, full documentation site, multi-platform Python wheels, and multi-architecture GHCR Docker images.
 
-[Unreleased]: https://github.com/matthdsm/ccnv/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/matthdsm/ccnv/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/matthdsm/ccnv/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/matthdsm/ccnv/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/matthdsm/ccnv/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/matthdsm/ccnv/compare/v1.1.0...v1.2.0

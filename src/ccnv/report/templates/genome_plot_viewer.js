@@ -133,7 +133,7 @@ const SEGMENTS = D.segments.map((seg, idx) => {
     expR: isPrenatal ? seg[8] : null, discReason: isPrenatal ? seg[9] : null,
     fragShortRatio: isPrenatal ? seg[10] : null, fragLLR: isPrenatal ? seg[11] : null,
     originCall,
-    mosaicFrac: isPrenatal && D.segment_mosaic_fracs ? D.segment_mosaic_fracs[idx] : null
+    mosaicFrac: D.segment_mosaic_fracs && D.segment_mosaic_fracs[idx] !== undefined ? D.segment_mosaic_fracs[idx] : null
   };
 });
 
@@ -147,7 +147,7 @@ const evaluateSegmentState = (seg, zT, rT, useInitialCalls) => {
     const cand = cls === 1 ? "gain" : (cls === -1 ? "loss" : null);
     if (cand !== null) {
       if (seg.origCall !== null) activeCall = cand;
-      else if (!(zT >= D.z_thresh && rT >= D.r_thresh) && seg.qval !== null && seg.qval <= 0.05) activeCall = cand;
+      else if (!(zT >= D.z_thresh && rT >= D.r_thresh)) activeCall = cand;
     }
   }
   let isDisc = false;

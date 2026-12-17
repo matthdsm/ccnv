@@ -38,6 +38,9 @@ _GERMLINE_SEGMENT_FIELDS: Final[tuple[pa.Field, ...]] = (
     pa.field("bin_count", pa.int64()),
     pa.field("call", pa.string()),
     pa.field("iscn", pa.string()),
+    pa.field("mosaic_fraction", pa.float64()),
+    pa.field("mosaic_ci_low", pa.float64()),
+    pa.field("mosaic_ci_high", pa.float64()),
 )
 _GERMLINE_SEGMENT_SCHEMA: Final[pa.Schema] = pa.schema(_GERMLINE_SEGMENT_FIELDS)
 _PRENATAL_SEGMENT_SCHEMA: Final[pa.Schema] = pa.schema(
@@ -50,7 +53,6 @@ _PRENATAL_SEGMENT_SCHEMA: Final[pa.Schema] = pa.schema(
         pa.field("frag_short_ratio", pa.float64()),
         pa.field("frag_llr_size", pa.float64()),
         pa.field("origin_call", pa.string()),
-        pa.field("mosaic_fraction", pa.float64()),
     )
 )
 _GERMLINE_SEGMENT_GETTER: Final = attrgetter(*_GERMLINE_SEGMENT_SCHEMA.names)
@@ -428,18 +430,20 @@ def segments_to_table(
         pa.array(cols[6], type=pa.int64()),
         pa.array(cols[7], type=pa.string()),
         pa.array(cols[8], type=pa.string()),
+        _finite_opt_f64_array(cols[9]),
+        _finite_opt_f64_array(cols[10]),
+        _finite_opt_f64_array(cols[11]),
     ]
     if is_prenatal:
         arrays.extend(
             [
-                _finite_opt_f64_array(cols[9]),
-                _finite_opt_f64_array(cols[10]),
-                pa.array(cols[11], type=pa.bool_()),
-                pa.array(cols[12], type=pa.string()),
+                _finite_opt_f64_array(cols[12]),
                 _finite_opt_f64_array(cols[13]),
-                _finite_opt_f64_array(cols[14]),
+                pa.array(cols[14], type=pa.bool_()),
                 pa.array(cols[15], type=pa.string()),
                 _finite_opt_f64_array(cols[16]),
+                _finite_opt_f64_array(cols[17]),
+                pa.array(cols[18], type=pa.string()),
             ]
         )
     return pa.Table.from_arrays(arrays, schema=schema)

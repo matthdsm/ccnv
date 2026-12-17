@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal, overload
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+from numpy.typing import NDArray
 
 from ccnv.models.config import ReadFilters
-from ccnv.models.exceptions import SchemaError, SchemaVersionError
+from ccnv.models.exceptions import SchemaError
 from ccnv.models.metadata import (
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_VERSIONS,
@@ -18,13 +19,19 @@ from ccnv.models.metadata import (
     GcTrackMetadata,
     ReferenceMetadata,
     SampleMetadata,
+    _schema_version_error,
     decode_metadata,
 )
 from ccnv.models.schemas import (
+    BRANCH_AUTOSOMAL,
+    BRANCH_FEMALE_SEX,
+    BRANCH_MALE_SEX,
     BRANCH_PRENATAL_AUTOSOMAL,
     GC_TRACK_SCHEMA,
     KNOWN_REFERENCE_BRANCHES,
     NUM_GC_QUANTILES,
+    NUM_MOTIF_GROUPS,
+    NUM_PROTOTYPES_PER_BIN,
     SAMPLE_SCHEMA,
     build_reference_schema,
     canonical_dictionary_array,
@@ -77,9 +84,7 @@ def _check_version_header(metadata: Mapping[str, object], kind: ArtifactKind) ->
     if "schema_version" in metadata:
         version = metadata["schema_version"]
         if not isinstance(version, str) or version not in SUPPORTED_SCHEMA_VERSIONS:
-            raise SchemaVersionError(
-                f"unsupported schema version {version!r}; expected {SCHEMA_VERSION!r}"
-            )
+            raise _schema_version_error(version)
     if "artifact_kind" in metadata and metadata["artifact_kind"] != kind.value:
         raise SchemaError(
             f"expected artifact_kind {kind.value!r}, got {metadata['artifact_kind']!r}"
@@ -196,7 +201,7 @@ def validate_schema(schema: pa.Schema, kind: ArtifactKind) -> None:
 
 
 def validate_gc_track_table(table: pa.Table) -> GcTrackMetadata:
-    """Validate compact Schema v2.0.0 GC track table, metadata, and count bounds."""
+    """Validate compact Schema v3.0.0 GC track table, metadata, and count bounds."""
     metadata = decode_metadata(table.schema.metadata)
     _check_version_header(metadata, ArtifactKind.GC_TRACK)
     _validate_arrow_fields(table.schema, GC_TRACK_SCHEMA, ArtifactKind.GC_TRACK)
@@ -232,7 +237,7 @@ def validate_gc_track_table(table: pa.Table) -> GcTrackMetadata:
 
 
 def validate_sample_table(table: pa.Table) -> SampleMetadata:
-    """Validate compact Schema v2.0.0 sample table and implicit coordinate grid."""
+    """Validate compact Schema v3.0.0 sample table and implicit coordinate grid."""
     metadata = decode_metadata(table.schema.metadata)
     _check_version_header(metadata, ArtifactKind.SAMPLE)
     _validate_arrow_fields(table.schema, SAMPLE_SCHEMA, ArtifactKind.SAMPLE)
@@ -245,6 +250,19 @@ def validate_sample_table(table: pa.Table) -> SampleMetadata:
             f"sample row count {table.num_rows} is outside expected grid size "
             f"{expected_rows} for bin_size={sample_meta.bin_size}"
         )
+    motif_col = table.column("motif_groups")
+    if table.num_rows > 0 and motif_col.null_count < table.num_rows:
+        motif_arr = fixed_size_list_to_numpy(motif_col, NUM_MOTIF_GROUPS, np.uint32)
+        endpoint_arr = (
+            table.column("endpoint_count")
+            .combine_chunks()
+            .to_numpy(zero_copy_only=False)
+            .astype(np.uint64, copy=False)
+        )
+        if bool(np.any(motif_arr.sum(axis=1, dtype=np.uint64) > endpoint_arr)):
+            raise SchemaError(
+                "sample contains bins where sum(motif_groups) exceeds endpoint_count"
+            )
     return sample_meta
 
 
@@ -385,19 +403,91 @@ def _validate_reference_rows(
                 f"of expected bin size {int(row_ts[idx])}"
             )
 
+    _validate_anchored_sex_proto_ids(table, b_codes, b_vocab)
+
+
+def _validate_anchored_sex_proto_ids(
+    table: pa.Table,
+    b_codes: NDArray[np.int32],
+    b_vocab: Sequence[str],
+) -> None:
+    """Verify unmasked sex-branch prototype IDs lie within autosomal prototype domain."""
+    if BRANCH_AUTOSOMAL not in b_vocab:
+        return
+    sex_codes = [
+        idx
+        for idx, name in enumerate(b_vocab)
+        if name in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX)
+    ]
+    if not sex_codes:
+        return
+    auto_code = b_vocab.index(BRANCH_AUTOSOMAL)
+    masked = (
+        table.column("masked")
+        .combine_chunks()
+        .to_numpy(zero_copy_only=False)
+        .astype(np.bool_, copy=False)
+    )
+    auto_unmasked = (b_codes == auto_code) & (~masked)
+    if not bool(np.any(auto_unmasked)):
+        return
+    sex_mask = b_codes == sex_codes[0]
+    for code in sex_codes[1:]:
+        sex_mask |= b_codes == code
+    sex_unmasked = sex_mask & (~masked)
+    if not bool(np.any(sex_unmasked)):
+        return
+
+    pids = fixed_size_list_to_numpy(
+        table.column("proto_ids"), NUM_PROTOTYPES_PER_BIN, np.uint16
+    )
+    pweights = fixed_size_list_to_numpy(
+        table.column("proto_weights"), NUM_PROTOTYPES_PER_BIN, np.float16
+    )
+    auto_pw = pweights[auto_unmasked]
+    auto_active = auto_pw > np.float16(0.0)
+    if not bool(np.any(auto_active)):
+        return
+    auto_max_pid = int(np.max(pids[auto_unmasked][auto_active]))
+    sex_pids = pids[sex_unmasked]
+    bad_rows = np.any(sex_pids > auto_max_pid, axis=1)
+    if bool(np.any(bad_rows)):
+        row_idx = int(np.flatnonzero(sex_unmasked)[int(np.flatnonzero(bad_rows)[0])])
+        bad_pid = int(np.max(pids[row_idx]))
+        b_name = b_vocab[int(b_codes[row_idx])]
+        raise SchemaError(
+            f"row {row_idx} ({b_name!r}) proto_id {bad_pid} exceeds autosomal "
+            f"prototype domain [0, {auto_max_pid}]"
+        )
+
 
 def validate_reference_table(
     table: pa.Table,
     *,
     check_rows: bool = True,
 ) -> ReferenceMetadata:
-    """Validate Schema v2.0.0 reference table, metadata, and optional row intervals."""
+    """Validate Schema v3.0.0 reference table, metadata, and optional row intervals."""
     metadata = decode_metadata(table.schema.metadata)
     _check_version_header(metadata, ArtifactKind.REFERENCE)
     expected = _expected_reference_schema(table.schema)
     _validate_arrow_fields(table.schema, expected, ArtifactKind.REFERENCE)
     _validate_non_null_columns(table, expected)
     ref_meta = validate_metadata(metadata, ArtifactKind.REFERENCE)
+    if table.num_rows > 0:
+        mapq = (
+            table.column("ref_mean_mapq")
+            .combine_chunks()
+            .to_numpy(zero_copy_only=False)
+        )
+        valid_mapq = (mapq == np.float32(-1.0)) | (
+            np.isfinite(mapq) & (mapq >= np.float32(0.0)) & (mapq <= np.float32(255.0))
+        )
+        if not bool(np.all(valid_mapq)):
+            idx = int(np.flatnonzero(~valid_mapq)[0])
+            raise SchemaError(
+                f"row {idx} ref_mean_mapq {float(mapq[idx])!r} must be -1.0 or "
+                "finite within [0.0, 255.0]"
+            )
     if check_rows:
         _validate_reference_rows(table, metadata, ref_meta)
     return ref_meta

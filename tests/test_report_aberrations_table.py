@@ -49,7 +49,7 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         payload = extract_plot_payload(html)
         self.assertEqual(payload["segment_cns"], [2, 2])
         self.assertEqual(payload["segment_qvals"], [None, 0.01])
-        self.assertNotIn("segment_mosaic_fracs", payload)
+        self.assertEqual(payload["segment_mosaic_fracs"], [None, None])
 
         out0 = run_viewer_in_node(self, html)
         self.assertIn("collapsed", str(out0["panelClass"]))
@@ -183,11 +183,13 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         )
         tsv_lines = str(out["tsvText"]).strip().splitlines()
         self.assertEqual(len(tsv_lines), 3)
-        self.assertIn("cytoband", tsv_lines[0])
-        self.assertIn("iscn", tsv_lines[0])
+        tsv_hdr = tsv_lines[0].split("\t")
+        self.assertIn("cytoband", tsv_hdr)
+        self.assertIn("iscn", tsv_hdr)
+        self.assertEqual(tsv_hdr[tsv_hdr.index("copy_number") + 1], "mosaic_fraction")
         self.assertTrue(
             tsv_lines[1].startswith(
-                "chr17\t1000000\t3000000\t2000000\t17p12-P11.2\tseq 17p12P11.2(1000001_3000000)x4\tgain\t4+"
+                "chr17\t1000000\t3000000\t2000000\t17p12-P11.2\tseq 17p12P11.2(1000001_3000000)x4\tgain\t4+\t"
             )
         )
 
@@ -236,11 +238,11 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         )
         self.assertEqual(tightened_r["rowSegIndices"], [])
 
-        # Relaxing z to 2.0 promotes ONLY q <= 0.05 candidates (Seg 0 and Seg 3), NOT Seg 1 or Seg 2
+        # Relaxing z to 2.0 promotes all candidates passing |z| >= 2.0 (q <= 0.05 gate removed)
         relaxed = run_viewer_in_node(
             self, html, actions=[{"kind": "set_z", "value": 2.0}]
         )
-        self.assertEqual(relaxed["rowSegIndices"], [0, 3])
+        self.assertEqual(relaxed["rowSegIndices"], [0, 1, 2, 3])
 
     def test_prenatal_discordant_plot_and_table_sync_and_tsv_fragmentomics(
         self,
@@ -526,11 +528,11 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         self.assertNotEqual(payload["segments"][1][4], 1e9)
         self.assertNotEqual(payload["segments"][2][4], -1e9)
 
-        # Relaxing zT to 2.0 must NOT promote segment 0 (q = 0.05000004 > 0.05)
+        # Relaxing zT to 2.0 promotes segment 0 without q <= 0.05 gating
         relaxed = run_viewer_in_node(
             self, html, actions=[{"kind": "set_z", "value": "2.0"}]
         )
-        self.assertEqual(relaxed["rowSegIndices"], [1, 2])
+        self.assertEqual(relaxed["rowSegIndices"], [0, 1, 2])
 
         # Raising zT above 1e9 (e.g. 1e12) still keeps +/-Inf Z-score calls!
         huge_z = run_viewer_in_node(
@@ -551,9 +553,10 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         row1_cols = tsv_lines[1].split("\t")
         row2_cols = tsv_lines[2].split("\t")
         self.assertEqual(row1_cols[0], "'=scaffold-1")
-        self.assertEqual(row1_cols[9], "Inf")
-        self.assertEqual(row2_cols[8], "-0.900000")
-        self.assertEqual(row2_cols[9], "-Inf")
+        self.assertEqual(row1_cols[8], "")
+        self.assertEqual(row1_cols[10], "Inf")
+        self.assertEqual(row2_cols[9], "-0.900000")
+        self.assertEqual(row2_cols[10], "-Inf")
 
         # Tightening rT above 1.0 leaves 0 calls and auto-collapses panel when not manually toggled
         auto_collapsed = run_viewer_in_node(
@@ -608,6 +611,76 @@ class TestHtmlAberrationsTable(unittest.TestCase):
         )
         self.assertEqual(pre_collapsed["panelClass"], "ab-panel collapsed")
         self.assertEqual(pre_collapsed["toggleExpanded"], "false")
+
+    def test_germline_mosaic_cn_formatting_sorting_and_tsv_export(self) -> None:
+        contig_lengths = {"chr1": 400_000, "chrX": 200_000}
+        bins = (
+            make_bin_result(
+                "autosomal", ("chr1", "chrX"), [0, 0], [400_000, 200_000], 0.0, 0.0
+            ),
+        )
+        segs = (
+            replace(
+                SegmentResult("chr1", 0, 100_000, -0.95, -8.0, 1.0, 20, "loss"),
+                copy_number=1,
+            ),
+            replace(
+                SegmentResult("chr1", 100_000, 200_000, -0.22, -5.5, 1.0, 20, "loss"),
+                copy_number=None,
+                mosaic_fraction=0.30,
+                mosaic_ci=(0.24, 0.36),
+            ),
+            replace(
+                SegmentResult("chr1", 200_000, 300_000, 0.14, 5.2, 1.0, 20, "gain"),
+                copy_number=None,
+                mosaic_fraction=0.20,
+                mosaic_ci=(0.16, 0.25),
+            ),
+            replace(
+                SegmentResult("chr1", 300_000, 400_000, 0.58, 9.0, 1.0, 20, "gain"),
+                copy_number=3,
+            ),
+            replace(
+                SegmentResult("chrX", 0, 200_000, -0.45, -6.0, 1.0, 40, "loss"),
+                copy_number=None,
+                baseline_ploidy=1,
+                mosaic_fraction=0.25,
+                mosaic_ci=(0.18, 0.32),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html_path = Path(tmpdir) / "germline_mosaic.html"
+            render_genome_plot(
+                html_path, bins, segs, contig_lengths, sample_name="GMOS_01"
+            )
+            html = html_path.read_text(encoding="utf-8")
+
+        payload = extract_plot_payload(html)
+        self.assertEqual(payload["segment_mosaic_fracs"], [None, 0.3, 0.2, None, 0.25])
+        out_asc = run_viewer_in_node(
+            self,
+            html,
+            actions=[
+                {"kind": "sort", "key": "cn"},
+                {"kind": "click_id", "id": "ab-export-btn"},
+            ],
+        )
+        tbody = str(out_asc["tbodyHtml"])
+        self.assertIn("mos (30.0%)", tbody)
+        self.assertIn("mos (20.0%)", tbody)
+        self.assertIn("mos (25.0%)", tbody)
+        self.assertEqual(out_asc["rowSegIndices"], [4, 0, 1, 2, 3])
+        tsv_lines = str(out_asc["tsvText"]).strip().splitlines()
+        hdr = tsv_lines[0].split("\t")
+        cn_i = hdr.index("copy_number")
+        self.assertEqual(hdr[cn_i + 1], "mosaic_fraction")
+        self.assertEqual(
+            tsv_lines[1].split("\t")[cn_i : cn_i + 2], ["mos (25.0%)", "0.2500"]
+        )
+        self.assertEqual(tsv_lines[2].split("\t")[cn_i : cn_i + 2], ["1", ""])
+        self.assertEqual(
+            tsv_lines[4].split("\t")[cn_i : cn_i + 2], ["mos (20.0%)", "0.2000"]
+        )
 
 
 if __name__ == "__main__":

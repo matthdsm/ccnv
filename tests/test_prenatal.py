@@ -20,7 +20,6 @@ from numpy.typing import NDArray
 
 from ccnv.cli import AnalysisMode
 from ccnv.features.binning import bin_intervals
-from ccnv.features.fragmentomics import apply_prenatal_fisher_weighting
 from ccnv.features.prenatal import (
     _evaluate_sca_and_active_ff,
     fit_prenatal_models,
@@ -164,7 +163,7 @@ def annotate_prenatal_segments(
         if prenatal_result.effective_ff is not None
         else prenatal_result.active_ff
     )
-    annotated, _ = annotate_prenatal_origin_and_lod(
+    annotated, _, _ = annotate_prenatal_origin_and_lod(
         segments,
         active_ff=eff_ff,
         sca_call=prenatal_result.sca.call,
@@ -263,8 +262,8 @@ class TestClassifySCA(unittest.TestCase):
 
     def test_classify_sca_ray_4d_female_and_male(self) -> None:
         p0 = {k: 1e-6 for k in ("XX", "XO", "XXX", "XY", "XXY", "XYY")}
-        fem_p = p0 | {"XX": 0.90, "XO": 0.05, "XXX": 0.05}
-        male_p = p0 | {"XY": 0.90, "XXY": 0.05, "XYY": 0.05}
+        fem_p = p0 | {"XX": 0.90, "XO": 0.0499985, "XXX": 0.0499985}
+        male_p = p0 | {"XY": 0.90, "XXY": 0.0499985, "XYY": 0.0499985}
         self.assertEqual(
             classify_sca_ray_4d(
                 0.0, 0.02, 0.0, 0.01, 0.10, 0.02, clinical_priors=fem_p
@@ -655,6 +654,7 @@ class TestPrenatalModelTrainingAndInference(unittest.TestCase):
             olm_weights=[0.5],
             olm_bias=math.log(0.20 / 0.80),
             ffa_std=0.015,
+            ffa_oof_r2=0.80,
             ffy_std=0.008,
             ffy_slope=1.0,
         )
@@ -672,30 +672,20 @@ class TestPrenatalModelTrainingAndInference(unittest.TestCase):
         if res_fm_auto.twin is None:
             self.fail("expected TwinResult")
         self.assertEqual(res_fm_auto.twin.call, "FM")
-        self.assertTrue(res_fm_auto.twin.is_twin)
-        self.assertEqual(res_fm_auto.gestation, "twin")
-        self.assertEqual(res_fm_auto.fetal_sexes, ("F", "M"))
-        self.assertIsNotNone(res_fm_auto.male_ff)
-        self.assertIsNotNone(res_fm_auto.female_ff)
-        self.assertTrue(
-            any(
-                "suspected twin pregnancy detected: FM" in w
-                for w in res_fm_auto.warnings
-            )
-        )
-        self.assertFalse(
-            any("sex chromosome aneuploidy detected" in w for w in res_fm_auto.warnings)
-        )
+        self.assertFalse(res_fm_auto.twin.is_twin)
+        self.assertEqual(res_fm_auto.gestation, "singleton")
+        self.assertIsNone(res_fm_auto.fetal_sexes)
+        self.assertIsNone(res_fm_auto.male_ff)
+        self.assertIsNone(res_fm_auto.female_ff)
+        self.assertGreater(res_fm_auto.twin.female_ff, 0.0)
+        self.assertIn("suspected_twin_discordance", res_fm_auto.warnings)
+        self.assertEqual(res_fm_auto.sca.call, "DISCORDANT_MIXED")
 
         res_fm_explicit = predict_prenatal(fm_bufs, ref_tbl, fm_meta, twins=True)
         self.assertEqual(res_fm_explicit.gestation, "twin")
         self.assertEqual(res_fm_explicit.fetal_sexes, ("F", "M"))
-        self.assertFalse(
-            any(
-                "suspected twin pregnancy detected" in w
-                for w in res_fm_explicit.warnings
-            )
-        )
+        self.assertEqual(res_fm_explicit.sca.call, "XY")
+        self.assertNotIn("suspected_twin_discordance", res_fm_explicit.warnings)
         self.assertFalse(
             any(
                 "sex chromosome aneuploidy detected" in w
@@ -817,10 +807,9 @@ class TestPrenatalModelTrainingAndInference(unittest.TestCase):
             mu_fetal_w=2.0,
             mu_maternal_w=0.8,
         )
-        weighted_pe = apply_prenatal_fisher_weighting(raw_pe, meta_w)
-        chry_w = normalize_prenatal_chry(weighted_pe, ref_tbl, meta_w, res_fm_explicit)
+        chry_w = normalize_prenatal_chry(raw_pe, ref_tbl, meta_w, res_fm_explicit)
         if chry_w is None:
-            self.fail("expected Fisher-weighted BinResult for FM twin chrY")
+            self.fail("expected unweighted BinResult for FM twin chrY")
         self.assertLess(abs(float(np.median(chry_w.ratios[~chry_w.masked]))), 0.05)
 
         res_ff = predict_prenatal(
@@ -959,7 +948,7 @@ class TestPrenatalEndToEndIntegration(unittest.TestCase):
 
         bed_lines = _read_bed_rows(outputs.segments_bed)
         self.assertEqual(tuple(bed_lines[0]), PRENATAL_SEGMENTS_BED_HEADER)
-        self.assertTrue(all(len(row) == 15 for row in bed_lines))
+        self.assertTrue(all(len(row) == 18 for row in bed_lines))
         disc_reasons = {r[11] for r in bed_lines[1:] if r[10] == "true"}
         self.assertIn("SUPER_FETAL_RATIO", disc_reasons)
 

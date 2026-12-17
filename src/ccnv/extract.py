@@ -1,4 +1,4 @@
-"""Stream BAM/CRAM alignments into compact Schema v2.0.0 sample sketch Parquet."""
+"""Stream BAM/CRAM alignments into compact Schema v3.0.0 sample sketch Parquet."""
 
 from __future__ import annotations
 
@@ -60,12 +60,19 @@ def _scan_to_buffers(
     *,
     bin_size: int,
     filters: ReadFilters,
+    collect_motifs: bool = True,
 ) -> SampleBuffers:
     paired_end = bool(scan["paired_end"])
     raw_bands = scan["frag_bands"]
     bands_arr = (
         np.asarray(raw_bands, dtype=np.uint32)
         if paired_end and raw_bands is not None
+        else None
+    )
+    raw_motifs = scan["motif_groups"]
+    motifs_arr = (
+        np.asarray(raw_motifs, dtype=np.uint32)
+        if collect_motifs and raw_motifs is not None
         else None
     )
     qc = build_sample_qc(
@@ -116,6 +123,8 @@ def _scan_to_buffers(
         endpoint_count=np.asarray(scan["endpoint_count"], dtype=np.uint32),
         frag_gc_sum=np.asarray(scan["frag_gc_sum"], dtype=np.float32),
         frag_bands=bands_arr,
+        mapq_sum=np.asarray(scan["mapq_sum"], dtype=np.uint32),
+        motif_groups=motifs_arr,
     )
 
 
@@ -126,6 +135,7 @@ def extract_for_predict(
     threads: int = 1,
     fasta: Path | None = None,
     collect_bands: bool = False,
+    collect_motifs: bool = False,
 ) -> SampleBuffers:
     """Stream BAM/CRAM directly into reference-aligned SampleBuffers via ccnv._core."""
     try:
@@ -172,6 +182,7 @@ def extract_for_predict(
             threads=threads,
             fasta=resolved_fasta,
             collect_bands=collect_bands,
+            collect_motifs=collect_motifs,
         )
     except (ExtractError, ValueError, OSError) as err:
         raise PredictError(f"failed to stream alignment {alignment}: {err}") from err
@@ -181,11 +192,12 @@ def extract_for_predict(
         selected,
         bin_size=ref_meta.bin_size,
         filters=filters,
+        collect_motifs=collect_motifs,
     )
 
 
 def extract_sample_table(config: ExtractConfig) -> pa.Table:
-    """Extract a Schema v2.0.0 sample sketch table in memory from one BAM or CRAM."""
+    """Extract a Schema v3.0.0 sample sketch table in memory from one BAM or CRAM."""
     fmt, resolved_alignment, resolved_fasta = validate_alignment_inputs(
         config.alignment, config.fasta
     )
@@ -212,12 +224,14 @@ def extract_sample_table(config: ExtractConfig) -> pa.Table:
         threads=config.threads,
         fasta=resolved_fasta,
         collect_bands=True,
+        collect_motifs=True,
     )
     buffers = _scan_to_buffers(
         scan,
         selected,
         bin_size=config.bin_size,
         filters=config.filters,
+        collect_motifs=True,
     )
     qc = buffers.meta.qc
     logger.debug(

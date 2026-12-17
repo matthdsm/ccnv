@@ -136,12 +136,20 @@ def build_predict_qc_payload(
     total_segments = len(segments)
     gain_calls = sum(1 for s in segments if s.call == "gain")
     loss_calls = sum(1 for s in segments if s.call == "loss")
+    mosaic_calls = sum(
+        1
+        for s in segments
+        if s.call is not None
+        and s.copy_number is None
+        and s.mosaic_fraction is not None
+    )
     discordant_segments = sum(1 for s in segments if s.discordant)
 
     cnv_summary: dict[str, object] = {
         "total_segments": total_segments,
         "gain_calls": gain_calls,
         "loss_calls": loss_calls,
+        "mosaic_calls": mosaic_calls,
         "discordant_segments": discordant_segments,
     }
 
