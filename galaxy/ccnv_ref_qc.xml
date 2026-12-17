@@ -36,7 +36,7 @@
     <help><![CDATA[
 **What it does**
 
-``ccnv ref-qc`` audits an existing reference Parquet file (``.ccnv``) for unmasked bin counts, off-chromosome Prototype Graph match quality, sex-signal contig representation, and (for prenatal references) prenatal model health.
+``ccnv ref-qc`` audits an existing reference Parquet file (``.ccnv``) for unmasked bin counts, off-chromosome Prototype Graph match quality, per-branch arm-scale systematic variance (``branch_sys_var_log2``), optional pre-reference anomaly screening summaries (``cohort.screening``), sex-signal contig representation, and (for prenatal references) prenatal model health.
 
 **Outputs**
 

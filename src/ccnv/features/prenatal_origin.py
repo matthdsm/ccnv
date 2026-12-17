@@ -836,7 +836,7 @@ def annotate_sample_prenatal_segments(
     dyadic_kappas: tuple[float, float] = (1.0, 1.0),
     sys_var_log2_auto: float = 0.0,
 ) -> tuple[tuple[SegmentResult, ...], PrenatalLoDMetrics, tuple[str, ...]]:
-    """Annotate sample segments using prenatal model metadata and band/motif prefix sums."""
+    """Annotate sample segments with prenatal origin, adaptive LoD_FF, and chaos-guard warnings from band/motif prefix sums."""
     bufs = SampleBuffers.coerce(sample)
     ps_frag = BandPrefixSums.from_sample_table(bufs, bin_usable, channel="frag_bands")
     ps_motif = BandPrefixSums.from_sample_table(

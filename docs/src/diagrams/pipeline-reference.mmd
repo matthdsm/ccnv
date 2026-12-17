@@ -2,55 +2,63 @@
 %%metro theme: transparent
 %%metro legend: bl
 %%metro line: cohort | Cohort Samplesheet | #2db572
+%%metro line: prenatal | Prenatal Mode | #9b59b6
 %%metro line: flat | Flat FASTA Mode | #ff9800
 %%metro line: tracks | GC & Mappability | #00bcd4
-%%metro line: prenatal | Prenatal Mode | #9b59b6
 %%metro file: ss_in | YAML/JSON | Samplesheet
 %%metro file: fa_in | FASTA | Reference FASTA
-%%metro file: trk_in | BigWig/FA | Covariate Tracks
+%%metro file: trk_in | BigWig/FA/.gc.ccnv | Covariate Tracks
 %%metro file: ref_out | Parquet | Reference .ccnv
 %%metro file: qc_out | JSON | Reference QC
+%%metro grid: load_sec | 0,0
+%%metro grid: pre_sec | 1,0
+%%metro grid: pca_sec | 2,0
+%%metro grid: proto_sec | 3,0
 
 graph LR
-    subgraph load_sec [Ingestion & Rebinning]
+    subgraph load_sec [Ingestion & Screening]
         ss_in[ ]
         rebin[Validate & Rebin]
-        fa_in[ ]
-        flat_init[Uniform Depth & N-Mask]
+        cqc[Cohort QC Screen]
         trk_in[ ]
         load_trk[Load GC & Mappability]
+        fa_in[ ]
+        flat_init[Uniform Depth & Covariate Mask]
         ss_in -->|cohort,prenatal| rebin
-        fa_in -->|flat| flat_init
+        rebin -->|cohort,prenatal| cqc
         trk_in -->|tracks| load_trk
+        load_trk -->|tracks| cqc
+        load_trk -->|tracks| flat_init
+        fa_in -->|flat| flat_init
     end
 
-    subgraph norm_sec [Depth & Bias Normalization]
-        deseq[1 Mb DESeq2 & Poisson GC]
-        sex[Sex Inference & Branching]
-        deseq -->|cohort,flat,prenatal| sex
+    subgraph pre_sec [Sex & Prenatal Pre-Fit]
+        sex[2D Sex Inference]
+        pren_fit[FFY, 100 kb FFA/FFX, FF_size & Fisher/DM]
     end
 
-    subgraph model_sec [Reference Modeling]
+    subgraph pca_sec [Cohort Branch Pre-Norm]
+        deseq[DESeq2 & Poisson GC]
         pca[SVHT PCA]
-        proto[Prototype Graph]
-        eb[Empirical Bayes Nulls]
-        pren_fit[FFY, 100 kb FFA/FFX & Fisher]
-        pca -->|cohort,flat,prenatal| proto
-        proto -->|cohort,flat,prenatal| eb
+        deseq -->|cohort,prenatal| pca
     end
 
-    subgraph out_sec [Persistence & QC]
+    subgraph proto_sec [Prototypes, EB & Schema 3.0.0]
+        proto[Prototype Graph]
+        eb[EB Nulls & Arm Var]
         write_ref[Schema 3.0.0]
         ref_out[ ]
         qc_out[ ]
-        write_ref -->|cohort,flat,prenatal| ref_out
-        ref_out -->|cohort,flat,prenatal| qc_out
+        proto -->|cohort,prenatal| eb
+        eb -->|cohort,prenatal| write_ref
+        proto -->|flat| write_ref
+        write_ref -->|cohort,prenatal,flat| ref_out
+        ref_out -->|cohort,prenatal,flat| qc_out
     end
 
-    rebin -->|cohort,prenatal| deseq
-    flat_init -->|flat| deseq
-    load_trk -->|tracks| deseq
-    sex -->|cohort,flat,prenatal| pca
-    sex -->|prenatal| pren_fit
-    eb -->|cohort,flat,prenatal| write_ref
-    pren_fit -->|prenatal| write_ref
+    cqc -->|cohort| sex
+    cqc -->|prenatal| pren_fit
+    sex -->|cohort| deseq
+    pren_fit -->|prenatal| deseq
+    pca -->|cohort,prenatal| proto
+    flat_init -->|flat| proto

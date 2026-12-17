@@ -532,7 +532,7 @@ def fit_prenatal_models(
         NDArray[np.float64],
     ]
 ):
-    """Fit FFY, FFA, FFX, and fragmentomic models across a prenatal cohort."""
+    """Fit FFY, FFA, FFX, fragmentomic, and optional DM models across a prenatal cohort (optionally returning ff_targets)."""
     cohort_5k = (
         sample_tables
         if isinstance(sample_tables, Cohort)
@@ -632,7 +632,7 @@ def predict_prenatal(
     twins: bool = False,
     prepared_msy: PreparedMSYSample | None = None,
 ) -> FetalFractionResult:
-    """Predict fetal sex, FFY, FFA, FFX, SCA status, and active fetal fraction."""
+    """Predict fetal sex, FFY, FFA, FFX, FF_size, SCA/twin status, and active fetal fraction."""
     pm, rt = prenatal_meta, reference_table
     _check_ref_cols(rt, _REQUIRED_REF_COLUMNS)
 

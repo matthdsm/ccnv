@@ -1,4 +1,4 @@
-"""Python-native weighted copy-number segmentation and segment scoring.
+"""Weighted L2 PELT copy-number segmentation and multi-scale BLUE segment scoring.
 
 The ``penalty`` is measured in weighted squared-error units. PELT minimizes
 ``sum(weighted squared error) + penalty * number of breakpoints``.

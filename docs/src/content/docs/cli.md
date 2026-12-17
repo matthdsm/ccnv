@@ -18,7 +18,7 @@ ccnv extract ALIGNMENT [--prefix PREFIX] [options]
 | Flag / Argument | Default | Description |
 | --- | --- | --- |
 | `ALIGNMENT` | required | Input BAM or CRAM file. CRAM requires `--fasta`. |
-| `--prefix` | alignment stem | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
+| `--prefix` | alignment path without last suffix | Output path prefix; default drops only the last suffix (`Path.with_suffix("")`), preserving the parent directory (see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `--bin-size` | `5000` | Bin width in bases. Final contig bins may be shorter. |
 | `--fasta` | unset | Reference FASTA (required for CRAM). |
 | `--min-mapq` | `1` | Minimum mapping quality to retain. |
@@ -26,12 +26,12 @@ ccnv extract ALIGNMENT [--prefix PREFIX] [options]
 | `--keep-secondary` | off | Retain secondary alignments (`0x100`). |
 | `--keep-supplementary` | off | Retain supplementary alignments (`0x800`). |
 | `--allow-improper-pairs` | off | Retain paired reads not flagged as proper pairs. |
-| `--all-contigs` | off | Bin all header contigs instead of canonical chromosomes (`1-22`, `X`, `Y`) only. |
+| `--all-contigs` | off | Bin all header contigs instead of canonical chromosomes (positive integer contigs `>= 1` plus `X` and `Y`) only. |
 | `-t`, `--threads` | CPU count | Total CPU budget for parallel tile streaming and decompression. |
 | `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
 
-By default, only canonical chromosomes (`1` to `22`, `X`, `Y`, with or without `chr` prefix, case-insensitive) are binned; mitochondrial, decoy, random, unplaced, ALT, and EBV contigs are skipped. Pass `--all-contigs` for non-human or custom assemblies.
+By default, only canonical chromosomes (any positive integer contig `>= 1` plus `X` and `Y`, with or without `chr` prefix, case-insensitive) are binned; mitochondrial, decoy, random, unplaced, ALT, and EBV contigs are skipped. Pass `--all-contigs` for assemblies with non-numeric chromosome names or custom scaffolds.
 
 :::caution
 **Human GRCh38 `*_alt` Scaffolds & `--all-contigs`**: Do not pass `--all-contigs` on human assemblies containing `*_alt`, decoy, or unplaced scaffolds: it bins each scaffold as a separate chromosome rather than summing counts onto canonical chromosomes. For GRCh38 CNV calling, prefer `GRCh38_no_alt_analysis_set` (or a consistent ALT-aware pipeline across all cohort and test samples), and never mix `no_alt` and `*_alt`-containing alignments between `ccnv reference` and `ccnv predict` or pair an ALT-aligned sample with a `--fasta` flat reference.
@@ -53,15 +53,15 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `-s`, `--samplesheet` | unset | Cohort samplesheet (`.yaml`, `.yml`, or `.json`) in root-list format listing sample Parquets with optional `sex` and `ff` overrides. Mutually exclusive with `--fasta`. |
 | `--fasta` | unset | Reference FASTA for building a flat uniform-depth reference model without a cohort (germline mode only). Mutually exclusive with `--samplesheet`. |
 | `--mode` | `germline` | Reference model mode: `germline` (autosomal-anchored CNV branches with pre-EB repeat masking and arm systematic variance) or `prenatal` (fits CNV branches plus Poisson MSY `FFY`, unified `100 kb` exogenous GLM for orthonormal-PCA `FFA` and `FFX`, `[85, 220] bp` fetal/maternal fragment densities, reference-side 24-band Fisher weighting $w^{\ast}_{0.08}$, 35-feature shift-invariant nested-CV `FF_size`, and within-sample 10 Mb DM + 8-motif calibration). |
-| `--prenatal-binsize` | `100000` | Target bin size in bases for coarsening autosomal and `chrX` counts in memory for prenatal `FFA` and `FFX` models. |
+| `--prenatal-binsize` | `100000` | Target bin size in bases (must be `>= --bin-size`) for coarsening autosomal and `chrX` counts in memory for prenatal `FFA` and `FFX` models. |
 | `--prefix` | required | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `--bin-size` | `5000` | Target bin size in bases. Cohort samples with different bin sizes are rebinned in memory if contig lengths match. |
 | `--all-contigs` | off | Include all FASTA contigs when building a flat reference. |
 | `--autosomal-contig` | all non-sex contigs | Autosomal contig name (repeatable). |
 | `--sex-contig` | `X,Y,chrX,chrY` | Sex contig name (repeatable). Intersected with sample contigs in cohort mode; cleared into `autosomal` in flat `--fasta` mode unless explicitly passed. |
 | `--sex-signal-contig` | `chrY` | Contig coverage fraction used to infer male vs. female samples (falls back to `Y`). |
-| `--sex-cutoff` | inferred | Coverage fraction threshold on `--sex-signal-contig` above which samples are classified as male. |
-| `--pca-components` | unset | Optional maximum number of principal components per branch (when omitted, optimal rank up to `60` is selected dynamically via Gavish-Donoho SVHT). |
+| `--sex-cutoff` | inferred | Coverage fraction threshold in `[0, 1]` on `--sex-signal-contig` above which samples are classified as male. |
+| `--pca-components` | unset | Optional maximum number of principal components per branch (when omitted, Gavish-Donoho SVHT selects rank up to `min(60, max(5, n_samples // 5))`, bounded by `min(n_samples - 2, u_count - 1)`). |
 | `--max-batch-memory-mb` | `256` | Memory cap (MiB) before cohort count matrices spill to temporary memory-mapped files. |
 | `--min-cohort-size` | `10` | Minimum control samples required for the autosomal branch. |
 | `--min-sex-group-size` | `5` | Minimum samples per sex required to build a sex-specific branch. |
@@ -87,9 +87,9 @@ ccnv ref-gc FASTA [--prefix PREFIX] [--bin-size 5000] [options]
 | Flag / Argument | Default | Description |
 | --- | --- | --- |
 | `FASTA` | required | Uncompressed reference FASTA (`.fa`/`.fasta`/`.fna`). An accompanying `.fai` index enables parallel per-contig scanning with `--threads > 1`. |
-| `--prefix` | FASTA stem | Output path prefix; writes `PREFIX.gc.ccnv` and `PREFIX.ccnv.ref_gc_qc.json`. |
+| `--prefix` | FASTA path without last suffix | Output path prefix (default drops only the last suffix via `Path.with_suffix("")`, preserving the parent directory); writes `PREFIX.gc.ccnv` and `PREFIX.ccnv.ref_gc_qc.json`. |
 | `--bin-size` | `5000` | Base bin width in bases (compatible with exact matches and any integer-multiple coarser bin size). |
-| `--all-contigs` | off | Scan every FASTA contig instead of canonical chromosomes (`1-22`, `X`, `Y`) only. |
+| `--all-contigs` | off | Scan every FASTA contig instead of canonical chromosomes (positive integer contigs `>= 1` plus `X` and `Y`) only. |
 | `-t`, `--threads` | CPU count | Worker threads for parallel per-contig scanning when a `.fai` index is present. |
 | `--checksum / --no-checksum` | `--checksum` | Compute SHA-256 digests in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
@@ -105,7 +105,7 @@ ccnv ref-qc REFERENCE [--prefix PREFIX] [options]
 | Flag / Argument | Default | Description |
 | --- | --- | --- |
 | `REFERENCE` | required | Existing reference `.ccnv` file. |
-| `--prefix` | reference stem | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
+| `--prefix` | reference path without last suffix | Output path prefix; default drops only the last suffix (`Path.with_suffix("")`), preserving the parent directory (see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `--checksum / --no-checksum` | `--checksum` | Compute a SHA-256 digest for `REFERENCE` in the stage QC JSON (`--no-checksum` writes `"sha256": null`). |
 | `--loglevel` | `WARNING` | Logging verbosity. |
 
@@ -123,12 +123,12 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `REFERENCE` | required | Reference `.ccnv` file from `reference`. |
 | `--mode` | `germline` | Prediction mode: `germline` (standard diploid/haploid CNV and default-on continuous mosaic analysis) or `prenatal` (joint CNV, heavy-tailed ($t_4$) precision-weighted fetal fraction fusion, reference-side 24-band Fisher read weighting, normalized diagonal 4D SCA classification with vote-safe `chrX` DM `45,X` splitting, advisory 2-fetus `FF`/`FM`/`MM` twin stoichiometry, male-fetus $5\text{ kb}$ `chrY` MSY normalization, sample-adaptive 99%-power `LoD_FF`, coupled Student-$t_4$ + dual 24-band/8-motif DM 5-state origin calling, and chaotic-genome malignancy guarding). |
 | `--twins / --no-twins` | `--no-twins` | Declare a known twin pregnancy in `prenatal` mode (`--twins` enables twin gestation stoichiometry and active-FF handling; `--no-twins` keeps singleton state unmodified and emits an advisory `"suspected_twin_discordance"` warning when opposite-sex twin posterior exceeds `0.80`). |
-| `-o`, `--prefix` | sample stem | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
+| `-o`, `--prefix` | sample path without last suffix | Output path prefix; default drops only the last suffix (`Path.with_suffix("")`), preserving the parent directory (see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `-t`, `--threads` | CPU count | Total CPU budget for alignment streaming, projection, and segmentation. |
 | `--sex` | `autosomal` | Branch selection: `autosomal` (infers sex via female-ceiling `chrY` routing when sex branches exist), `female`, or `male`. (In `prenatal` mode, `chrX` always normalizes against the diploid `XX` female branch, and $5\text{ kb}$ `chrY` normalizes via `prenatal_ffy` when `fetal_sex == "M"` and is omitted when `fetal_sex == "F"`). |
-| `--penalty` | `1.0` | Breakpoint penalty multiplier $\gamma$ for mBIC segmentation over euchromatic arm blocks. |
-| `--z-threshold` | `5.0` | Absolute precision-weighted segment Z-score threshold for calling gains and losses. |
-| `--ratio-threshold` | unset | Absolute $\log_2$ ratio call threshold (overrides `--z-threshold` when set). |
+| `--penalty` | `1.0` | Finite positive (`> 0`) breakpoint penalty multiplier $\gamma$ for mBIC segmentation over euchromatic arm blocks. |
+| `--z-threshold` | `5.0` | Finite positive (`> 0`) absolute precision-weighted segment Z-score threshold for calling gains and losses. |
+| `--ratio-threshold` | unset | Finite positive (`> 0`) absolute $\log_2$ ratio call threshold. Replaces `--z-threshold` for discrete integer and prenatal calls, while germline continuous mosaic calls still enforce $\vert Z \vert \ge$ `--z-threshold` in addition to $\vert \text{ratio} \vert \ge$ `--ratio-threshold`. |
 | `--mosaic / --no-mosaic` | `--mosaic` | Enable or disable continuous single-copy germline mosaic NB Bayes-factor calling (no effect in `--mode prenatal`). |
 | `--min-mosaic-fraction` | `0.15` | Minimum single-copy germline mosaic cell fraction in `[0.05, 0.85]` required for continuous mosaic calls when `--mosaic` is enabled. |
 | `--min-reference-bins` | `3` | Minimum within-sample reference prototypes required to normalize a target bin. |
@@ -153,5 +153,5 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Command completed without error (including `ccnv ref-qc` when the reference usability verdict is `WARN` or `FAIL`). |
-| `1` | Pipeline domain error (`ExtractError`, `CovariateError`, `ReferenceError`, `ReferenceQCError`, or `PredictError`), such as missing/incompatible inputs, schema validation failures, or mixed single-end/paired-end cohorts. |
+| `1` | Pipeline or runtime error catching `(CcnvError, ValueError, OSError)` — covering `ExtractError`, `AlignmentError`, `CovariateError`, `ReferenceError`, `InvalidInputError`, `ReferenceQCError`, `PredictError`, `BinCompatibilityError`, `SchemaError`, and `SchemaVersionError` — such as missing/incompatible inputs, schema validation failures, or mixed single-end/paired-end cohorts. |
 | `2` | Command-line usage or argument validation error (such as missing required options or mutually exclusive `--samplesheet` and `--fasta` flags). |

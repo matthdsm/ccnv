@@ -128,7 +128,7 @@
             </param>
             <when value="germline"/>
             <when value="prenatal">
-                <param argument="--prenatal-binsize" type="integer" value="100000" min="1" label="Prenatal coarse bin size (bp)" help="Target bin size for coarsening autosomal and chrX counts for FFA and FFX models."/>
+                <param argument="--prenatal-binsize" type="integer" value="100000" min="1" label="Prenatal coarse bin size (bp)" help="Target bin size in base pairs (must be &gt;= --bin-size) for coarsening autosomal and chrX counts for FFA and FFX models."/>
             </when>
         </conditional>
         <param argument="--bin-size" type="integer" value="5000" min="1" label="Target bin size (bp)" help="Primary bin width for the reference model. Compatible sample Parquets are rebinned in memory if needed."/>
@@ -236,7 +236,7 @@
 
 ``ccnv reference`` builds a reusable Schema v3.0.0 CNV reference model (``.ccnv``) from a cohort of control sample Parquets or a flat reference FASTA (germline mode only).
 
-In cohort mode, it performs 1 Mb super-block DESeq2 depth scaling, optional GC/mappability/fragmentomic Poisson bias regression, sex inference and outlier quarantine, Gavish-Donoho SVHT PCA denoising, autosomal-anchored off-chromosome Prototype Graph construction, and Smyth Empirical Bayes biological overdispersion shrinkage. In ``prenatal`` mode, it additionally fits closed-form Poisson MSY ``FFY``, unified 100 kb ``FFA`` and ``FFX`` regressions, fetal/maternal fragment-length density deconvolution, 24-band Fisher read weights, within-sample Dirichlet-Multinomial dispersion and 8-motif densities, and the 35-feature ``FF_size`` ensemble.
+In cohort mode, it performs pre-reference cohort anomaly screening, 1 Mb super-block DESeq2 depth scaling, optional GC/mappability/fragmentomic Poisson bias regression, sex inference and outlier quarantine, Gavish-Donoho SVHT PCA denoising, autosomal-anchored off-chromosome Prototype Graph construction, pre-EB repeat auto-masking, Smyth Empirical Bayes biological overdispersion shrinkage, arm-scale systematic variance calibration (``branch_sys_var_log2``), and cohort-pooled ``ref_mean_mapq`` aggregation. In ``prenatal`` mode, it additionally fits closed-form Poisson MSY ``FFY``, unified 100 kb ``FFA`` and ``FFX`` regressions, fetal/maternal fragment-length density deconvolution, 24-band Fisher read weights, within-sample Dirichlet-Multinomial dispersion and 8-motif densities, and the 35-feature ``FF_size`` ensemble.
 
 **Outputs**
 

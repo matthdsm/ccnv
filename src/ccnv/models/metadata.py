@@ -1,4 +1,4 @@
-"""Typed metadata containers and JSON codec for ccnv sample and reference artifacts."""
+"""Typed metadata containers and JSON codec for ccnv sample, reference, and GC track artifacts."""
 
 from __future__ import annotations
 

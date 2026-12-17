@@ -24,11 +24,13 @@ flowchart TB
     ORCH --> REP["ccnv.report (bed, vcf, iscn, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, gonosome, mosaic, segmentation, prenatal_math, prenatal_sca, fragmentomics)"]
     FEAT --> IO["ccnv.io (alignments, tracks, genes, samplesheet, parquet)"]
+    QC --> STATS
     QC --> IO
     QC --> MOD["ccnv.models (config, domain, buffers, metadata, prenatal_meta, results, schemas, validation, exceptions)"]
     QC --> CORE
     REP --> IO
     REP --> MOD
+    REP --> CORE
     STATS --> MOD
     STATS --> CORE
     IO --> CORE["ccnv._core (Rust PyO3: noodles + bigtools)"]

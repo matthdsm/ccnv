@@ -84,13 +84,13 @@ ccnv extract sample.bam --prefix sample --bin-size 5000
 ccnv ref-gc genome.fa --prefix genome --bin-size 5000
 ```
 
-- Build a germline reference model from a cohort samplesheet or build a flat uniform-depth germline reference from a FASTA
+- Build a germline or prenatal (`--mode prenatal`) reference model from a cohort samplesheet, or build a flat uniform-depth germline reference from a FASTA
 
-```
-# cohort
-ccnv reference -s cohort.yaml --prefix reference --bin-size 5000 --gc genome.gc.ccnv --mappability mappability.bw (--mode prenatal)
+```console
+# cohort (add --mode prenatal for cell-free DNA NIPT)
+ccnv reference -s cohort.yaml --prefix reference --bin-size 5000 --gc genome.gc.ccnv --mappability mappability.bw
 
-# fasta 
+# fasta (flat uniform-depth germline reference)
 ccnv reference --fasta genome.fa --prefix reference --bin-size 5000 --mappability mappability.bw
 ```
 
@@ -100,10 +100,14 @@ ccnv reference --fasta genome.fa --prefix reference --bin-size 5000 --mappabilit
 ccnv ref-qc reference.ccnv
 ```
 
-- Predict copy-number gains and losses from .ccnv, .bam, or .cram (with --fasta)
+- Predict copy-number gains and losses from `.ccnv`, `.bam`, or `.cram` (pass `--fasta` for CRAM; add `--mode prenatal` for NIPT)
 
 ```console
-ccnv predict sample.<ccnv,bam,cram> reference.ccnv --prefix results/sample --fasta genome.fa (--mode prenatal)
+# from extracted sample .ccnv or .bam (add --mode prenatal for NIPT)
+ccnv predict sample.ccnv reference.ccnv --prefix results/sample
+
+# directly from .cram (requires --fasta)
+ccnv predict sample.cram reference.ccnv --prefix results/sample --fasta genome.fa
 ```
 
 See the [Outputs documentation](https://matthdsm.github.io/ccnv/outputs/) for full specifications of Parquet, BED, VCFv4.2, MultiQC-compatible QC JSON reports, and the self-contained offline HTML genome viewer.

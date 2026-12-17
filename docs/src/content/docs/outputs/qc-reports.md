@@ -182,7 +182,7 @@ Written to `<prefix>.ccnv.ref_gc_qc.json`. Summarizes pre-parsed GC track bin co
 
 ## `reference` & `ref-qc`
 
-Written to `<prefix>.ccnv.reference_qc.json` (during `ccnv reference`, unless `--no-qc-report` is set) and `<prefix>.ccnv.ref_qc.json` (during `ccnv ref-qc`). Both share the same schema covering overall usability verdict (`PASS`, `WARN`, `FAIL`), cohort sex inference diagnostics, an optional pre-reference anomaly screening block (`cohort.screening`, omitted for flat `--fasta` references and older reference files without `ccnv.model.cohort_qc` metadata; includes basename-hydrated `flagged_samples` during `ccnv reference` and anonymous `flagged_indices` only during standalone `ccnv ref-qc`), per-branch prototype distance summaries (evaluating anchored `female_sex`/`male_sex` prototype donor support against `autosomal` donors), per-branch arm-scale systematic variance (`branch_sys_var_log2`, escalating to `WARN` above `4e-4` germline / `4e-5` prenatal), pre-EB repeat auto-mask tallies (`repeat_mask_summary`), and an optional `"prenatal"` block for `--mode prenatal` references.
+Written to `<prefix>.ccnv.reference_qc.json` (during `ccnv reference`, unless `--no-qc-report` is set) and `<prefix>.ccnv.ref_qc.json` (during `ccnv ref-qc`). Both share the same schema covering overall usability verdict (`PASS`, `WARN`, `FAIL`), cohort sex inference diagnostics (`parameters.sex_source` is `"none"`, `"inferred"`, `"samplesheet"`, or `"prenatal_model"`, and `null` only if unset; `cohort.sample_sexes` and `cohort.sex_inference` are `null` on flat `--fasta` references or when sex metadata is absent), an optional pre-reference anomaly screening block (`cohort.screening`, omitted for flat `--fasta` references and older reference files without `ccnv.model.cohort_qc` metadata; includes basename-hydrated `flagged_samples` during `ccnv reference` and anonymous `flagged_indices` only during standalone `ccnv ref-qc`), per-branch prototype distance summaries (evaluating anchored `female_sex`/`male_sex` prototype donor support against `autosomal` donors; when a branch is 100% masked or has zero valid distances, `branches.<branch>` omits `mean_of_means`, `std_of_means`, `n_mean_outlier`, `outlier_pct`, `n_low_refs`, and `signal_contig_metrics`), per-branch arm-scale systematic variance (`branch_sys_var_log2`, reported per branch; non-finite or negative values on any branch trigger `FAIL`, while `autosomal` exceeding `4e-4` in germline mode or `4e-5` in prenatal mode triggers `WARN`), pre-EB repeat auto-mask tallies (`repeat_mask_summary`, `null` on flat `--fasta` references or when absent), and an optional `"prenatal"` block for `--mode prenatal` references.
 
 For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"` is `{}`; for `ccnv reference`, `"run.inputs"` records `samplesheet` and aggregate `cohort` (or `fasta`) plus optional `gc`/`mappability` tracks, and `"run.outputs"` records `reference_parquet`.
 
@@ -203,7 +203,7 @@ For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"
     "sex_contigs": ["<string>"],
     "sex_signal_contig": "<string | null>",
     "sex_cutoff": "<float | null>",
-    "sex_source": "<string>",
+    "sex_source": "<none | inferred | samplesheet | prenatal_model | null>",
     "gc_corrected": "<bool>",
     "mappability_corrected": "<bool>",
     "fragmentomics_corrected": "<bool>",
@@ -271,8 +271,8 @@ For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"
   "prenatal": {
     "usable_autosomal_bins": "<int>",
     "informative_ffy_bins": "<int>",
-    "yfrac_threshold": "<float | null>",
-    "female_chrx_ratio_std": "<float | null>",
+    "yfrac_threshold": "<float>",
+    "female_chrx_ratio_std": "<float>",
     "ff_size_std": "<float>",
     "ffa_oof_r2": "<float | null>",
     "alpha_dm_frag": "<float>",
@@ -332,7 +332,7 @@ For `ccnv ref-qc`, `"run.inputs"` contains only `"reference"` and `"run.outputs"
 
 ## `predict`
 
-Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary` (including `mosaic_calls`), paired-end `fragmentomics` diagnostics over `[30, 600] bp` (emitting `"WARN_HIGH_LEUKOCYTE_DNA"` strictly when `(380, 600] bp` `ultra_hmw_fraction > 0.03`), `prenatal` diagnostics (`null` in germline mode; fused fetal fraction estimators, `sca`, `twin`, `warnings` surfacing `"suspected_twin_discordance"` and `"WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY"`, `origin_summary`, and sample-adaptive 99%-power `lod_ff_35mb`/`lod_ff_3mb`), and `"run"` provenance across all inputs and primary deliverables.
+Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effective read accounting and $\lambda_{\text{GC}}$, `cnv_summary` (including `mosaic_calls`), paired-end `fragmentomics` diagnostics over `[30, 600] bp` (`null` when fragmentomics metadata is absent; emitting `"WARN_HIGH_LEUKOCYTE_DNA"` strictly when `(380, 600] bp` `ultra_hmw_fraction > 0.03`), `prenatal` diagnostics (`null` in germline mode; fused fetal fraction estimators, `fetal_sexes` (`null` on singletons), `sca`, `twin` (`null` when twin classification is absent), `warnings` surfacing `"fetal fraction below warning threshold (<min_ff_warning>)"` (default `0.04`), `"sex chromosome aneuploidy detected: <SCA>"`, `"suspected_twin_discordance"`, and `"WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY"`, `origin_summary`, and sample-adaptive 99%-power `lod_ff_35mb`/`lod_ff_3mb`), and `"run"` provenance across all inputs and primary deliverables (`run.inputs.fasta` is recorded only for `.bam`/`.cram` inputs).
 
 ```json title="<prefix>.ccnv.predict_qc.json" expandable={18}
 {
@@ -394,17 +394,17 @@ Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effec
     "active_ff_se": "<float | null>",
     "active_ff_source": "<string>",
     "ffy": "<float | null>",
-    "ffx": "<float | null>",
-    "ffa": "<float | null>",
+    "ffx": "<float>",
+    "ffa": "<float>",
     "ff_size": "<float | null>",
-    "chrx_ratio": "<float | null>",
-    "chry_score": "<float | null>",
-    "yfrac_threshold": "<float | null>",
+    "chrx_ratio": "<float>",
+    "chry_score": "<float>",
+    "yfrac_threshold": "<float>",
     "sca": {
       "call": "<string>",
       "is_aneuploid": "<bool>",
       "confidence": "<float>",
-      "chrx_zscore": "<float | null>",
+      "chrx_zscore": "<float>",
       "ff_delta": "<float | null>"
     },
     "twin": {
@@ -418,8 +418,8 @@ Written to `<prefix>.ccnv.predict_qc.json`. Records inferred sample `sex`, effec
         "FM": "<float>",
         "MM": "<float>"
       },
-      "male_ff": "<float | null>",
-      "female_ff": "<float | null>"
+      "male_ff": "<float>",
+      "female_ff": "<float>"
     },
     "low_ff_warning": "<bool>",
     "warnings": ["<string>"],

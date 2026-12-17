@@ -13,12 +13,12 @@ graph LR
     subgraph input_sec [Input & Header Validation]
         bam_in[ ]
         cram_in[ ]
-        fai_chk[Indexed FASTA]
+        fa_chk[Uncompressed FASTA]
         hdr[Parse Header]
         canon[Canonical Filter]
-        cram_in -->|cram| fai_chk
+        cram_in -->|cram| fa_chk
         bam_in -->|bam| hdr
-        fai_chk -->|cram| hdr
+        fa_chk -->|cram| hdr
         hdr -->|bam,cram| canon
     end
 

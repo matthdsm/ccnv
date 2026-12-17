@@ -51,7 +51,7 @@
     "\${cmd[@]}";
     ]]></command>
     <inputs>
-        <param name="alignment" type="data" format="bam,cram" label="Aligned reads (BAM or CRAM)" help="Coordinate-sorted BAM or CRAM alignment file. Multi-threaded tile streaming uses an attached .bai/.crai index automatically; unindexed inputs fall back to single-threaded streaming."/>
+        <param name="alignment" type="data" format="bam,cram" label="Aligned reads (BAM or CRAM)" help="Coordinate-sorted BAM or CRAM alignment file. Multi-threaded tile streaming uses an attached .bai/.csi/.crai index automatically; unindexed inputs fall back to single-threaded streaming."/>
         <param argument="--bin-size" type="integer" value="5000" min="1" label="Bin size (bp)" help="Target genomic bin width in base pairs."/>
         <expand macro="optional_fasta_macro"/>
         <section name="filters" title="Read filtering options" expanded="false">
@@ -89,9 +89,9 @@
     <help><![CDATA[
 **What it does**
 
-``ccnv extract`` streams a BAM or CRAM alignment once using the compiled Rust ``ccnv._core`` scanner into a Zstandard-compressed Apache Arrow/Parquet sample sketch (``.ccnv``).
+``ccnv extract`` streams a BAM or CRAM alignment once using the compiled Rust ``ccnv._core`` scanner into a Schema v3.0.0 Zstandard-compressed Apache Arrow/Parquet sample sketch (``.ccnv``).
 
-Paired-end proper pairs are assigned by their fragment midpoint (``TLEN > 0``) to prevent boundary double-counting, while single-end reads are binned by 0-based ``reference_start``. Alongside per-bin counts, the output stores 24 fragment-length bands, short-fragment counts (80-150 bp), endpoint counts, fragment GC sums, and sample-level fragment size histograms and 5' 4-mer end-motif spectra.
+Paired-end proper pairs are assigned by their fragment midpoint (``TLEN > 0``) to prevent boundary double-counting, while single-end reads are binned by 0-based ``reference_start``. Alongside per-bin ``count``, the 9-column Schema ``3.0.0`` output stores ``paired_count``, ``frag_len_sum``, ``short_frag_count`` (80-150 bp), ``endpoint_count``, ``frag_gc_sum``, 24 fragment-length bands (``frag_bands``), capped primary-template ``mapq_sum``, and 8-channel 5' dinucleotide cleavage ``motif_groups``, plus sample-level fragment size histograms and 5' 4-mer end-motif spectra.
 
 **Inputs**
 
