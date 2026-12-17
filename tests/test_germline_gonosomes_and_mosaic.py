@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import re
 import tempfile
 import unittest
 from dataclasses import replace
@@ -943,12 +944,17 @@ class TestRepeatAutoMaskingMapqAndConfigValidation(unittest.TestCase):
         from ccnv.cli import app
 
         runner = CliRunner()
-        help_res = runner.invoke(app, ["predict", "--help"], env={"COLUMNS": "140"})
+        help_res = runner.invoke(
+            app,
+            ["predict", "--help"],
+            env={"COLUMNS": "200", "TERM": "xterm-256color"},
+        )
         self.assertEqual(help_res.exit_code, 0, help_res.output)
-        self.assertIn("--mosaic", help_res.output)
-        self.assertIn("--no-mosaic", help_res.output)
-        self.assertIn("--min-mosaic-fraction", help_res.output)
-        self.assertIn("advisory", help_res.output.lower())
+        plain_help = re.sub(r"\x1b\[[0-9;]*m", "", help_res.output)
+        self.assertIn("--mosaic", plain_help)
+        self.assertIn("--no-mosaic", plain_help)
+        self.assertIn("--min-mosaic-fraction", plain_help)
+        self.assertIn("advisory", plain_help.lower())
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
