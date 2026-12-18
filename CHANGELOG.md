@@ -6,12 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Fixed
-
-- **Documentation, Diagram, & Galaxy Alignment**: Synchronized methodology formulas, Starlight/GFM guides, metro-map SVGs, API docstrings, and Galaxy tool wrappers (`ccnv_ref_gc` fixture and 5-tool index) with the `ccnv 2.0.0` / Schema `3.0.0` implementation.
-
-## [2.0.0] - 2026-12-17
-
 ### Added
 
 - **Schema `3.0.0` MAPQ & 8-Channel Cleavage Motifs**: Extended sample Parquet files to 9 columns (`mapq_sum`, `motif_groups`) and references to 18 columns (`ref_mean_mapq`) with continuous MAPQ precision weighting and single-end 5' cleavage motif origin calling.
