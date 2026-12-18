@@ -20,10 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Advisory-Only Twin Detection Under `--no-twins`**: Locked `twins=False` so singleton `gestation` and `active_ff` are never silently mutated, emitting `"suspected_twin_discordance"` when opposite-sex twin posterior exceeds `0.80`.
 - **Prenatal Calibration & Origin Model Upgrade**: Unified `100 kb` `FFA`/`FFX` exogenous GLMs, moved `FF_size` to 35 shift-invariant nested-CV features, calibrated within-sample 10 Mb DM concentrations, and switched 5-state origin depth scoring to Student-t4 with span priors.
 - **Ultra-HMW Leukocyte Lysis QC & Ungated Calling**: Gated `WARN_HIGH_LEUKOCYTE_DNA` strictly on `(380, 600] bp` `ultra_hmw_fraction > 0.03` to avoid physiological dinucleosome false alarms, and removed post-PELT `q <= 0.05` call gating.
+- **Generative Prenatal FF Calibration & Primary Ensemble `FF_size`**: Replaced step-threshold `FFA` variance inflation with linear Gaussian out-of-fold forward calibrations (`ffa_cal_*`, `ff_size_cal_*`) and switched `FF_size` to the 35-feature ensemble directly (`f_kl` fallback only).
+- **Prenatal Branch Cleanup & Symmetric Mode Matching**: Omitted the unused `male_sex` branch from `--mode prenatal` references to prevent false `ref-qc` failures, surfaced calibration diagnostics in `ref-qc`, and rejected mismatched `--mode` vs. reference runs in both directions.
+- **Germline Mosaic Multiplicity & Dispersion Control**: Tightened pre-EB repeat masking (`0.01 log2^2`), added biological prototype-distance tail variance inflation, and separated genome-wide mosaic discovery multiplicity from within-locus integer-vs-mosaic arbitration.
 
 ### Fixed
 
 - **Prenatal SCA & Origin Edge Cases**: Fixed diagonal 4D SCA ray normalization and vote-safe `chrX` `45,X` splitting, corrected `5/4` Student-t4 active-FF curvature, and fixed GL16 quadrature aliasing and `100 kb` empty-slice warnings during prenatal reference fitting.
+- **Prenatal SCA, Twin & Origin Calibration**: Oriented affine 4D SCA rays and Student-t4 fusion with a diffuse indirect precision floor to stop shrinkage-driven discordance, and anchored fragmentomic/motif origin and `frag_llr_size` to each sample's neutral autosomes.
 
 ## [1.4.0] - 2026-12-10
 
@@ -114,8 +118,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Reports, Visualization & QC**: Indexed BED tracks, optional VCFv4.2 calls, interactive Plotly WebGL HTML genome plots with cytoband ideograms, and structured JSON QC reports with `ref-qc` usability verdicts.
 - **Galaxy Suite, Docs & Packaging**: Four-tool IUC-compatible Galaxy suite, full documentation site, multi-platform Python wheels, and multi-architecture GHCR Docker images.
 
-[Unreleased]: https://github.com/matthdsm/ccnv/compare/v2.0.0...HEAD
-[2.0.0]: https://github.com/matthdsm/ccnv/compare/v1.4.0...v2.0.0
+[Unreleased]: https://github.com/matthdsm/ccnv/compare/v1.4.0...HEAD
 [1.4.0]: https://github.com/matthdsm/ccnv/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/matthdsm/ccnv/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/matthdsm/ccnv/compare/v1.1.0...v1.2.0
