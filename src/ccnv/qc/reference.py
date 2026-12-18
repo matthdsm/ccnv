@@ -29,6 +29,7 @@ from ccnv.models import (
     canonical_dictionary_array,
     decode_dictionary_contigs,
     fixed_size_list_to_numpy,
+    normalize_chr,
     qc_json_path,
 )
 from ccnv.qc.sample import write_qc_json
@@ -732,6 +733,22 @@ def run_reference_qc_on_table(
             messages.append(
                 "[prenatal] prenatal_ffy branch has zero informative unmasked bins"
             )
+        has_x_contig = any(normalize_chr(c) == "X" for c in ref_meta.sex_contigs)
+        if has_x_contig and BRANCH_FEMALE_SEX not in branches_qc:
+            severities.append(1)
+            messages.append(
+                "[prenatal] sex_contigs includes chrX but female_sex branch is absent"
+            )
+        if (
+            p_meta is not None
+            and float(p_meta.ffa_cal_slope) <= 1e-6
+            and float(p_meta.ff_size_cal_slope) <= 1e-6
+        ):
+            severities.append(1)
+            messages.append(
+                "[prenatal] both indirect fetal-fraction calibration slopes "
+                "(ffa_cal_slope, ff_size_cal_slope) are zero"
+            )
         prenatal_qc = {
             "usable_autosomal_bins": usable_auto,
             "informative_ffy_bins": informative_ffy,
@@ -754,6 +771,24 @@ def run_reference_qc_on_table(
                     and math.isfinite(p_meta.ffa_oof_r2)
                 )
                 else None
+            ),
+            "ffa_cal_intercept": (
+                float(p_meta.ffa_cal_intercept) if p_meta is not None else 0.0
+            ),
+            "ffa_cal_slope": (
+                float(p_meta.ffa_cal_slope) if p_meta is not None else 0.0
+            ),
+            "ffa_cal_sigma": (
+                float(p_meta.ffa_cal_sigma) if p_meta is not None else 0.02
+            ),
+            "ff_size_cal_intercept": (
+                float(p_meta.ff_size_cal_intercept) if p_meta is not None else 0.0
+            ),
+            "ff_size_cal_slope": (
+                float(p_meta.ff_size_cal_slope) if p_meta is not None else 0.0
+            ),
+            "ff_size_cal_sigma": (
+                float(p_meta.ff_size_cal_sigma) if p_meta is not None else 0.018
             ),
             "alpha_dm_frag": (
                 float(p_meta.alpha_dm_frag) if p_meta is not None else 10_000.0

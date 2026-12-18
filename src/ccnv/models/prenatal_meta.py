@@ -160,6 +160,12 @@ class PrenatalModelMetadata:
     alpha_dm_motif: float = 10_000.0
     p_fetal_motif_8: list[float] | None = None
     p_maternal_motif_8: list[float] | None = None
+    ffa_cal_intercept: float = 0.0
+    ffa_cal_slope: float = 1.0
+    ffa_cal_sigma: float = 0.02
+    ff_size_cal_intercept: float = 0.0
+    ff_size_cal_slope: float = 1.0
+    ff_size_cal_sigma: float = 0.018
 
     def __post_init__(self) -> None:
         """Validate prenatal model metadata invariants and forward-model parameters."""
@@ -203,6 +209,18 @@ class PrenatalModelMetadata:
             motif_vec = getattr(self, attr)
             if motif_vec is not None:
                 _validate_motif_simplex_8(motif_vec, attr)
+        for attr in ("ffa_cal_intercept", "ff_size_cal_intercept"):
+            _as_float(getattr(self, attr), attr, finite=True)
+        for attr in ("ffa_cal_slope", "ff_size_cal_slope"):
+            slope_val = _as_float(getattr(self, attr), attr, finite=True)
+            if slope_val < 0.0:
+                raise ValueError(f"{attr} must be non-negative, got {slope_val!r}")
+        for attr in ("ffa_cal_sigma", "ff_size_cal_sigma"):
+            sigma_val = _as_float(getattr(self, attr), attr, finite=True)
+            if sigma_val <= 0.0:
+                raise ValueError(f"{attr} must be positive, got {sigma_val!r}")
+        if not any(abs(w) > 1e-12 for w in self.olm_weights):
+            object.__setattr__(self, "ffa_cal_slope", 0.0)
 
     def to_dict(self) -> dict[str, object]:
         """Convert metadata container to a JSON-serializable dictionary."""
@@ -260,6 +278,14 @@ class PrenatalModelMetadata:
             alpha_dm_motif=_req_float(data, "alpha_dm_motif", 10_000.0, finite=True),
             p_fetal_motif_8=_opt_float_list(data, "p_fetal_motif_8"),
             p_maternal_motif_8=_opt_float_list(data, "p_maternal_motif_8"),
+            ffa_cal_intercept=_req_float(data, "ffa_cal_intercept", 0.0, finite=True),
+            ffa_cal_slope=_req_float(data, "ffa_cal_slope", 1.0, finite=True),
+            ffa_cal_sigma=_req_float(data, "ffa_cal_sigma", 0.02, finite=True),
+            ff_size_cal_intercept=_req_float(
+                data, "ff_size_cal_intercept", 0.0, finite=True
+            ),
+            ff_size_cal_slope=_req_float(data, "ff_size_cal_slope", 1.0, finite=True),
+            ff_size_cal_sigma=_req_float(data, "ff_size_cal_sigma", 0.018, finite=True),
         )
 
     def encode(self) -> bytes:

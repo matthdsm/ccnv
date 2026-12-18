@@ -30,6 +30,7 @@ from ccnv.stats.fragmentomics import (
     fit_ff_fragmentomics_ensemble,
     predict_ff_fragmentomics,
 )
+from ccnv.stats.prenatal_math import fit_forward_ff_calibration
 from ccnv.stats.regression import fit_logit_linear_ensemble
 
 __all__ = [
@@ -54,6 +55,9 @@ class CohortFragmentomicsFit:
     ff_frag_feature_mean: list[float] | None
     ff_frag_feature_scale: list[float] | None
     ff_size_std: float
+    ff_size_cal_intercept: float = 0.0
+    ff_size_cal_slope: float = 1.0
+    ff_size_cal_sigma: float = 0.08
 
 
 def extract_sample_fragmentomics(
@@ -165,6 +169,9 @@ def fit_cohort_fragmentomics_model(
             ff_frag_feature_mean=None,
             ff_frag_feature_scale=None,
             ff_size_std=0.018,
+            ff_size_cal_intercept=0.0,
+            ff_size_cal_slope=1.0,
+            ff_size_cal_sigma=0.08,
         )
 
     x_finite = _extract_35_features(clean_metas, auto_aligned, v_idx, p_maternal)
@@ -221,6 +228,7 @@ def fit_cohort_fragmentomics_model(
             oof_pred[va_r[local_pos]] = tr_fallback if pred is None else float(pred)
 
     ff_size_std = max(float(np.sqrt(np.mean(np.square(oof_pred - y_cv)))), 0.015)
+    cal = fit_forward_ff_calibration(oof_pred, y_cv, min_sigma=0.005)
     return CohortFragmentomicsFit(
         p_fetal_density=p_fet_list,
         p_maternal_density=p_mat_list,
@@ -229,6 +237,9 @@ def fit_cohort_fragmentomics_model(
         ff_frag_feature_mean=[float(x) for x in ens.feat_mean],
         ff_frag_feature_scale=[float(x) for x in ens.feat_std],
         ff_size_std=ff_size_std,
+        ff_size_cal_intercept=cal.intercept,
+        ff_size_cal_slope=cal.slope,
+        ff_size_cal_sigma=cal.sigma,
     )
 
 

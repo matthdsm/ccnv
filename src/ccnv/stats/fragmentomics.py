@@ -47,6 +47,7 @@ _KL_SLICE_START: Final[int] = 85 - FRAG_MIN_LEN
 _KL_SLICE_END: Final[int] = 220 - FRAG_MIN_LEN + 1
 _EM_E_STEP_BATCH: Final[int] = 512
 _NUM_MOTIF_GROUPS: Final[int] = 8
+_FF_FRAG_DIM: Final[int] = 35
 
 _TOP_MOTIF_INDICES: Final[tuple[int, int, int]] = (84, 82, 94)
 _SUBNUC_PEAK_OFFSETS: Final[tuple[int, int, int, int]] = (
@@ -637,7 +638,7 @@ def build_fragmentomic_feature_vector(
     aligned = align_histogram(hist_autosomal, sizing_shift_bp)
     total = float(np.sum(aligned))
     if total <= 0.0 or aligned.size < FRAG_NUM_BINS:
-        return np.zeros(35, dtype=np.float64)
+        return np.zeros(_FF_FRAG_DIM, dtype=np.float64)
 
     motifs = np.asarray(motif_counts, dtype=np.float64).ravel()
     p = aligned / total
@@ -665,7 +666,7 @@ def build_fragmentomic_feature_vector(
         np.sum(aligned[135 - FRAG_MIN_LEN : 150 - FRAG_MIN_LEN + 1])
         / max(float(np.sum(aligned[160 - FRAG_MIN_LEN : 175 - FRAG_MIN_LEN + 1])), 1.0)
     )
-    out = np.empty(35, dtype=np.float64)
+    out = np.empty(_FF_FRAG_DIM, dtype=np.float64)
     out[0:27] = log_bands
     out[27] = self_ref_ratio
     out[28:32] = p[list(_SUBNUC_PEAK_OFFSETS)] / ref_safe
@@ -738,7 +739,7 @@ def predict_ff_fragmentomics(
     ff_frag_feature_mean: ArrayLike | None = None,
     ff_frag_feature_scale: ArrayLike | None = None,
 ) -> float | None:
-    """Predict fetal fraction from pure fragmentomic arrays via mode-aligned KL MLE + logit ensemble."""
+    """Predict fetal fraction via 35-feature logit ensemble with 1D KL fallback."""
     if not paired_end:
         return None
 
@@ -748,52 +749,43 @@ def predict_ff_fragmentomics(
 
     aligned_auto = align_histogram(raw_auto, sizing_shift_bp)
 
-    f_kl: float | None = None
-    if p_fetal_density is not None and p_maternal_density is not None:
-        pf = np.asarray(p_fetal_density, dtype=np.float64).ravel()
-        pm = np.asarray(p_maternal_density, dtype=np.float64).ravel()
-        if pf.size == FRAG_NUM_BINS and pm.size == FRAG_NUM_BINS:
-            f_val, _ = predict_ff_kl_deconvolution(aligned_auto, pf, pm)
-            f_kl = f_val
-
-    f_ens: float | None = None
     if (
         ff_frag_weights is not None
         and ff_frag_feature_mean is not None
         and ff_frag_feature_scale is not None
     ):
-        feat = build_fragmentomic_feature_vector(
-            aligned_auto,
-            motif_counts,
-            sizing_shift_bp=0.0,
-            helical_10bp_amp=helical_10bp_amp,
-            motif_mds=motif_mds,
-            fetal_motif_ratio=fetal_motif_ratio,
-            reference_maternal_571=p_maternal_density,
-        )
         mean = np.asarray(ff_frag_feature_mean, dtype=np.float64).ravel()
         scale = np.asarray(ff_frag_feature_scale, dtype=np.float64).ravel()
         weights = np.asarray(ff_frag_weights, dtype=np.float64).ravel()
         if (
-            mean.size == feat.size
-            and scale.size == feat.size
-            and weights.size == feat.size
+            mean.size == _FF_FRAG_DIM
+            and scale.size == _FF_FRAG_DIM
+            and weights.size == _FF_FRAG_DIM
         ):
+            feat = build_fragmentomic_feature_vector(
+                aligned_auto,
+                motif_counts,
+                sizing_shift_bp=0.0,
+                helical_10bp_amp=helical_10bp_amp,
+                motif_mds=motif_mds,
+                fetal_motif_ratio=fetal_motif_ratio,
+                reference_maternal_571=p_maternal_density,
+            )
             safe_scale = np.where(np.abs(scale) < 1e-6, 1.0, scale)
-            z = (feat - mean) / safe_scale
-            u = float(np.dot(z, weights) + float(ff_frag_bias))
-            f_ens = float(scipy.special.expit(u))
+            z = np.clip((feat - mean) / safe_scale, -8.0, 8.0)
+            f_ens = float(
+                scipy.special.expit(float(np.dot(z, weights) + float(ff_frag_bias)))
+            )
+            return float(np.clip(f_ens, 0.005, 0.50))
 
-    if f_kl is not None and f_ens is not None:
-        f_final = 0.5 * f_kl + 0.5 * f_ens
-    elif f_kl is not None:
-        f_final = f_kl
-    elif f_ens is not None:
-        f_final = f_ens
-    else:
-        return None
+    if p_fetal_density is not None and p_maternal_density is not None:
+        pf = np.asarray(p_fetal_density, dtype=np.float64).ravel()
+        pm = np.asarray(p_maternal_density, dtype=np.float64).ravel()
+        if pf.size == FRAG_NUM_BINS and pm.size == FRAG_NUM_BINS:
+            f_kl, _ = predict_ff_kl_deconvolution(aligned_auto, pf, pm)
+            return float(np.clip(f_kl, 0.005, 0.50))
 
-    return float(np.clip(f_final, 0.005, 0.50))
+    return None
 
 
 def _project_positive_simplex(

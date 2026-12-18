@@ -51,9 +51,11 @@ from ccnv.models import (
 from ccnv.stats.fragmentomics import compute_band_fisher_weights
 from ccnv.stats.pca import pca_irlba_numpy
 from ccnv.stats.prenatal_math import (
+    ForwardFFCalibration,
     PoissonFFYModel,
     compute_autosomal_density,
     evaluate_poisson_msy_ffy,
+    fit_forward_ff_calibration,
     fit_forward_ffx_model,
     fit_msy_sex_mixture,
     fit_poisson_msy_ffy,
@@ -98,6 +100,9 @@ class _AutoFfaFit:
     sigma_x_sys: float
     auto_branch_fit: BranchFitArrays
     ffa_oof_r2: float | None = None
+    ffa_cal_intercept: float = 0.0
+    ffa_cal_slope: float = 1.0
+    ffa_cal_sigma: float = 0.02
 
 
 @dataclass(frozen=True, slots=True)
@@ -563,11 +568,21 @@ def _fit_auto_ffa_stage(
             ss_tot = float(np.sum(np.square(y_cv - float(np.mean(y_cv)))))
             sigma_ffa = max(float(np.sqrt(ss_res / max(int(v_idx.size), 1))), 0.005)
             ffa_oof_r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 1e-12 else 0.0
+            ffa_cal = fit_forward_ff_calibration(oof_p, y_cv, min_sigma=0.005)
+            if not np.any(np.abs(w_ens) > 1e-12):
+                ffa_cal = ForwardFFCalibration(
+                    float(scipy.special.expit(b_ens)), 0.0, ffa_cal.sigma
+                )
+        else:
+            ffa_cal = ForwardFFCalibration(
+                float(scipy.special.expit(b_ens)), 0.0, max(float(sigma_ffa), 0.005)
+            )
     else:
         w_ens = np.zeros(scores.shape[1], dtype=np.float64)
         mean_ff = float(np.mean(ff_targets[ffa_valid])) if np.any(ffa_valid) else 0.05
         b_ens = float(scipy.special.logit(float(np.clip(mean_ff, 0.005, 0.5))))
         sigma_ffa = 0.25
+        ffa_cal = ForwardFFCalibration(float(scipy.special.expit(b_ens)), 0.0, 0.25)
 
     f_rx = np.where(is_male_arr, ff_targets, 0.0)
     alpha_0, raw_alpha_1, sigma_x_sys = fit_forward_ffx_model(
@@ -596,6 +611,9 @@ def _fit_auto_ffa_stage(
         sigma_x_sys=float(sigma_x_sys),
         auto_branch_fit=auto_branch_fit,
         ffa_oof_r2=ffa_oof_r2,
+        ffa_cal_intercept=ffa_cal.intercept,
+        ffa_cal_slope=ffa_cal.slope,
+        ffa_cal_sigma=ffa_cal.sigma,
     )
 
 
@@ -731,4 +749,12 @@ def _assemble_prenatal_metadata(
         p_maternal_motif_8=(
             list(dm.p_maternal_motif_8) if dm.p_maternal_motif_8 else None
         ),
+        ffa_cal_intercept=float(auto_fit.ffa_cal_intercept),
+        ffa_cal_slope=float(auto_fit.ffa_cal_slope),
+        ffa_cal_sigma=float(auto_fit.ffa_cal_sigma),
+        ff_size_cal_intercept=(
+            float(frag_fit.ff_size_cal_intercept) if frag_fit else 0.0
+        ),
+        ff_size_cal_slope=(float(frag_fit.ff_size_cal_slope) if frag_fit else 0.0),
+        ff_size_cal_sigma=(float(frag_fit.ff_size_cal_sigma) if frag_fit else 0.08),
     )

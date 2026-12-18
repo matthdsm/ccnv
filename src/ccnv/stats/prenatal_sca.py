@@ -1,4 +1,4 @@
-"""Normalized 4D SCA ray classifier, Student-t4 FF fusion, and GL16 twin stoichiometry."""
+"""Affine 4D SCA ray classifier, Student-t4 FF fusion, and GL16 twin stoichiometry."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ __all__ = [
     "classify_sca_ray_4d",
     "classify_twin_pregnancy",
     "fuse_active_fetal_fraction_student_t4",
+    "fuse_indirect_fetal_fraction",
 ]
 
 _SCA_RAY_DIRECTIONS: Final[dict[SCACall, tuple[float, float, float, float]]] = {
@@ -83,6 +84,81 @@ class TwinClassification:
     active_ff_source: ActiveFFSource
 
 
+def _join_ff_sources(
+    sources: Sequence[ActiveFFSource],
+    fallback: ActiveFFSource = "FFA",
+) -> ActiveFFSource:
+    if len(sources) > 1:
+        return "FUSED"
+    return sources[0] if sources else fallback
+
+
+def _is_active_indirect(
+    val: float | None, sigma: float, intercept: float, slope: float
+) -> bool:
+    return (
+        val is not None
+        and math.isfinite(val)
+        and math.isfinite(intercept)
+        and math.isfinite(slope)
+        and slope > 1e-6
+        and math.isfinite(sigma)
+    )
+
+
+def _prepare_indirect_fusion(
+    ffa: float | None,
+    sigma_ffa: float,
+    ffa_cal: tuple[float, float],
+    ff_size: float | None,
+    sigma_size: float,
+    size_cal: tuple[float, float],
+    *,
+    ffa_raw_se: float | None = None,
+    size_raw_se: float | None = None,
+    include_raw: bool = True,
+) -> tuple[
+    list[tuple[float, float, float, float]],
+    list[tuple[float, float]],
+    list[ActiveFFSource],
+    list[ActiveFFSource],
+]:
+    """Assemble active affine indirect FF channels and OOF-RMSE shrinkage predictions."""
+    active_channels: list[tuple[float, float, float, float]] = []
+    active_raw: list[tuple[float, float]] = []
+    active_names: list[ActiveFFSource] = []
+    raw_all: list[tuple[float, float]] = []
+    raw_names: list[ActiveFFSource] = []
+    specs: tuple[
+        tuple[ActiveFFSource, float | None, float, tuple[float, float], float | None],
+        ...,
+    ] = (
+        ("FFA", ffa, sigma_ffa, ffa_cal, ffa_raw_se),
+        ("FF_SIZE", ff_size, sigma_size, size_cal, size_raw_se),
+    )
+    for src, val, sig, (a_raw, b_raw), raw_se in specs:
+        if val is None or not math.isfinite(val):
+            continue
+        y_val = float(val)
+        sig_val = max(float(sig), 1e-4) if math.isfinite(sig) else math.nan
+        se_raw = (
+            float(raw_se)
+            if (raw_se is not None and math.isfinite(raw_se) and raw_se > 1e-9)
+            else sig_val
+        )
+        if include_raw:
+            raw_all.append((y_val, se_raw))
+            raw_names.append(src)
+        a_val, b_val = float(a_raw), float(b_raw)
+        if _is_active_indirect(y_val, sig_val, a_val, b_val):
+            active_channels.append((y_val, a_val, b_val, sig_val))
+            if include_raw:
+                active_raw.append((y_val, se_raw))
+            active_names.append(src)
+    raw_shrink = (active_raw if active_channels else raw_all) if include_raw else []
+    return active_channels, raw_shrink, active_names, raw_names
+
+
 def _log_normal_interval_prob(z_lo: float, z_hi: float) -> float:
     """Evaluate log(Phi(z_hi) - Phi(z_lo)) without float64 tail cancellation."""
     if z_hi <= z_lo:
@@ -106,55 +182,178 @@ def fuse_active_fetal_fraction_student_t4(
     estimates: Sequence[float],
     standard_errors: Sequence[float],
     *,
+    intercepts: Sequence[float] | None = None,
+    slopes: Sequence[float] | None = None,
     df: float = 4.0,
     max_iter: int = 25,
     tol: float = 1e-4,
 ) -> tuple[float, float]:
-    """Fuse multi-modal fetal fraction estimates via Student-t4 IRLS."""
-    valid_pairs = [
-        (float(est), float(se))
-        for est, se in zip(estimates, standard_errors, strict=True)
-        if est is not None and math.isfinite(est) and math.isfinite(se) and se > 1e-9
-    ]
-    if not valid_pairs:
-        return 0.0, 0.05
-    if len(valid_pairs) == 1:
-        est, se = valid_pairs[0]
-        return max(0.0, est), se
+    """Fuse multi-modal fetal fraction channels via affine Student-t4 IRLS."""
+    est_seq = list(estimates)
+    se_seq = list(standard_errors)
+    n_in = len(est_seq)
+    if len(se_seq) != n_in:
+        raise ValueError("estimates and standard_errors must have equal length")
+    int_seq = [0.0] * n_in if intercepts is None else list(intercepts)
+    slope_seq = [1.0] * n_in if slopes is None else list(slopes)
+    if len(int_seq) != n_in or len(slope_seq) != n_in:
+        raise ValueError(
+            "intercepts and slopes must match estimates length when provided"
+        )
 
-    est_arr = np.array([p[0] for p in valid_pairs], dtype=np.float64)
-    se_arr = np.array([p[1] for p in valid_pairs], dtype=np.float64)
+    valid = [
+        (float(y), float(a), float(b), float(se))
+        for y, a, b, se in zip(est_seq, int_seq, slope_seq, se_seq, strict=True)
+        if math.isfinite(y)
+        and math.isfinite(a)
+        and math.isfinite(b)
+        and b > 1e-6
+        and math.isfinite(se)
+        and se > 1e-9
+    ]
+    if not valid:
+        return 0.0, 0.05
+
+    y_arr = np.array([p[0] for p in valid], dtype=np.float64)
+    a_arr = np.array([p[1] for p in valid], dtype=np.float64)
+    b_arr = np.array([p[2] for p in valid], dtype=np.float64)
+    se_arr = np.array([p[3] for p in valid], dtype=np.float64)
     nu = max(float(df), 1.0)
     inv_var = 1.0 / np.square(se_arr)
+    b_sq = np.square(b_arr)
+    inv_var_b2 = inv_var * b_sq
+    denom_init = float(np.sum(inv_var_b2))
+    if denom_init <= 1e-12:
+        return 0.0, 0.05
 
-    current_f = float(np.sum(inv_var * est_arr) / np.sum(inv_var))
-
+    current_f = float(
+        np.clip(
+            float(np.sum(inv_var * b_arr * (y_arr - a_arr))) / denom_init,
+            0.0,
+            0.60,
+        )
+    )
     for _ in range(max(1, max_iter)):
-        r = est_arr - current_f
+        r = y_arr - (a_arr + b_arr * current_f)
         w = inv_var / (1.0 + np.square(r / se_arr) / nu)
-        sum_w = float(np.sum(w))
-        if sum_w <= 1e-12:
+        denom = float(np.sum(w * b_sq))
+        if denom <= 1e-12:
             break
-        next_f = float(np.sum(w * est_arr) / sum_w)
+        next_f = float(
+            np.clip(float(np.sum(w * b_arr * (y_arr - a_arr))) / denom, 0.0, 0.60)
+        )
         if abs(next_f - current_f) < tol:
             current_f = next_f
             break
         current_f = next_f
 
-    r_final = est_arr - current_f
+    r_final = y_arr - (a_arr + b_arr * current_f)
     z2_nu = np.square(r_final / se_arr) / nu
     w_final = inv_var / (1.0 + z2_nu)
-    sum_w_final = float(np.sum(w_final))
-    se_w = 1.0 / math.sqrt(max(sum_w_final, 1e-12))
-    chi2_w = float(np.sum(w_final * np.square(r_final)))
-    birge = max(1.0, math.sqrt(chi2_w / max(len(valid_pairs) - 1, 1)))
-    se_birge = birge * se_w
-    obs_info = ((nu + 1.0) / nu) * float(
-        np.sum(inv_var * (1.0 - z2_nu) / np.square(1.0 + z2_nu))
+    info_w = float(np.sum(w_final * b_sq))
+    safe_info_w = max(info_w, 1e-12)
+    k = len(valid)
+    chi2_red = (
+        float(np.sum(w_final * np.square(r_final))) / float(k - 1) if k > 1 else 1.0
     )
-    se_curv = 1.0 / math.sqrt(obs_info) if obs_info > 0.25 * sum_w_final else se_birge
-    final_se = max(se_birge, se_curv)
-    return max(0.0, current_f), max(final_se, 1e-4)
+    var_birge = max(1.0, chi2_red) / safe_info_w
+    obs_info = ((nu + 1.0) / nu) * float(
+        np.sum(inv_var_b2 * (1.0 - z2_nu) / np.square(1.0 + z2_nu))
+    )
+    var_curv = 1.0 / obs_info if obs_info > 0.25 * info_w else 1.0 / safe_info_w
+    return float(current_f), float(math.sqrt(max(var_birge, var_curv, 1e-8)))
+
+
+def fuse_indirect_fetal_fraction(
+    channels: Sequence[tuple[float, float, float, float]],
+    raw_shrink_preds: Sequence[tuple[float, float]] = (),
+    *,
+    info_floor: float = 156.25,
+    df: float = 4.0,
+) -> tuple[float, float]:
+    """Fuse indirect affine FF channels with a smooth diffuse precision floor."""
+    floor_val = max(float(info_floor), 1e-12)
+    se_floor = 1.0 / math.sqrt(floor_val)
+
+    valid_raw = [
+        (float(np.clip(y_raw, 0.0, 0.60)), max(float(se_raw), 0.005))
+        for y_raw, se_raw in raw_shrink_preds
+        if math.isfinite(y_raw) and math.isfinite(se_raw) and se_raw > 1e-9
+    ]
+    if valid_raw:
+        w_raw = [1.0 / (s * s) for _, s in valid_raw]
+        sum_w = sum(w_raw)
+        y_shrink = (
+            sum(w * y for (y, _), w in zip(valid_raw, w_raw, strict=True)) / sum_w
+        )
+        se_shrink = 1.0 / math.sqrt(sum_w)
+    else:
+        y_shrink = 0.0
+        se_shrink = se_floor
+
+    active = [
+        (float(y), float(a), float(b), float(se))
+        for y, a, b, se in channels
+        if math.isfinite(y)
+        and math.isfinite(a)
+        and math.isfinite(b)
+        and b > 1e-6
+        and math.isfinite(se)
+        and se > 1e-9
+    ]
+    if not active:
+        return float(y_shrink), float(max(se_shrink, se_floor))
+
+    f_mle, se_mle = fuse_active_fetal_fraction_student_t4(
+        [c[0] for c in active],
+        [c[3] for c in active],
+        intercepts=[c[1] for c in active],
+        slopes=[c[2] for c in active],
+        df=df,
+    )
+    info_mle = 1.0 / max(se_mle * se_mle, 1e-8)
+    if info_mle >= floor_val:
+        return float(f_mle), float(se_mle)
+    lam = info_mle / floor_val
+    f_blend = float(np.clip(lam * f_mle + (1.0 - lam) * y_shrink, 0.0, 0.60))
+    se_out = math.sqrt(lam / floor_val + (1.0 - lam) * max(se_shrink, se_floor) ** 2)
+    return f_blend, float(se_out)
+
+
+def _ray_log_marginal_1d(
+    y_tilde: NDArray[np.float64],
+    inv_var: NDArray[np.float64],
+    log_det_sigma: float,
+    d_k: NDArray[np.float64],
+    *,
+    f_max: float = 0.60,
+) -> tuple[float, float]:
+    """Evaluate exact 1D Gaussian ray log-marginal likelihood and bounded Mahalanobis d^2."""
+    dim = int(y_tilde.size)
+    y_norm_sq = float(np.sum(inv_var * np.square(y_tilde)))
+    raw_vk = float(np.sum(inv_var * np.square(d_k)))
+    if raw_vk <= 1e-18:
+        d2_line = y_norm_sq
+        d2_bounded = y_norm_sq
+        log_integral = 0.0
+    else:
+        mk = float(np.sum(inv_var * d_k * y_tilde) / raw_vk)
+        d2_line = max(0.0, y_norm_sq - raw_vk * (mk**2))
+        f_star = min(max(mk, 0.0), f_max)
+        d2_bounded = d2_line + raw_vk * ((mk - f_star) ** 2)
+        sqrt_vk = math.sqrt(raw_vk)
+        log_integral = (
+            0.5 * (math.log(2.0 * math.pi) - math.log(raw_vk))
+            - math.log(f_max)
+            + _log_normal_interval_prob(-sqrt_vk * mk, sqrt_vk * (f_max - mk))
+        )
+    log_lik = (
+        -0.5 * dim * math.log(2.0 * math.pi)
+        - 0.5 * log_det_sigma
+        - 0.5 * d2_line
+        + log_integral
+    )
+    return float(log_lik), float(d2_bounded)
 
 
 def classify_sca_ray_4d(
@@ -167,19 +366,46 @@ def classify_sca_ray_4d(
     ff_size: float | None = None,
     sigma_size: float = 0.018,
     *,
+    ffa_cal: tuple[float, float] = (0.0, 1.0),
+    size_cal: tuple[float, float] = (0.0, 1.0),
+    ffa_raw_se: float | None = None,
+    size_raw_se: float | None = None,
     chrx_dm_log_bf: float | None = None,
     clinical_priors: Mapping[str, float] | None = None,
 ) -> SCARayClassification:
-    """Classify Sex Chromosome Aneuploidies via normalized 4D erfc ray marginalization."""
-    cands: list[tuple[int, float | None, float]] = [
-        (0, delta_x, max(float(sigma_x), 1e-4)),
-        (1, ffy, max(float(sigma_ffy), 1e-4)),
-        (2, ffa, max(float(sigma_ffa), 1e-4)),
-        (3, ff_size, max(float(sigma_size), 1e-4)),
+    """Classify Sex Chromosome Aneuploidies via affine 4D erfc ray marginalization."""
+    a_ffa, b_ffa = float(ffa_cal[0]), float(ffa_cal[1])
+    a_size, b_size = float(size_cal[0]), float(size_cal[1])
+    indirect_channels, raw_shrink_preds, indirect_names, raw_names = (
+        _prepare_indirect_fusion(
+            ffa,
+            sigma_ffa,
+            ffa_cal,
+            ff_size,
+            sigma_size,
+            size_cal,
+            ffa_raw_se=ffa_raw_se,
+            size_raw_se=size_raw_se,
+        )
+    )
+    ffa_active = "FFA" in indirect_names
+    size_active = "FF_SIZE" in indirect_names
+    has_sample_auto = bool(indirect_channels)
+
+    sig_x = max(float(sigma_x), 1e-4)
+    sig_y = max(float(sigma_ffy), 1e-4)
+    sig_a = max(float(sigma_ffa), 1e-4)
+    sig_s = max(float(sigma_size), 1e-4)
+
+    cands: list[tuple[int, float | None, float, float, float]] = [
+        (0, delta_x, sig_x, 0.0, 1.0),
+        (1, ffy, sig_y, 0.0, 1.0),
+        (2, ffa if ffa_active else None, sig_a, a_ffa, b_ffa),
+        (3, ff_size if size_active else None, sig_s, a_size, b_size),
     ]
     active = [
-        (idx, float(val), se)
-        for idx, val, se in cands
+        (idx, float(val), se, intercept, slope)
+        for idx, val, se, intercept, slope in cands
         if val is not None and math.isfinite(val) and math.isfinite(se) and se > 1e-9
     ]
     if not active:
@@ -196,45 +422,22 @@ def classify_sca_ray_4d(
         )
 
     indices = [a[0] for a in active]
-    y = np.array([a[1] for a in active], dtype=np.float64)
+    y_tilde = np.array([a[1] - a[3] for a in active], dtype=np.float64)
     sig = np.array([a[2] for a in active], dtype=np.float64)
+    slopes_act = np.array([a[4] for a in active], dtype=np.float64)
     dim = len(indices)
 
     inv_var = 1.0 / np.square(sig)
     log_det_sigma = float(np.sum(np.log(np.square(sig))))
-    y_norm_sq = float(np.sum(inv_var * np.square(y)))
 
     log_joints: dict[SCACall, float] = {}
     d2_dict: dict[SCACall, float] = {}
-    f_max = 0.60
-    log_f_max = math.log(f_max)
-
     for k, direction in _SCA_RAY_DIRECTIONS.items():
-        ak = np.array([direction[i] for i in indices], dtype=np.float64)
-        raw_vk = float(np.sum(inv_var * np.square(ak)))
-        if raw_vk <= 1e-18:
-            d2_line = y_norm_sq
-            d2_dict[k] = y_norm_sq
-            log_integral = 0.0
-        else:
-            mk = float(np.sum(inv_var * ak * y) / raw_vk)
-            d2_line = max(0.0, y_norm_sq - raw_vk * (mk**2))
-            f_star = min(max(mk, 0.0), f_max)
-            d2_dict[k] = d2_line + raw_vk * ((mk - f_star) ** 2)
-            sqrt_vk = math.sqrt(raw_vk)
-            z_lo = -sqrt_vk * mk
-            z_hi = sqrt_vk * (f_max - mk)
-            log_integral = (
-                0.5 * (math.log(2.0 * math.pi) - math.log(raw_vk))
-                - log_f_max
-                + _log_normal_interval_prob(z_lo, z_hi)
-            )
-        log_lik = (
-            -0.5 * dim * math.log(2.0 * math.pi)
-            - 0.5 * log_det_sigma
-            - 0.5 * d2_line
-            + log_integral
+        d_k = np.array([direction[i] for i in indices], dtype=np.float64) * slopes_act
+        log_lik, d2_bounded = _ray_log_marginal_1d(
+            y_tilde, inv_var, log_det_sigma, d_k, f_max=0.60
         )
+        d2_dict[k] = d2_bounded
         prior_val = (
             float(clinical_priors.get(k, 1e-9))
             if clinical_priors is not None
@@ -251,12 +454,7 @@ def classify_sca_ray_4d(
     best_d2 = float(d2_dict[best_k])
 
     eff_dim = dim
-    if (
-        1 in indices
-        and ffy is not None
-        and float(ffy) == 0.0
-        and _SCA_RAY_DIRECTIONS[best_k][1] == 0.0
-    ):
+    if 1 in indices and ffy == 0.0 and _SCA_RAY_DIRECTIONS[best_k][1] == 0.0:
         eff_dim -= 1
     deg_f = max(eff_dim - 1, 1)
     chi2_crit = float(scipy.stats.chi2.ppf(0.999, df=deg_f))
@@ -272,6 +470,7 @@ def classify_sca_ray_4d(
         posteriors["DISCORDANT_MIXED"] = p_mixed
     elif (
         best_k == "XO"
+        and has_sample_auto
         and chrx_dm_log_bf is not None
         and math.isfinite(float(chrx_dm_log_bf))
     ):
@@ -286,35 +485,40 @@ def classify_sca_ray_4d(
         call = best_k
         posteriors["DISCORDANT_MIXED"] = 0.0
 
-    ref_dir = _SCA_RAY_DIRECTIONS[best_k]
-    ff_cands: list[float] = []
-    se_cands: list[float] = []
-    source_names: list[ActiveFFSource] = []
-
-    if call != "DISCORDANT_MIXED":
-        if ref_dir[1] > 0.0 and ffy is not None and math.isfinite(ffy):
-            ff_cands.append(max(0.0, float(ffy) / ref_dir[1]))
-            se_cands.append(max(float(sigma_ffy), 1e-4) / ref_dir[1])
-            source_names.append("FFY")
-        if abs(ref_dir[0]) > 1e-6 and math.isfinite(delta_x):
-            ff_cands.append(max(0.0, float(delta_x) / ref_dir[0]))
-            se_cands.append(max(float(sigma_x), 1e-4) / abs(ref_dir[0]))
-            source_names.append("FFX")
-    if ffa is not None and math.isfinite(ffa):
-        ff_cands.append(max(0.0, float(ffa)))
-        se_cands.append(max(float(sigma_ffa), 1e-4))
-        source_names.append("FFA")
-    if ff_size is not None and math.isfinite(ff_size):
-        ff_cands.append(max(0.0, float(ff_size)))
-        se_cands.append(max(float(sigma_size), 1e-4))
-        source_names.append("FF_SIZE")
-
-    act_ff, act_se = fuse_active_fetal_fraction_student_t4(ff_cands, se_cands)
-    act_source: ActiveFFSource = (
-        "FUSED"
-        if len(source_names) > 1
-        else (source_names[0] if source_names else "FFA")
+    ref_dir = (
+        _SCA_RAY_DIRECTIONS["XX"]
+        if call == "DISCORDANT_MIXED"
+        else _SCA_RAY_DIRECTIONS[call]
     )
+
+    channel_names: tuple[ActiveFFSource, ...] = ("FFX", "FFY", "FFA", "FF_SIZE")
+    oriented_channels: list[tuple[float, float, float, float]] = []
+    source_names: list[ActiveFFSource] = []
+    has_direct = False
+    for idx, y_i, se_i, c_i, b_i in active:
+        d_eff = ref_dir[idx] * b_i
+        if abs(d_eff) <= 1e-6:
+            continue
+        sgn = math.copysign(1.0, d_eff)
+        oriented_channels.append((sgn * y_i, sgn * c_i, abs(d_eff), se_i))
+        src_name = channel_names[idx]
+        source_names.append(src_name)
+        if idx in (0, 1):
+            has_direct = True
+
+    if has_direct:
+        act_ff, act_se = fuse_active_fetal_fraction_student_t4(
+            [c[0] for c in oriented_channels],
+            [c[3] for c in oriented_channels],
+            intercepts=[c[1] for c in oriented_channels],
+            slopes=[c[2] for c in oriented_channels],
+        )
+        act_source: ActiveFFSource = _join_ff_sources(source_names)
+    else:
+        act_ff, act_se = fuse_indirect_fetal_fraction(
+            oriented_channels, raw_shrink_preds
+        )
+        act_source = _join_ff_sources(source_names or raw_names)
 
     return SCARayClassification(
         call=call,
@@ -344,35 +548,45 @@ def classify_twin_pregnancy(
     active_ff_source: ActiveFFSource,
     *,
     twins: bool = False,
-    olm_norm: float = 1.0,
+    ffa_cal: tuple[float, float] = (0.0, 1.0),
+    size_cal: tuple[float, float] = (0.0, 1.0),
+    ffa_raw_se: float | None = None,
+    size_raw_se: float | None = None,
+    f_auto_fused: tuple[float, float] | None = None,
 ) -> TwinClassification:
     """Classify twin gestation and fetal sex pair (FF, FM, MM) via GL16 stoichiometry."""
-    has_size = ff_size is not None and math.isfinite(ff_size)
-    has_ffa = ffa is not None and math.isfinite(ffa)
-    has_sample_auto = bool(has_size or (has_ffa and olm_norm >= 0.10))
-    auto_ests: list[float] = []
-    auto_ses: list[float] = []
+    auto_channels: list[tuple[float, float, float, float]] = []
+    raw_shrink: list[tuple[float, float]] = []
     auto_srcs: list[ActiveFFSource] = []
-    if (
-        has_ffa
-        and ffa is not None
-        and (olm_norm >= 0.10 or (fetal_sex == "F" and not has_size))
-    ):
-        auto_ests.append(max(0.0, float(ffa)))
-        auto_ses.append(max(float(sigma_ffa), 1e-4))
-        auto_srcs.append("FFA")
-    if has_size and ff_size is not None:
-        auto_ests.append(max(0.0, float(ff_size)))
-        auto_ses.append(max(float(sigma_size), 1e-4))
-        auto_srcs.append("FF_SIZE")
-    if auto_ests:
-        f_auto, raw_sigma_auto = fuse_active_fetal_fraction_student_t4(
-            auto_ests, auto_ses
+    if f_auto_fused is None or fetal_sex != "F":
+        auto_channels, raw_shrink, auto_srcs, _ = _prepare_indirect_fusion(
+            ffa,
+            sigma_ffa,
+            ffa_cal,
+            ff_size,
+            sigma_size,
+            size_cal,
+            ffa_raw_se=ffa_raw_se,
+            size_raw_se=size_raw_se,
+            include_raw=(f_auto_fused is None),
         )
+        has_sample_auto = bool(auto_channels)
+    else:
+        has_sample_auto = _is_active_indirect(
+            ffa, sigma_ffa, float(ffa_cal[0]), float(ffa_cal[1])
+        ) or _is_active_indirect(
+            ff_size, sigma_size, float(size_cal[0]), float(size_cal[1])
+        )
+
+    if (has_sample_auto or fetal_sex == "F") and f_auto_fused is not None:
+        f_auto = max(0.0, float(f_auto_fused[0]))
+        sigma_auto = max(float(f_auto_fused[1]), 0.005)
+    elif has_sample_auto or (fetal_sex == "F" and raw_shrink):
+        f_auto, raw_sigma_auto = fuse_indirect_fetal_fraction(auto_channels, raw_shrink)
+        sigma_auto = max(float(raw_sigma_auto), 0.005)
     else:
         f_auto = max(0.0, float(active_ff))
-        raw_sigma_auto = max(float(active_ff_se), 0.005)
-    sigma_auto = max(float(raw_sigma_auto), 0.005)
+        sigma_auto = max(float(active_ff_se), 0.005)
 
     out_act_ff = float(active_ff)
     out_se = float(active_ff_se)
@@ -459,26 +673,36 @@ def classify_twin_pregnancy(
         else:
             hat_fy = out_act_ff
             sig_y = max(float(sigma_ffy), 0.005)
-        sig_tot = math.hypot(sig_y, sigma_auto)
+        if auto_channels:
+            f_lik_raw, se_lik_raw = fuse_active_fetal_fraction_student_t4(
+                [c[0] for c in auto_channels],
+                [c[3] for c in auto_channels],
+                intercepts=[c[1] for c in auto_channels],
+                slopes=[c[2] for c in auto_channels],
+            )
+            f_lik = max(0.0, float(f_lik_raw))
+            sig_lik = max(float(se_lik_raw), 0.005)
+        else:
+            f_lik = f_auto
+            sig_lik = sigma_auto
+        sig_tot = math.hypot(sig_y, sig_lik)
         z_x_fm = (float(delta_x) + 0.5 * hat_fy) / math.hypot(sig_x, 0.5 * sig_y)
         x_concordant = bool(
             abs(z_x_fm) <= 3.5 and float(delta_x) <= -0.15 * hat_fy + 2.0 * sig_x
         )
 
-        ll_mm = float(scipy.stats.norm.logpdf(hat_fy - f_auto, loc=0.0, scale=sig_tot))
+        ll_mm = float(scipy.stats.norm.logpdf(hat_fy - f_lik, loc=0.0, scale=sig_tot))
 
         def _eval_fm_ll(u_nodes: NDArray[np.float64]) -> NDArray[np.float64]:
-            var_u = sig_y * sig_y + np.square(u_nodes) * (sigma_auto * sigma_auto)
-            resid_u = hat_fy - u_nodes * f_auto
+            var_u = sig_y * sig_y + np.square(u_nodes) * (sig_lik * sig_lik)
+            resid_u = hat_fy - u_nodes * f_lik
             return np.asarray(
                 -0.5 * (np.log(2.0 * math.pi * var_u) + np.square(resid_u) / var_u),
                 dtype=np.float64,
             )
 
-        u_star = min(max(hat_fy / max(f_auto, 1e-6), _FM_U_MIN), _FM_U_MAX)
-        sig_u = math.sqrt(sig_y * sig_y + (u_star * sigma_auto) ** 2) / max(
-            f_auto, 1e-6
-        )
+        u_star = min(max(hat_fy / max(f_lik, 1e-6), _FM_U_MIN), _FM_U_MAX)
+        sig_u = math.sqrt(sig_y * sig_y + (u_star * sig_lik) ** 2) / max(f_lik, 1e-6)
         ll_fm, _, _ = integrate_bounded_loglik_gl16(
             _eval_fm_ll,
             _FM_U_MIN,
@@ -506,9 +730,7 @@ def classify_twin_pregnancy(
 
         p_fm_auto = (
             float(scipy.special.expit(ll_fm - ll_mm + _FM_PRIOR_LOG_ODDS))
-            if (
-                has_male_meas and x_concordant and _FM_U_MIN * f_auto <= hat_fy < f_auto
-            )
+            if (has_male_meas and x_concordant and _FM_U_MIN * f_lik <= hat_fy < f_lik)
             else 0.0
         )
         twin_prob = 1.0 if is_twin else float(np.clip(p_fm_auto, 1e-4, 0.999))
@@ -518,11 +740,7 @@ def classify_twin_pregnancy(
             if is_twin:
                 out_act_ff = max(f_auto, hat_fy + 0.02)
                 out_se = sigma_auto
-                out_src = (
-                    "FUSED"
-                    if len(auto_srcs) > 1
-                    else (auto_srcs[0] if auto_srcs else active_ff_source)
-                )
+                out_src = _join_ff_sources(auto_srcs, fallback=active_ff_source)
             m_ff = hat_fy
             f_ff = max(0.0, (out_act_ff if is_twin else f_auto) - hat_fy)
             conf = (

@@ -608,24 +608,11 @@ def load_inputs(
         ) as err:
             raise PredictError(f"failed to read sample {sample_path}: {err}") from err
 
-    if mode == "prenatal" and ref_meta_obj.mode != "prenatal":
+    if mode != ref_meta_obj.mode:
+        req_mode, ref_mode = str(mode), str(ref_meta_obj.mode)
         raise PredictError(
-            "reference was built in germline mode and lacks prenatal models; "
-            "rebuild reference with --mode prenatal or run predict with --mode germline"
-        )
-    if mode == "germline" and ref_meta_obj.mode == "prenatal":
-        if (
-            ref_meta_obj.prenatal is not None
-            and ref_meta_obj.prenatal.band_fisher_weights is not None
-        ):
-            raise PredictError(
-                "reference CNV branches were trained with prenatal Fisher fragment "
-                "weights and cannot be used in germline mode; rebuild a germline "
-                "reference or run with --mode prenatal"
-            )
-        logger.warning(
-            "reference was built in prenatal mode; "
-            "prenatal models are ignored in germline mode"
+            f"cannot run --mode {req_mode} against a {ref_mode!r} reference; "
+            f"use --mode {ref_mode} or provide a {req_mode!r} reference"
         )
 
     branch_vals = set(ref_meta_obj.branches)
