@@ -330,7 +330,15 @@ class TestNormalizePrenatalChrYUnit(unittest.TestCase):
         pm, fits, _ = fit_prenatal_models(
             cohort, entries, prenatal_bin_size=100_000, seed=42
         )
-        pm = replace(pm, ffy_std=0.008, ffa_std=0.020, ff_size_std=0.015)
+        pm = replace(
+            pm,
+            ffy_std=0.008,
+            ffa_std=0.020,
+            ff_size_std=0.015,
+            ff_size_cal_intercept=0.0,
+            ff_size_cal_slope=1.0,
+            ff_size_cal_sigma=0.015,
+        )
         ref_tbl = assemble_reference_table(fits)
 
         # 1) Low-pass 0.3x NIPT 47,XYY at FF=5% where prior kept sca.call == "XY"

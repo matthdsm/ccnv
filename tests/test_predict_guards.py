@@ -122,7 +122,7 @@ def _fisher_weighted_prenatal_reference_table() -> pa.Table:
 
 
 class TestPredictGuards(unittest.TestCase):
-    """Verify missing sex-signal branch skipping and Fisher-weighted reference rejection."""
+    """Verify missing sex-signal branch skipping and cross-mode reference rejection."""
 
     def test_germline_predict_missing_chry_skips_sex_branch_instead_of_calling_female(
         self,
@@ -166,7 +166,10 @@ class TestPredictGuards(unittest.TestCase):
                 _fisher_weighted_prenatal_reference_table(), ref_path
             )
 
-            with self.assertRaisesRegex(PredictError, "Fisher"):
+            with self.assertRaisesRegex(
+                PredictError,
+                "cannot run --mode germline against a 'prenatal' reference",
+            ):
                 load_inputs(sample_path, ref_path, mode="germline")
 
 

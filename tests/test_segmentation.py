@@ -19,10 +19,12 @@ from ccnv.stats import (
     evaluate_germline_mosaic_nb_bf,
     integrate_bounded_loglik_gl16,
 )
+from ccnv.stats.mosaic import mosaic_multiplicity_log_penalty
 from ccnv.stats.segmentation import (
     ContigSegmentationInput,
     _evaluate_integer_cn_bf,
     _PreScoredSegment,
+    _usable_bin_mask,
     estimate_dyadic_inflation,
     segment_and_score_genome,
 )
@@ -444,6 +446,117 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
         self.assertGreaterEqual(k35, k3)
         self.assertGreater(k35, 1.5)
         self.assertEqual(compute_autosomal_dyadic_kappas(()), (1.0, 1.0))
+
+    def test_decoupled_mosaic_multiplicity_and_usable_mask_parity(self) -> None:
+        starts = np.arange(6, dtype=np.int64) * 50_000
+        ends = starts + 50_000
+        inp_mixed = ContigSegmentationInput(
+            starts=starts,
+            ends=ends,
+            ratios=np.array([0.0, np.nan, 0.0, 0.0, 0.0, np.inf], dtype=np.float64),
+            weights=np.array([10.0, 10.0, 0.0, 10.0, 10.0, 10.0], dtype=np.float64),
+            contig_length=300_000,
+            zscores=np.array([0.0, 0.0, 0.0, np.nan, 0.0, 0.0], dtype=np.float64),
+        )
+        np.testing.assert_array_equal(
+            _usable_bin_mask(inp_mixed),
+            [True, False, False, False, True, False],
+        )
+
+        # Focal 2-bin candidate with m_bf=8.0 passes in a 20-bin genome, fails in 50,000-bin genome.
+        focal_seg = _PreScoredSegment(
+            contig="chr1",
+            start=0,
+            end=100_000,
+            ratio=math.log2(1.10),
+            weight=2_000.0,
+            n_usable=2,
+            zscore=5.2,
+            baseline_ploidy=2,
+            cand_cn=2,
+            log_bf=0.0,
+            mosaic_bf=8.0,
+            mosaic_fraction=0.20,
+            mosaic_ci=(0.15, 0.28),
+        )
+        small_bg = ContigSegmentationInput(
+            starts=np.arange(18, dtype=np.int64) * 50_000,
+            ends=(np.arange(18, dtype=np.int64) + 1) * 50_000,
+            ratios=np.zeros(18, dtype=np.float64),
+            weights=np.ones(18, dtype=np.float64),
+            contig_length=900_000,
+        )
+        small_c1 = ContigSegmentationInput(
+            starts=np.array([0, 50_000], dtype=np.int64),
+            ends=np.array([50_000, 100_000], dtype=np.int64),
+            ratios=np.zeros(2, dtype=np.float64),
+            weights=np.ones(2, dtype=np.float64),
+            contig_length=100_000,
+        )
+        with patch.object(
+            seg_mod,
+            "_segment_and_prescore_contig",
+            side_effect=[[focal_seg], []],
+        ):
+            scored_small = segment_and_score_genome(
+                {"chr1": small_c1, "chr2": small_bg}, mode="germline"
+            )
+        self.assertEqual(scored_small[0].call, "gain")
+        self.assertIsNone(scored_small[0].copy_number)
+        self.assertAlmostEqual(float(scored_small[0].log_bf or 0.0), 8.0, places=6)
+
+        large_bg = ContigSegmentationInput(
+            starts=np.arange(49_998, dtype=np.int64) * 50_000,
+            ends=(np.arange(49_998, dtype=np.int64) + 1) * 50_000,
+            ratios=np.zeros(49_998, dtype=np.float64),
+            weights=np.ones(49_998, dtype=np.float64),
+            contig_length=49_998 * 50_000,
+        )
+        with patch.object(
+            seg_mod,
+            "_segment_and_prescore_contig",
+            side_effect=[[focal_seg], []],
+        ):
+            scored_large = segment_and_score_genome(
+                {"chr1": small_c1, "chr2": large_bg}, mode="germline"
+            )
+        self.assertIsNone(scored_large[0].call)
+        self.assertEqual(scored_large[0].copy_number, 2)
+
+        # Within-locus arbitration compares unpenalized integer bf (10.0) vs unpenalized m_bf (16.0):
+        # penalized m_bf (16.0 - ln(25000) = 5.87) > 2.0 discovers mosaic, and unpenalized 16.0 > 10.0 wins.
+        self.assertAlmostEqual(
+            mosaic_multiplicity_log_penalty(50_000, 2), math.log(25_000.0), places=9
+        )
+        arb_seg = _PreScoredSegment(
+            contig="chr1",
+            start=0,
+            end=100_000,
+            ratio=math.log2(1.275),
+            weight=1_000.0,
+            n_usable=2,
+            zscore=6.8,
+            baseline_ploidy=2,
+            cand_cn=3,
+            log_bf=10.0,
+            mosaic_bf=16.0,
+            mosaic_fraction=0.55,
+            mosaic_ci=(0.42, 0.68),
+        )
+        with patch.object(
+            seg_mod,
+            "_segment_and_prescore_contig",
+            side_effect=[[arb_seg], []],
+        ):
+            scored_arb = segment_and_score_genome(
+                {"chr1": small_c1, "chr2": large_bg}, mode="germline"
+            )
+        self.assertEqual(scored_arb[0].call, "gain")
+        self.assertIsNone(scored_arb[0].copy_number)
+        self.assertAlmostEqual(float(scored_arb[0].log_bf or 0.0), 16.0, places=6)
+        self.assertAlmostEqual(
+            float(scored_arb[0].mosaic_fraction or 0.0), 0.55, places=6
+        )
 
 
 if __name__ == "__main__":

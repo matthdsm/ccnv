@@ -6,7 +6,7 @@ import json
 import tempfile
 import unittest
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -818,6 +818,74 @@ class TestMetadataContracts(unittest.TestCase):
         )
         self.assertEqual(ff_adv.gestation, "singleton")
         self.assertEqual(ff_adv.twin, advisory_twin)
+
+    def test_prenatal_metadata_forward_calibration_and_zero_weight_invariant(
+        self,
+    ) -> None:
+        meta = make_prenatal_metadata(
+            olm_weights=[0.2, -0.1],
+            ffa_cal_intercept=0.035,
+            ffa_cal_slope=0.42,
+            ffa_cal_sigma=0.028,
+            ff_size_cal_intercept=0.018,
+            ff_size_cal_slope=0.64,
+            ff_size_cal_sigma=0.021,
+        )
+        as_dict = meta.to_dict()
+        for key in (
+            "ffa_cal_intercept",
+            "ffa_cal_slope",
+            "ffa_cal_sigma",
+            "ff_size_cal_intercept",
+            "ff_size_cal_slope",
+            "ff_size_cal_sigma",
+        ):
+            self.assertIn(key, as_dict)
+        self.assertEqual(PrenatalModelMetadata.from_dict(as_dict), meta)
+        self.assertEqual(PrenatalModelMetadata.decode(meta.encode()), meta)
+
+        # Concrete defaults apply when optional calibration keys are absent from dict.
+        stripped = dict(as_dict)
+        for key in (
+            "ffa_cal_intercept",
+            "ffa_cal_slope",
+            "ffa_cal_sigma",
+            "ff_size_cal_intercept",
+            "ff_size_cal_slope",
+            "ff_size_cal_sigma",
+        ):
+            stripped.pop(key)
+        defaulted = PrenatalModelMetadata.from_dict(stripped)
+        self.assertEqual(defaulted.ffa_cal_intercept, 0.0)
+        self.assertEqual(defaulted.ffa_cal_slope, 1.0)
+        self.assertEqual(defaulted.ffa_cal_sigma, 0.02)
+        self.assertEqual(defaulted.ff_size_cal_intercept, 0.0)
+        self.assertEqual(defaulted.ff_size_cal_slope, 1.0)
+        self.assertEqual(defaulted.ff_size_cal_sigma, 0.018)
+
+        # Zero or empty olm_weights force ffa_cal_slope == 0.0, including via replace().
+        zero_direct = make_prenatal_metadata(olm_weights=[0.0, 0.0], ffa_cal_slope=0.75)
+        self.assertEqual(zero_direct.ffa_cal_slope, 0.0)
+        empty_direct = make_prenatal_metadata(olm_weights=[], ffa_cal_slope=0.75)
+        self.assertEqual(empty_direct.ffa_cal_slope, 0.0)
+        replaced_zero = replace(meta, olm_weights=[0.0, 0.0])
+        self.assertEqual(replaced_zero.ffa_cal_slope, 0.0)
+        self.assertEqual(replaced_zero.ff_size_cal_slope, 0.64)
+
+        # Invalid calibration scalars raise ValueError; JSON nulls raise SchemaError.
+        for bad_kwargs in (
+            {"ffa_cal_intercept": float("nan")},
+            {"ff_size_cal_intercept": float("inf")},
+            {"ffa_cal_slope": -0.01},
+            {"ff_size_cal_slope": -1e-4},
+            {"ffa_cal_sigma": 0.0},
+            {"ff_size_cal_sigma": -0.01},
+            {"ffa_cal_sigma": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                _call(make_prenatal_metadata, **bad_kwargs)
+        with self.assertRaises(SchemaError):
+            PrenatalModelMetadata.decode(json.dumps({**as_dict, "ffa_cal_slope": None}))
 
 
 if __name__ == "__main__":

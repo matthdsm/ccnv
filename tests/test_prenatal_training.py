@@ -2,29 +2,41 @@
 
 from __future__ import annotations
 
+import math
 import unittest
 import warnings
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from helpers import make_sample_buffers
+import scipy.special
+from helpers import make_reference_table, make_sample_buffers
 
+import ccnv.features.prenatal_train as prenatal_train_mod
 import ccnv.stats.regression as reg_mod
-from ccnv.features.binning import build_coordinate_grid
+from ccnv.features.binning import bin_intervals, build_coordinate_grid
+from ccnv.features.cohort import validate_cohort
 from ccnv.features.fragmentomics import fit_cohort_fragmentomics_model
 from ccnv.features.prenatal import fit_prenatal_models
+from ccnv.features.prenatal_chrx import (
+    coarsen_covariates_to_100k,
+    fit_100k_exogenous_expected,
+)
 from ccnv.features.prenatal_grid import resolve_contig_masks
+from ccnv.features.prenatal_train import _ChryFfyFit, _fit_auto_ffa_stage
 from ccnv.models import (
+    BRANCH_AUTOSOMAL,
     BRANCH_PRENATAL_AUTOSOMAL,
     BRANCH_PRENATAL_FFY,
+    BranchFitArrays,
     FragmentomicsMetadata,
     InvalidInputError,
     SampleBuffers,
     SamplesheetEntry,
 )
 from ccnv.stats.fragmentomics import FRAG_MIN_LEN, FRAG_NUM_BINS
-from ccnv.stats.prenatal_math import compute_autosomal_density
+from ccnv.stats.prenatal_math import PoissonFFYModel, compute_autosomal_density
+from ccnv.stats.regression import LogitEnsembleFit
 
 
 def _make_prenatal_sample(
@@ -382,6 +394,218 @@ class TestPrenatalTraining(unittest.TestCase):
             self.fail("expected non-None null_mean on prenatal_autosomal")
         self.assertEqual(float(auto_fit.null_mean[0]), 0.0)
         self.assertTrue(bool(np.all(np.isfinite(auto_fit.null_mean))))
+
+    def test_fit_auto_ffa_stage_all_three_branches_and_zero_weight_guard(self) -> None:
+        contig_lengths = {
+            "chr1": 1_000_000,
+            "chr2": 1_000_000,
+            "chr3": 1_000_000,
+            "chrX": 1_000_000,
+            "chrY": 15_000,
+        }
+        male_ffs = (0.06, 0.09, 0.12, 0.15, 0.18, 0.21, 0.24)
+        samples: list[SampleBuffers] = []
+        for idx in range(4):
+            samples.append(
+                _make_prenatal_sample(
+                    contig_lengths, is_male=False, ff=0.0, seed=400 + idx
+                )
+            )
+        for idx, ff_val in enumerate(male_ffs):
+            samples.append(
+                _make_prenatal_sample(
+                    contig_lengths, is_male=True, ff=ff_val, seed=500 + idx
+                )
+            )
+        cohort_5k = validate_cohort(samples)
+        n_samples = len(samples)
+        dummy_ffy_branch = BranchFitArrays(
+            branch=BRANCH_PRENATAL_FFY,
+            contigs=("chrY",),
+            starts=np.array([0], dtype=np.int64),
+            ends=np.array([5_000], dtype=np.int64),
+            masked=np.array([False], dtype=np.bool_),
+            pca_mean=np.array([0.0], dtype=np.float64),
+        )
+        dummy_model = PoissonFFYModel(
+            np.array([0], dtype=np.int64), np.array([0.0], dtype=np.float64), 1.0, 0.0
+        )
+
+        def _make_chry_fit(
+            ff_targets: np.ndarray,
+        ) -> _ChryFfyFit:
+            is_male = np.isfinite(ff_targets)
+            return _ChryFfyFit(
+                is_male_arr=is_male,
+                quarantined=np.zeros(n_samples, dtype=np.bool_),
+                ff_targets=ff_targets,
+                ffy_slope=1.0,
+                ffy_std=0.01,
+                yfrac_threshold=0.005,
+                poisson_model=dummy_model,
+                ffy_branch_fit=dummy_ffy_branch,
+            )
+
+        roles = (None, None, None)
+
+        # Branch 1a: >= 3 labeled targets + outer CV with real signal
+        ff_b1 = np.array([np.nan] * 4 + list(male_ffs), dtype=np.float64)
+        fit_b1 = _fit_auto_ffa_stage(
+            cohort_5k, _make_chry_fit(ff_b1), None, None, None, 0.5, 100_000, roles, 42
+        )
+        self.assertTrue(math.isfinite(fit_b1.ffa_cal_intercept))
+        self.assertGreater(fit_b1.ffa_cal_slope, 0.0)
+        self.assertGreaterEqual(fit_b1.ffa_cal_sigma, 0.005)
+
+        # Branch 1b: outer CV runs, but final ensemble weights are all zero -> slope forced to 0.0
+        def _zero_weight_fit(
+            x: np.ndarray,
+            y: np.ndarray,
+            **kwargs: object,
+        ) -> LogitEnsembleFit:
+            n_cols = int(np.asarray(x).shape[1])
+            return LogitEnsembleFit(
+                weights=np.zeros(n_cols, dtype=np.float64),
+                intercept=float(scipy.special.logit(0.15)),
+                feat_mean=np.zeros(n_cols, dtype=np.float64),
+                feat_std=np.ones(n_cols, dtype=np.float64),
+                oof_rmse=0.04,
+            )
+
+        with patch.object(
+            prenatal_train_mod,
+            "fit_logit_linear_ensemble",
+            side_effect=_zero_weight_fit,
+        ):
+            fit_zero_w = _fit_auto_ffa_stage(
+                cohort_5k,
+                _make_chry_fit(ff_b1),
+                None,
+                None,
+                None,
+                0.5,
+                100_000,
+                roles,
+                42,
+            )
+        self.assertEqual(fit_zero_w.ffa_cal_slope, 0.0)
+        self.assertAlmostEqual(
+            fit_zero_w.ffa_cal_intercept,
+            float(scipy.special.expit(fit_zero_w.olm_bias)),
+            places=6,
+        )
+        self.assertGreaterEqual(fit_zero_w.ffa_cal_sigma, 0.005)
+
+        # Branch 2: >= 3 labeled targets, but constant targets (run_outer_cv is False)
+        ff_b2 = np.array([np.nan] * 4 + [0.12] * len(male_ffs), dtype=np.float64)
+        fit_b2 = _fit_auto_ffa_stage(
+            cohort_5k, _make_chry_fit(ff_b2), None, None, None, 0.5, 100_000, roles, 42
+        )
+        self.assertEqual(fit_b2.ffa_cal_slope, 0.0)
+        self.assertAlmostEqual(
+            fit_b2.ffa_cal_intercept,
+            float(scipy.special.expit(fit_b2.olm_bias)),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            fit_b2.ffa_cal_sigma, max(float(fit_b2.ffa_std), 0.005), places=6
+        )
+
+        # Branch 3: < 3 labeled targets
+        ff_b3 = np.full(n_samples, np.nan, dtype=np.float64)
+        ff_b3[-2:] = (0.10, 0.14)
+        fit_b3 = _fit_auto_ffa_stage(
+            cohort_5k, _make_chry_fit(ff_b3), None, None, None, 0.5, 100_000, roles, 42
+        )
+        self.assertEqual(fit_b3.ffa_cal_slope, 0.0)
+        self.assertEqual(fit_b3.ffa_cal_sigma, 0.25)
+        self.assertTrue(all(abs(w) <= 1e-12 for w in fit_b3.olm_weights))
+        self.assertAlmostEqual(
+            fit_b3.ffa_cal_intercept,
+            float(scipy.special.expit(fit_b3.olm_bias)),
+            places=6,
+        )
+
+    def test_fit_100k_exogenous_preserves_autosomal_glm_when_female_sex_absent(
+        self,
+    ) -> None:
+        contig_lengths = {
+            "chr1": 1_500_000,
+            "chr2": 1_500_000,
+            "chrX": 1_000_000,
+        }
+        # Build a 5 kb reference table with BRANCH_AUTOSOMAL only (no BRANCH_FEMALE_SEX)
+        ref_branches: list[str] = []
+        ref_contigs: list[str] = []
+        ref_starts: list[int] = []
+        ref_ends: list[int] = []
+        ref_gc: list[float] = []
+        ref_map: list[float] = []
+        for cn in ("chr1", "chr2"):
+            s_a, e_a = bin_intervals(contig_lengths[cn], 5_000)
+            gc_wave = np.linspace(0.32, 0.62, s_a.size, dtype=np.float64)
+            ref_branches.extend([BRANCH_AUTOSOMAL] * s_a.size)
+            ref_contigs.extend([cn] * s_a.size)
+            ref_starts.extend(s_a.tolist())
+            ref_ends.extend(e_a.tolist())
+            ref_gc.extend(gc_wave.tolist())
+            ref_map.extend([0.95] * s_a.size)
+        n_ref = len(ref_branches)
+        ref_tbl = make_reference_table(
+            branches=ref_branches,
+            contigs=ref_contigs,
+            starts=ref_starts,
+            ends=ref_ends,
+            contig_lengths=contig_lengths,
+            gc=ref_gc,
+            mappability=ref_map,
+            pca_mean=[1.0] * n_ref,
+            pca_loadings=[[0.0]] * n_ref,
+            mean_distance=[1.0] * n_ref,
+            null_mean=[0.0] * n_ref,
+            bio_dispersion=[0.01] * n_ref,
+            model={
+                "branches": [BRANCH_AUTOSOMAL],
+                "bin_size": 5_000,
+                "mode": "prenatal",
+            },
+        )
+
+        c100, s100, e100, _ = build_coordinate_grid(contig_lengths, 100_000)
+        u100, gc100, gcq100, map100 = coarsen_covariates_to_100k(
+            c100, s100, e100, reference_table=ref_tbl
+        )
+        self.assertIsNotNone(gc100)
+        self.assertIsNotNone(map100)
+        if gc100 is None or map100 is None:
+            self.fail("expected autosomal GC and mappability tracks")
+        c100_arr = np.asarray(c100, dtype=str)
+        auto_m = (c100_arr == "chr1") | (c100_arr == "chr2")
+        chrx_m = c100_arr == "chrX"
+        self.assertTrue(bool(np.all(np.isfinite(gc100[auto_m]))))
+        self.assertTrue(bool(np.all(np.isnan(gc100[chrx_m]))))
+
+        # Strong GC-dependent autosomal counts; chrX at 0.95x mean autosomal count
+        counts_100k = np.zeros(len(c100), dtype=np.float64)
+        auto_counts = 1_000.0 * np.exp(3.0 * (gc100[auto_m] - 0.47))
+        counts_100k[auto_m] = auto_counts
+        counts_100k[chrx_m] = 0.95 * float(np.mean(auto_counts))
+
+        exp_100k, rx_100k = fit_100k_exogenous_expected(
+            counts_100k,
+            u100,
+            c100,
+            gc100,
+            gcq100,
+            map100,
+            starts_100k=s100,
+            ends_100k=e100,
+        )
+        corr = float(np.corrcoef(counts_100k[auto_m], exp_100k[auto_m])[0, 1])
+        self.assertGreater(corr, 0.98)
+        self.assertTrue(bool(np.all(np.isfinite(exp_100k[chrx_m]))))
+        self.assertTrue(bool(np.all(exp_100k[chrx_m] > 0.0)))
+        self.assertAlmostEqual(float(rx_100k[0]), 0.95, delta=0.02)
 
 
 if __name__ == "__main__":

@@ -318,7 +318,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(empty)), 0.0)
 
     def test_fuse_active_fetal_fraction_male_and_female(self) -> None:
-        meta = _make_dummy_prenatal_metadata()
+        meta = _make_dummy_prenatal_metadata(olm_weights=[0.5])
 
         _sca_m, fused_ff, _se_m, source = _evaluate_sca_and_active_ff(
             "M", 0.10, 0.01, 0.098, 0.105, 0.95, meta, ff_size=0.102
@@ -431,7 +431,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         )
         self.assertEqual(res_female.fetal_sex, "F")
         self.assertIsNotNone(res_female.ff_size)
-        self.assertIn(res_female.active_ff_source, ("FUSED", "FFA"))
+        self.assertIn(res_female.active_ff_source, ("FUSED", "FFA", "FF_SIZE"))
 
     def test_apply_prenatal_fisher_weighting_replaces_counts(self) -> None:
         sample_tbl = make_sample_table([10, 20], fragment_lengths=[[140, 166], [166]])
@@ -821,7 +821,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
             k_band_counts=k_half,
             p_fetal_24=p_f_24,
             p_maternal_24=p_m_24,
-            p_plasma_0=p0_s,
+            p_plasma_0=None,
             active_ff=0.05,
             active_ff_se=0.01,
             is_gain=True,
