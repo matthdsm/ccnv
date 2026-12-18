@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import Final, Literal
 
@@ -13,6 +13,12 @@ import scipy.special
 from numpy.typing import NDArray
 
 from ccnv._core import FRAG_BAND_EDGES
+from ccnv.features._prenatal_lod import (
+    _NON_AUTOSOME_CHRS,
+    _apply_chaotic_genome_guard,
+    _compute_prenatal_lod,
+    _eff_to_bio_ff,
+)
 from ccnv.features.fragmentomics import resolve_fisher_moment_weights
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
@@ -30,7 +36,6 @@ from ccnv.models import (
 )
 from ccnv.stats.fragmentomics import FRAG_MIN_LEN, FRAG_NUM_BINS, align_histogram
 from ccnv.stats.mosaic import integrate_bounded_loglik_gl16
-from ccnv.stats.superblocks import partition_contiguous_superblocks
 
 __all__ = [
     "BandPrefixSums",
@@ -52,10 +57,6 @@ _F64 = NDArray[np.float64]
 _OptF64 = _F64 | None
 _DmSpec = tuple[_OptF64, _OptF64, _OptF64, _OptF64, float]
 _LARGE_SPAN_BP: Final[int] = 10_000_000
-_CHAOS_MIN_AUTOSOMES: Final[int] = 3
-_CHAOS_AUTOSOME_MIN_BP: Final[int] = 10_000_000
-_CHAOS_TOTAL_MIN_BP: Final[int] = 100_000_000
-_CHAOS_WARNING: Final[str] = "WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY"
 _MOSAIC_LO: Final[float] = 0.05
 _MOSAIC_HI: Final[float] = 0.95
 _LARGE_LOG_PRIORS: Final[dict[str, float]] = {
@@ -75,7 +76,6 @@ _FOCAL_LOG_PRIORS: Final[dict[str, float]] = {
 _SHORT_FRAG_BAND_STOP: Final[int] = int(
     np.searchsorted(FRAG_BAND_EDGES, 150, side="right") - 1
 )
-_NON_AUTOSOME_CHRS: Final[frozenset[str]] = frozenset({"X", "Y", "M", "MT"})
 _BAND_OFFSETS: Final[NDArray[np.int64]] = (
     np.asarray(FRAG_BAND_EDGES, dtype=np.int64) - FRAG_MIN_LEN
 )
@@ -281,13 +281,19 @@ def _neutral_autosomal_marginal(
     segments: Sequence[SegmentResult],
     width: int,
     *,
+    autosomal_contigs: Collection[str] | None = None,
     min_reads: float = 1_000.0,
 ) -> NDArray[np.float64] | None:
     if prefix_sums is None:
         return None
     acc = np.zeros(width, dtype=np.float64)
     for seg in segments:
-        if seg.call is None and normalize_chr(seg.contig) not in _NON_AUTOSOME_CHRS:
+        is_auto = (
+            seg.contig in autosomal_contigs
+            if autosomal_contigs is not None
+            else normalize_chr(seg.contig) not in _NON_AUTOSOME_CHRS
+        )
+        if seg.call is None and is_auto:
             acc += prefix_sums.query(seg.contig, seg.start, seg.end)
     if float(np.sum(acc)) < min_reads:
         return None
@@ -329,6 +335,23 @@ class _DmEvidence:
             w * _dm_logpmf(k, alpha * _rake_dm_simplex(pf, pm, p0_over, phi))
             for k, pf, pm, p0_over, alpha, w in self._channels
         )
+
+
+def _fetal_constitutional_phis(
+    c_f0: float,
+    delta: float,
+    f_bio: float,
+    twin_min_ff: float | None,
+) -> tuple[tuple[float, float], ...]:
+    cand_ffs: tuple[float, ...] = (f_bio,)
+    if twin_min_ff is not None and twin_min_ff > 0.0:
+        f_1 = float(np.clip(twin_min_ff, 1e-4, f_bio))
+        cand_ffs = (f_bio, f_1, float(np.clip(f_bio - f_1, 1e-4, f_bio)))
+    out: list[tuple[float, float]] = []
+    for f_aff in cand_ffs:
+        cf_n = max(c_f0 * f_bio + delta * f_aff, 0.0)
+        out.append((f_aff, _clip_phi(cf_n, 2.0 * (1.0 - f_bio) + cf_n)))
+    return tuple(out)
 
 
 def _integrate_mosaic_state(
@@ -434,19 +457,14 @@ def classify_segment_origin_5state(
     b0 = 2.0 * (1.0 - f_dep) + c_f0 * f_dep
     df_d, dm_d = 2.0 / (b0 * b0), c_f0 / (b0 * b0)
 
-    cand_ffs: tuple[float, ...] = (f_bio,)
-    if twin_min_ff is not None and twin_min_ff > 0.0:
-        f_1 = float(np.clip(twin_min_ff, 1e-4, f_bio))
-        cand_ffs = (f_bio, f_1, float(np.clip(f_bio - f_1, 1e-4, f_bio)))
+    cand_phis = _fetal_constitutional_phis(c_f0, delta, f_bio, twin_min_ff)
     cand_lls: list[float] = []
-    for f_aff in cand_ffs:
-        cf_n = max(c_f0 * f_bio + delta * f_aff, 0.0)
-        phi = _clip_phi(cf_n, 2.0 * (1.0 - f_bio) + cf_n)
+    for f_aff, phi in cand_phis:
         rel = f_aff / f_bio
         se_a = df_d * (f_se if f_aff == f_bio else math.hypot(f_se * rel, 0.04 * f_dep))
         r_e = 1.0 + (delta * f_dep * rel) / b0
         cand_lls.append(_t4_ll(r_obs, r_e, sigma_r, se_a) + dm.ll(phi))
-    twin_occ = math.log(len(cand_ffs))
+    twin_occ = math.log(len(cand_phis))
     ll_fc = float(scipy.special.logsumexp(cand_lls)) - twin_occ
 
     def _mos(
@@ -522,121 +540,6 @@ def classify_segment_origin_5state(
     return call, posteriors, mosaic_frac, mosaic_ci
 
 
-def _eff_to_bio_ff(raw_eff: float, mu_f: float, mu_m: float) -> float:
-    if raw_eff <= 0.0:
-        return 0.0
-    if raw_eff > 1.0:
-        return float("inf")
-    if abs(mu_f - mu_m) > 1e-9:
-        return float((raw_eff * mu_m) / ((1.0 - raw_eff) * mu_f + raw_eff * mu_m))
-    return float(raw_eff)
-
-
-def _compute_prenatal_lod(
-    sample_depth_per_mb: float,
-    sys_var_per_mb: float,
-    z_threshold: float,
-    lod_scale: float,
-    *,
-    bins: Sequence[BinResult] | None = None,
-    dyadic_kappas: tuple[float, float] = (1.0, 1.0),
-    sys_var_log2_auto: float = 0.0,
-    mu_f: float = 1.0,
-    mu_m: float = 1.0,
-) -> PrenatalLoDMetrics:
-    """Evaluate sample-adaptive 99%-power 35 Mb and 3 Mb biological prenatal LoD_FF."""
-    z_target = max(float(z_threshold), 0.1) + 2.3263479
-    auto_bins = (
-        tuple(br for br in bins if br.branch == BRANCH_AUTOSOMAL and br.starts.size > 0)
-        if bins is not None
-        else ()
-    )
-    se_pair: list[float | None] = [None, None]
-    if auto_bins:
-        k0, k1 = max(1.0, float(dyadic_kappas[0])), max(1.0, float(dyadic_kappas[1]))
-        scales = ((35_000_000, k0), (3_000_000, k1))
-        sys_v = max(0.0, float(sys_var_log2_auto))
-        win_ses: tuple[list[NDArray[np.float64]], list[NDArray[np.float64]]] = ([], [])
-        tot_omega, tot_bp = 0.0, 0.0
-        for br in auto_bins:
-            s_c = np.asarray(br.starts, dtype=np.int64)
-            e_c = np.asarray(br.ends, dtype=np.int64)
-            w_r = np.asarray(br.weights, dtype=np.float64)
-            u_c = (
-                (~np.asarray(br.masked, dtype=np.bool_)) & np.isfinite(w_r) & (w_r > 0)
-            )
-            if not bool(np.any(u_c)):
-                continue
-            w_c = np.where(u_c, w_r, 0.0)
-            tot_omega += float(np.sum(w_c))
-            tot_bp += float(np.sum(np.maximum(e_c[u_c] - s_c[u_c], 0)))
-            pos_w = (e_c - s_c)[e_c > s_c]
-            b_sz = max(1, int(np.median(pos_w))) if pos_w.size > 0 else 5_000
-            c_arr = np.asarray(br.contigs)
-            diff_c = (c_arr[1:] != c_arr[:-1]).astype(np.int64)
-            c_ids = np.cumsum(np.concatenate(([0], diff_c)))
-            cum_w = np.concatenate(([0.0], np.cumsum(w_c)))
-            cum_u = np.concatenate(([0], np.cumsum(u_c.astype(np.int64))))
-            for idx, (win_bp, kap) in enumerate(scales):
-                bs, be = partition_contiguous_superblocks(
-                    c_ids,
-                    bin_size=b_sz,
-                    block_bp=win_bp,
-                    starts=s_c,
-                    ends=e_c,
-                    max_gap_bp=2_000_000,
-                )
-                n_w, om, u_n = be - bs, cum_w[be] - cum_w[bs], cum_u[be] - cum_u[bs]
-                span_ok = (e_c[be - 1] - s_c[bs]) >= int(0.75 * win_bp)
-                keep = (n_w > 0) & span_ok & (u_n >= 0.5 * n_w) & (om > 0.0)
-                if bool(np.any(keep)):
-                    om_k = om[keep]
-                    se_k = np.sqrt(np.maximum(kap / om_k, 1.0 / om_k + sys_v) + 1e-8)
-                    win_ses[idx].append(se_k)
-        for idx, (win_bp, kap) in enumerate(scales):
-            if win_ses[idx]:
-                se_pair[idx] = float(np.median(np.concatenate(win_ses[idx])))
-            elif tot_omega > 0.0 and tot_bp > 0.0:
-                om_e = max((tot_omega / tot_bp) * float(win_bp), 1e-12)
-                se_pair[idx] = math.sqrt(max(kap / om_e, 1.0 / om_e + sys_v) + 1e-8)
-
-    if se_pair[0] is not None and se_pair[1] is not None:
-        r35_v = 2.0 * (2.0 ** min(z_target * se_pair[0], 20.0) - 1.0)
-        r3_v = 2.0 * (2.0 ** min(z_target * se_pair[1], 20.0) - 1.0)
-        raw_35 = min(max(r35_v, 0.005), 0.999)
-        raw_3 = min(max(r3_v, 0.005), 0.999)
-    else:
-        d_mb = max(float(sample_depth_per_mb), 1.0)
-        v_sys = max(float(sys_var_per_mb), 0.0)
-        r35_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 35.0) + v_sys / 35.0)
-        r3_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 3.0) + v_sys / 3.0)
-        raw_35 = min(max(r35_v, 0.005), 0.999)
-        raw_3 = min(max(r3_v, raw_35), 0.999)
-    lod_35 = min(_eff_to_bio_ff(raw_35, mu_f, mu_m) * lod_scale, 1.0)
-    lod_3 = min(max(_eff_to_bio_ff(raw_3, mu_f, mu_m) * lod_scale, lod_35), 1.0)
-    return PrenatalLoDMetrics(lod_ff_35mb=lod_35, lod_ff_3mb=lod_3)
-
-
-def _apply_chaotic_genome_guard(
-    segments: Sequence[SegmentResult],
-) -> tuple[tuple[SegmentResult, ...], tuple[str, ...]]:
-    auto_bp: dict[str, int] = {}
-    for seg in segments:
-        nc = normalize_chr(seg.contig)
-        if seg.call is not None and nc not in _NON_AUTOSOME_CHRS:
-            auto_bp[nc] = auto_bp.get(nc, 0) + max(0, int(seg.end - seg.start))
-    qual = [bp for bp in auto_bp.values() if bp >= _CHAOS_AUTOSOME_MIN_BP]
-    if len(qual) < _CHAOS_MIN_AUTOSOMES or sum(qual) < _CHAOS_TOTAL_MIN_BP:
-        return tuple(segments), ()
-    guarded = tuple(
-        replace(s, origin_call="INDETERMINATE", mosaic_fraction=None, mosaic_ci=None)
-        if s.origin_call is not None
-        else s
-        for s in segments
-    )
-    return guarded, (_CHAOS_WARNING,)
-
-
 def annotate_prenatal_origin_and_lod(
     segments: Sequence[SegmentResult],
     *,
@@ -686,6 +589,12 @@ def annotate_prenatal_origin_and_lod(
 
     f_bio_seg = float(np.clip(f_act, 0.001, 0.60))
 
+    auto_contigs: frozenset[str] | None = (
+        frozenset(c for b in bins if b.branch == BRANCH_AUTOSOMAL for c in b.contigs)
+        if bins
+        else None
+    )
+
     def _prep_pair(
         pf_raw: Sequence[float] | NDArray[np.floating] | None,
         pm_raw: Sequence[float] | NDArray[np.floating] | None,
@@ -697,7 +606,13 @@ def annotate_prenatal_origin_and_lod(
         pm_v = _to_simplex(pm_raw, width, sizing_shift_bp=shift)
         if pf_v is None or pm_v is None:
             return None, None, None
-        return pf_v, pm_v, _neutral_autosomal_marginal(ps, segments, width)
+        return (
+            pf_v,
+            pm_v,
+            _neutral_autosomal_marginal(
+                ps, segments, width, autosomal_contigs=auto_contigs
+            ),
+        )
 
     pf24, pm24, p0_24 = _prep_pair(
         p_fetal_density,
@@ -849,18 +764,32 @@ def annotate_prenatal_origin_and_lod(
             frag_sr = float(np.sum(k_s[:_SHORT_FRAG_BAND_STOP]) / float(np.sum(k_s)))
             if not is_y and pf24 is not None and pm24 is not None:
                 c_f0_s, delta_s = float(f_base_cn), (1.0 if seg_gain else -1.0)
-                phi_fc = _fetal_share_phi(c_f0_s + delta_s, 2.0, f_bio_seg)
                 phi_mu = _fetal_share_phi(c_f0_s, 2.0 + delta_s, f_bio_seg)
-                frag_llr = anchored_dm_log_bf(
-                    k_s,
-                    p0_24,
-                    pf24,
-                    pm24,
-                    phi_num=phi_fc,
-                    phi_den=phi_mu,
-                    f_bio=f_bio_seg,
-                    alpha=af_eff,
+                cand_phis = _fetal_constitutional_phis(
+                    c_f0_s, delta_s, f_bio_seg, twin_min_ff
                 )
+                bfs = [
+                    anchored_dm_log_bf(
+                        k_s,
+                        p0_24,
+                        pf24,
+                        pm24,
+                        phi_num=phi_fc,
+                        phi_den=phi_mu,
+                        f_bio=f_bio_seg,
+                        alpha=af_eff,
+                    )
+                    for _, phi_fc in cand_phis
+                ]
+                if all(bf is not None for bf in bfs):
+                    bf_vals = [float(bf) for bf in bfs if bf is not None]
+                    frag_llr = (
+                        bf_vals[0]
+                        if len(bf_vals) == 1
+                        else float(
+                            scipy.special.logsumexp(bf_vals) - math.log(len(bf_vals))
+                        )
+                    )
 
         can_origin = (
             (has_fk or has_mk)

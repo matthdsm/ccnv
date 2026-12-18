@@ -483,6 +483,7 @@ def fit_100k_exogenous_expected(
     eff_map = map_100k
     has_a = bool(np.any(usable_glm & auto_excl_t13_18_21))
     x_base = usable_glm & chrx_mask
+    x_fallback_mask = x_base.copy()
     x_missing_cov = False
     if eff_gc is not None:
         g_arr = np.asarray(eff_gc, dtype=np.float64)
@@ -492,6 +493,8 @@ def fit_100k_exogenous_expected(
             eff_gc_q = None
         elif np.any(x_base) and not np.any(x_base & g_ok):
             x_missing_cov = True
+        else:
+            x_fallback_mask &= g_ok
     if eff_map is not None:
         m_arr = np.asarray(eff_map, dtype=np.float64)
         m_ok = np.isfinite(m_arr) & (m_arr >= float(min_mappability))
@@ -501,6 +504,8 @@ def fit_100k_exogenous_expected(
             x_base & np.isfinite(m_arr) & (m_arr >= 0.0)
         ):
             x_missing_cov = True
+        else:
+            x_fallback_mask &= m_ok
 
     _, c_ids = np.unique(norm_c, return_inverse=True)
     expected, active_cov, _ = fit_exogenous_expected_counts(
@@ -537,7 +542,7 @@ def fit_100k_exogenous_expected(
             continue
         ux_i = u_x & valid_i
         if use_x_exposure_fallback:
-            ux_fb = x_base & valid_c & (exposure_100k > 0.0)
+            ux_fb = x_fallback_mask & valid_c & (exposure_100k > 0.0)
             sum_exp_a = float(np.sum(exposure_100k[ua_i]))
             if np.any(ux_fb) and sum_exp_a > 0.0:
                 rate_a = sum_ea / sum_exp_a
@@ -726,14 +731,14 @@ def compute_chrx_dm_log_bf(
             k_24 = (
                 _masked_col_sum(bands, chrx_mask)
                 if (bands is not None and has_bins)
-                else None
+                else (
+                    _to_24_bands(frag_meta.hist_chrx)
+                    if (
+                        bands is None and frag_meta is not None and frag_meta.paired_end
+                    )
+                    else None
+                )
             )
-            if (
-                (k_24 is None or float(np.sum(k_24)) < 50.0)
-                and frag_meta is not None
-                and frag_meta.paired_end
-            ):
-                k_24 = _to_24_bands(frag_meta.hist_chrx)
             if k_24 is not None and k_24.size == NUM_FRAG_BANDS:
                 if bands is not None:
                     p0_24 = _valid_marginal(

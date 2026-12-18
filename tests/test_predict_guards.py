@@ -172,6 +172,29 @@ class TestPredictGuards(unittest.TestCase):
             ):
                 load_inputs(sample_path, ref_path, mode="germline")
 
+    def test_load_inputs_rejects_mode_mismatch_before_bam_extraction(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            bam_path = root / "sample.bam"
+            bam_path.write_bytes(b"")
+            ref_path = root / "prenatal_ref.ccnv"
+            write_reference_parquet(
+                _fisher_weighted_prenatal_reference_table(), ref_path
+            )
+            with (
+                patch(
+                    "ccnv.predict.extract_for_predict",
+                    side_effect=AssertionError("extract_for_predict must not run"),
+                ),
+                self.assertRaisesRegex(
+                    PredictError,
+                    "cannot run --mode germline against a 'prenatal' reference",
+                ),
+            ):
+                load_inputs(bam_path, ref_path, mode="germline")
+
     def test_preload_sample_track_overrides_loads_chrx_when_prenatal_ref_lacks_female_sex(
         self,
     ) -> None:

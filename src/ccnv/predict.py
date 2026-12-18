@@ -603,6 +603,13 @@ def load_inputs(
     except (OSError, pa.ArrowException, SchemaError, ExtractError, ValueError) as err:
         raise PredictError(f"failed to read reference {reference_path}: {err}") from err
 
+    if mode != ref_meta_obj.mode:
+        req_mode, ref_mode = str(mode), str(ref_meta_obj.mode)
+        raise PredictError(
+            f"cannot run --mode {req_mode} against a {ref_mode!r} reference; "
+            f"use --mode {ref_mode} or provide a {req_mode!r} reference"
+        )
+
     if sample_path.suffix.lower() in {".bam", ".cram"}:
         sample = extract_for_predict(
             sample_path,
@@ -623,13 +630,6 @@ def load_inputs(
             ValueError,
         ) as err:
             raise PredictError(f"failed to read sample {sample_path}: {err}") from err
-
-    if mode != ref_meta_obj.mode:
-        req_mode, ref_mode = str(mode), str(ref_meta_obj.mode)
-        raise PredictError(
-            f"cannot run --mode {req_mode} against a {ref_mode!r} reference; "
-            f"use --mode {ref_mode} or provide a {req_mode!r} reference"
-        )
 
     branch_vals = set(ref_meta_obj.branches)
     if BRANCH_AUTOSOMAL not in branch_vals:

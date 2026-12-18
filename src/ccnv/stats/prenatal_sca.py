@@ -287,7 +287,7 @@ def fuse_indirect_fetal_fraction(
         and math.isfinite(se)
         and se > 1e-9
     ]
-    if not active:
+    if not active or sum((b / se) ** 2 for _, _, b, se in active) <= 1e-12:
         return float(y_shrink), float(max(se_shrink, se_floor))
 
     f_mle, se_mle = fuse_active_fetal_fraction_student_t4(
@@ -659,18 +659,29 @@ def classify_twin_pregnancy(
         )
 
         if auto_channels:
+            ys = np.array([c[0] for c in auto_channels], dtype=np.float64)[:, None]
+            a_s = np.array([c[1] for c in auto_channels], dtype=np.float64)[:, None]
+            b_s = np.array([c[2] for c in auto_channels], dtype=np.float64)[:, None]
+            d_s = np.array([c[3] * c[3] for c in auto_channels], dtype=np.float64)[
+                :, None
+            ]
+            b_over_d = b_s / d_s
+            q_s = float(np.sum(b_s * b_over_d))
+            log_d_sum = float(np.sum(np.log(d_s)))
+            const_2pi = len(auto_channels) * math.log(2.0 * math.pi)
 
             def _eval_forward_ll(u_nodes: NDArray[np.float64]) -> NDArray[np.float64]:
                 f_tot_u = hat_fy / u_nodes
                 var_ftot_u = np.square(sig_y / u_nodes)
-                total = np.zeros_like(u_nodes, dtype=np.float64)
-                for y_i, a_i, b_i, sig_i in auto_channels:
-                    mu_u = a_i + b_i * f_tot_u
-                    var_u = sig_i * sig_i + (b_i * b_i) * var_ftot_u
-                    total += -0.5 * (
-                        np.log(2.0 * math.pi * var_u) + np.square(y_i - mu_u) / var_u
-                    )
-                return total
+                resid = ys - (a_s + b_s * f_tot_u[None, :])
+                shared_term = (
+                    var_ftot_u
+                    * np.square(np.sum(b_over_d * resid, axis=0))
+                    / (1.0 + var_ftot_u * q_s)
+                )
+                quad = np.sum(np.square(resid) / d_s, axis=0) - shared_term
+                logdet = log_d_sum + np.log1p(var_ftot_u * q_s)
+                return -0.5 * (const_2pi + logdet + quad)
 
             ll_mm = float(_eval_forward_ll(np.array([1.0], dtype=np.float64))[0])
             u_star = min(max(hat_fy / max(f_lik, 1e-6), _FM_U_MIN), _FM_U_MAX)

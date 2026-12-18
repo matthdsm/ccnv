@@ -634,7 +634,7 @@ def predict_prenatal(
     if twin_cls.gestation == "twin" and twin_cls.fetal_sexes == ("F", "M"):
         sca_2d, _, _, _ = _evaluate_sca_and_active_ff(
             "M",
-            float(ffy or 0.0),
+            ffy,
             ffy_se,
             ffx,
             None,

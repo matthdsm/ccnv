@@ -854,13 +854,27 @@ class TestMetadataContracts(unittest.TestCase):
             "ff_size_cal_sigma",
         ):
             stripped.pop(key)
+        stripped["ffa_std"] = 0.10
+        stripped["ffa_oof_r2"] = 0.5
+        stripped["ff_size_std"] = 0.045
         defaulted = PrenatalModelMetadata.from_dict(stripped)
         self.assertEqual(defaulted.ffa_cal_intercept, 0.0)
         self.assertEqual(defaulted.ffa_cal_slope, 1.0)
-        self.assertEqual(defaulted.ffa_cal_sigma, 0.02)
+        self.assertEqual(defaulted.ffa_cal_sigma, 0.10)
         self.assertEqual(defaulted.ff_size_cal_intercept, 0.0)
         self.assertEqual(defaulted.ff_size_cal_slope, 1.0)
-        self.assertEqual(defaulted.ff_size_cal_sigma, 0.018)
+        self.assertEqual(defaulted.ff_size_cal_sigma, 0.08)
+
+        stripped_ens = dict(stripped)
+        stripped_ens["ff_frag_weights"] = [0.05] * 35
+        stripped_ens["ff_frag_bias"] = -2.2
+        stripped_ens["ff_frag_feature_mean"] = [0.0] * 35
+        stripped_ens["ff_frag_feature_scale"] = [1.0] * 35
+        stripped_ens["ffa_oof_r2"] = -0.1
+        defaulted_ens = PrenatalModelMetadata.from_dict(stripped_ens)
+        self.assertEqual(defaulted_ens.ffa_cal_slope, 0.0)
+        self.assertEqual(defaulted_ens.ffa_cal_sigma, 0.10)
+        self.assertEqual(defaulted_ens.ff_size_cal_sigma, 0.045)
 
         zero_direct = make_prenatal_metadata(olm_weights=[0.0, 0.0], ffa_cal_slope=0.75)
         self.assertEqual(zero_direct.ffa_cal_slope, 0.0)
