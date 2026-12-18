@@ -844,7 +844,6 @@ class TestMetadataContracts(unittest.TestCase):
         self.assertEqual(PrenatalModelMetadata.from_dict(as_dict), meta)
         self.assertEqual(PrenatalModelMetadata.decode(meta.encode()), meta)
 
-        # Concrete defaults apply when optional calibration keys are absent from dict.
         stripped = dict(as_dict)
         for key in (
             "ffa_cal_intercept",
@@ -863,7 +862,6 @@ class TestMetadataContracts(unittest.TestCase):
         self.assertEqual(defaulted.ff_size_cal_slope, 1.0)
         self.assertEqual(defaulted.ff_size_cal_sigma, 0.018)
 
-        # Zero or empty olm_weights force ffa_cal_slope == 0.0, including via replace().
         zero_direct = make_prenatal_metadata(olm_weights=[0.0, 0.0], ffa_cal_slope=0.75)
         self.assertEqual(zero_direct.ffa_cal_slope, 0.0)
         empty_direct = make_prenatal_metadata(olm_weights=[], ffa_cal_slope=0.75)
@@ -871,8 +869,18 @@ class TestMetadataContracts(unittest.TestCase):
         replaced_zero = replace(meta, olm_weights=[0.0, 0.0])
         self.assertEqual(replaced_zero.ffa_cal_slope, 0.0)
         self.assertEqual(replaced_zero.ff_size_cal_slope, 0.64)
+        zero_frag = make_prenatal_metadata(
+            ff_frag_weights=[0.0] * 35,
+            ff_frag_bias=-2.2,
+            ff_frag_feature_mean=[0.0] * 35,
+            ff_frag_feature_scale=[1.0] * 35,
+            ff_size_cal_slope=0.82,
+        )
+        self.assertEqual(zero_frag.ff_size_cal_slope, 0.0)
+        self.assertEqual(
+            replace(zero_frag, ff_size_cal_slope=0.5).ff_size_cal_slope, 0.0
+        )
 
-        # Invalid calibration scalars raise ValueError; JSON nulls raise SchemaError.
         for bad_kwargs in (
             {"ffa_cal_intercept": float("nan")},
             {"ff_size_cal_intercept": float("inf")},

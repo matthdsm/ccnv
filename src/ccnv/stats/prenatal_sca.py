@@ -29,6 +29,7 @@ __all__ = [
     "classify_twin_pregnancy",
     "fuse_active_fetal_fraction_student_t4",
     "fuse_indirect_fetal_fraction",
+    "prepare_indirect_ff_channels",
 ]
 
 _SCA_RAY_DIRECTIONS: Final[dict[SCACall, tuple[float, float, float, float]]] = {
@@ -93,20 +94,7 @@ def _join_ff_sources(
     return sources[0] if sources else fallback
 
 
-def _is_active_indirect(
-    val: float | None, sigma: float, intercept: float, slope: float
-) -> bool:
-    return (
-        val is not None
-        and math.isfinite(val)
-        and math.isfinite(intercept)
-        and math.isfinite(slope)
-        and slope > 1e-6
-        and math.isfinite(sigma)
-    )
-
-
-def _prepare_indirect_fusion(
+def prepare_indirect_ff_channels(
     ffa: float | None,
     sigma_ffa: float,
     ffa_cal: tuple[float, float],
@@ -116,7 +104,6 @@ def _prepare_indirect_fusion(
     *,
     ffa_raw_se: float | None = None,
     size_raw_se: float | None = None,
-    include_raw: bool = True,
 ) -> tuple[
     list[tuple[float, float, float, float]],
     list[tuple[float, float]],
@@ -140,22 +127,21 @@ def _prepare_indirect_fusion(
         if val is None or not math.isfinite(val):
             continue
         y_val = float(val)
-        sig_val = max(float(sig), 1e-4) if math.isfinite(sig) else math.nan
+        sig_ok = math.isfinite(sig) and float(sig) > 1e-9
+        sig_val = max(float(sig), 1e-4) if sig_ok else math.nan
         se_raw = (
             float(raw_se)
             if (raw_se is not None and math.isfinite(raw_se) and raw_se > 1e-9)
             else sig_val
         )
-        if include_raw:
-            raw_all.append((y_val, se_raw))
-            raw_names.append(src)
+        raw_all.append((y_val, se_raw))
+        raw_names.append(src)
         a_val, b_val = float(a_raw), float(b_raw)
-        if _is_active_indirect(y_val, sig_val, a_val, b_val):
+        if sig_ok and math.isfinite(a_val) and math.isfinite(b_val) and b_val > 1e-6:
             active_channels.append((y_val, a_val, b_val, sig_val))
-            if include_raw:
-                active_raw.append((y_val, se_raw))
+            active_raw.append((y_val, se_raw))
             active_names.append(src)
-    raw_shrink = (active_raw if active_channels else raw_all) if include_raw else []
+    raw_shrink = active_raw if active_channels else raw_all
     return active_channels, raw_shrink, active_names, raw_names
 
 
@@ -376,21 +362,19 @@ def classify_sca_ray_4d(
     """Classify Sex Chromosome Aneuploidies via affine 4D erfc ray marginalization."""
     a_ffa, b_ffa = float(ffa_cal[0]), float(ffa_cal[1])
     a_size, b_size = float(size_cal[0]), float(size_cal[1])
-    indirect_channels, raw_shrink_preds, indirect_names, raw_names = (
-        _prepare_indirect_fusion(
-            ffa,
-            sigma_ffa,
-            ffa_cal,
-            ff_size,
-            sigma_size,
-            size_cal,
-            ffa_raw_se=ffa_raw_se,
-            size_raw_se=size_raw_se,
-        )
+    _, raw_shrink_preds, indirect_names, raw_names = prepare_indirect_ff_channels(
+        ffa,
+        sigma_ffa,
+        ffa_cal,
+        ff_size,
+        sigma_size,
+        size_cal,
+        ffa_raw_se=ffa_raw_se,
+        size_raw_se=size_raw_se,
     )
     ffa_active = "FFA" in indirect_names
     size_active = "FF_SIZE" in indirect_names
-    has_sample_auto = bool(indirect_channels)
+    has_sample_auto = bool(indirect_names)
 
     sig_x = max(float(sigma_x), 1e-4)
     sig_y = max(float(sigma_ffy), 1e-4)
@@ -552,36 +536,20 @@ def classify_twin_pregnancy(
     size_cal: tuple[float, float] = (0.0, 1.0),
     ffa_raw_se: float | None = None,
     size_raw_se: float | None = None,
-    f_auto_fused: tuple[float, float] | None = None,
 ) -> TwinClassification:
     """Classify twin gestation and fetal sex pair (FF, FM, MM) via GL16 stoichiometry."""
-    auto_channels: list[tuple[float, float, float, float]] = []
-    raw_shrink: list[tuple[float, float]] = []
-    auto_srcs: list[ActiveFFSource] = []
-    if f_auto_fused is None or fetal_sex != "F":
-        auto_channels, raw_shrink, auto_srcs, _ = _prepare_indirect_fusion(
-            ffa,
-            sigma_ffa,
-            ffa_cal,
-            ff_size,
-            sigma_size,
-            size_cal,
-            ffa_raw_se=ffa_raw_se,
-            size_raw_se=size_raw_se,
-            include_raw=(f_auto_fused is None),
-        )
-        has_sample_auto = bool(auto_channels)
-    else:
-        has_sample_auto = _is_active_indirect(
-            ffa, sigma_ffa, float(ffa_cal[0]), float(ffa_cal[1])
-        ) or _is_active_indirect(
-            ff_size, sigma_size, float(size_cal[0]), float(size_cal[1])
-        )
-
-    if (has_sample_auto or fetal_sex == "F") and f_auto_fused is not None:
-        f_auto = max(0.0, float(f_auto_fused[0]))
-        sigma_auto = max(float(f_auto_fused[1]), 0.005)
-    elif has_sample_auto or (fetal_sex == "F" and raw_shrink):
+    auto_channels, raw_shrink, auto_srcs, _ = prepare_indirect_ff_channels(
+        ffa,
+        sigma_ffa,
+        ffa_cal,
+        ff_size,
+        sigma_size,
+        size_cal,
+        ffa_raw_se=ffa_raw_se,
+        size_raw_se=size_raw_se,
+    )
+    has_sample_auto = bool(auto_channels)
+    if has_sample_auto or (fetal_sex == "F" and raw_shrink):
         f_auto, raw_sigma_auto = fuse_indirect_fetal_fraction(auto_channels, raw_shrink)
         sigma_auto = max(float(raw_sigma_auto), 0.005)
     else:
@@ -685,36 +653,48 @@ def classify_twin_pregnancy(
         else:
             f_lik = f_auto
             sig_lik = sigma_auto
-        sig_tot = math.hypot(sig_y, sig_lik)
         z_x_fm = (float(delta_x) + 0.5 * hat_fy) / math.hypot(sig_x, 0.5 * sig_y)
         x_concordant = bool(
             abs(z_x_fm) <= 3.5 and float(delta_x) <= -0.15 * hat_fy + 2.0 * sig_x
         )
 
-        ll_mm = float(scipy.stats.norm.logpdf(hat_fy - f_lik, loc=0.0, scale=sig_tot))
+        if auto_channels:
 
-        def _eval_fm_ll(u_nodes: NDArray[np.float64]) -> NDArray[np.float64]:
-            var_u = sig_y * sig_y + np.square(u_nodes) * (sig_lik * sig_lik)
-            resid_u = hat_fy - u_nodes * f_lik
-            return np.asarray(
-                -0.5 * (np.log(2.0 * math.pi * var_u) + np.square(resid_u) / var_u),
-                dtype=np.float64,
+            def _eval_forward_ll(u_nodes: NDArray[np.float64]) -> NDArray[np.float64]:
+                f_tot_u = hat_fy / u_nodes
+                var_ftot_u = np.square(sig_y / u_nodes)
+                total = np.zeros_like(u_nodes, dtype=np.float64)
+                for y_i, a_i, b_i, sig_i in auto_channels:
+                    mu_u = a_i + b_i * f_tot_u
+                    var_u = sig_i * sig_i + (b_i * b_i) * var_ftot_u
+                    total += -0.5 * (
+                        np.log(2.0 * math.pi * var_u) + np.square(y_i - mu_u) / var_u
+                    )
+                return total
+
+            ll_mm = float(_eval_forward_ll(np.array([1.0], dtype=np.float64))[0])
+            u_star = min(max(hat_fy / max(f_lik, 1e-6), _FM_U_MIN), _FM_U_MAX)
+            sig_u = math.sqrt(sig_y * sig_y + (u_star * sig_lik) ** 2) / max(
+                f_lik, 1e-6
             )
+            ll_fm, _, _ = integrate_bounded_loglik_gl16(
+                _eval_forward_ll,
+                _FM_U_MIN,
+                _FM_U_MAX,
+                mode_hint=u_star,
+                peak_half_width=max(8.0 * sig_u, 1e-3),
+            )
+        else:
+            ll_mm, ll_fm = 0.0, 0.0
 
-        u_star = min(max(hat_fy / max(f_lik, 1e-6), _FM_U_MIN), _FM_U_MAX)
-        sig_u = math.sqrt(sig_y * sig_y + (u_star * sig_lik) ** 2) / max(f_lik, 1e-6)
-        ll_fm, _, _ = integrate_bounded_loglik_gl16(
-            _eval_fm_ll,
-            _FM_U_MIN,
-            _FM_U_MAX,
-            mode_hint=u_star,
-            peak_half_width=max(8.0 * sig_u, 1e-3),
-        )
-
+        d_ll = ll_fm - ll_mm
         if has_male_meas and (is_twin or x_concordant):
-            p_fm_cond = float(
-                scipy.special.expit(ll_fm - ll_mm + math.log(0.55 / 0.45))
-            )
+            if not has_sample_auto:
+                p_fm_cond = 0.49
+            elif d_ll > 0.0:
+                p_fm_cond = float(scipy.special.expit(d_ll + math.log(0.55 / 0.45)))
+            else:
+                p_fm_cond = float(scipy.special.expit(d_ll))
         elif not has_male_meas:
             p_fm_cond = 0.49
         else:
@@ -725,12 +705,17 @@ def classify_twin_pregnancy(
             "FM": (1.0 - p_ff) * p_fm_cond,
             "MM": (1.0 - p_ff) * (1.0 - p_fm_cond),
         }
-        call = "FM" if p_fm_cond >= 0.50 else "MM"
+        call = "FM" if p_fm_cond > 0.50 else "MM"
         sexes = ("F", "M") if call == "FM" else ("M", "M")
 
         p_fm_auto = (
-            float(scipy.special.expit(ll_fm - ll_mm + _FM_PRIOR_LOG_ODDS))
-            if (has_male_meas and x_concordant and _FM_U_MIN * f_lik <= hat_fy < f_lik)
+            float(scipy.special.expit(d_ll + _FM_PRIOR_LOG_ODDS))
+            if (
+                has_sample_auto
+                and has_male_meas
+                and x_concordant
+                and _FM_U_MIN * f_lik <= hat_fy < f_lik
+            )
             else 0.0
         )
         twin_prob = 1.0 if is_twin else float(np.clip(p_fm_auto, 1e-4, 0.999))
@@ -742,7 +727,7 @@ def classify_twin_pregnancy(
                 out_se = sigma_auto
                 out_src = _join_ff_sources(auto_srcs, fallback=active_ff_source)
             m_ff = hat_fy
-            f_ff = max(0.0, (out_act_ff if is_twin else f_auto) - hat_fy)
+            f_ff = max(0.0, (out_act_ff if is_twin else max(f_auto, f_lik)) - hat_fy)
             conf = (
                 float(np.clip(posteriors["FM"], 0.50, 0.999))
                 if is_twin

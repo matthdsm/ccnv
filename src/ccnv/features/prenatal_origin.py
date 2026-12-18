@@ -48,6 +48,9 @@ _T4_LOG_NORM: Final[float] = float(
     - scipy.special.gammaln(2.0)
     - 0.5 * math.log(4.0 * math.pi)
 )
+_F64 = NDArray[np.float64]
+_OptF64 = _F64 | None
+_DmSpec = tuple[_OptF64, _OptF64, _OptF64, _OptF64, float]
 _LARGE_SPAN_BP: Final[int] = 10_000_000
 _CHAOS_MIN_AUTOSOMES: Final[int] = 3
 _CHAOS_AUTOSOME_MIN_BP: Final[int] = 10_000_000
@@ -174,8 +177,14 @@ def _clip_phi(num: float, den: float) -> float:
     return min(max(num / max(den, 1e-6), 1e-6), 1.0 - 1e-6)
 
 
+def _fetal_share_phi(c_f: float, c_m: float, f_bio: float) -> float:
+    cf_n = max(c_f, 0.0) * f_bio
+    return _clip_phi(cf_n, max(c_m, 0.0) * (1.0 - f_bio) + cf_n)
+
+
 def _norm_simplex(vec: Sequence[float] | NDArray[np.floating]) -> NDArray[np.float64]:
-    arr = np.maximum(np.asarray(vec, dtype=np.float64).ravel(), 0.0)
+    raw = np.asarray(vec, dtype=np.float64).ravel()
+    arr = np.where(np.isfinite(raw), np.maximum(raw, 0.0), 0.0)
     total = float(np.sum(arr))
     if total > 0.0:
         arr = arr / total
@@ -190,11 +199,6 @@ def collapse_hist_to_24_bands(
     if abs(sizing_shift_bp) >= 1e-6:
         arr = align_histogram(arr, -float(sizing_shift_bp))
     return np.add.reduceat(arr[: int(_BAND_OFFSETS[-1])], _BAND_OFFSETS[:-1])
-
-
-_F64 = NDArray[np.float64]
-_OptF64 = _F64 | None
-_DmSpec = tuple[_OptF64, _OptF64, _OptF64, _OptF64, float]
 
 
 def _raking_ratio(
@@ -242,7 +246,10 @@ def anchored_dm_log_bf(
 ) -> float | None:
     """Evaluate autosomal-anchored Dirichlet-Multinomial log-Bayes factor (phi_num vs phi_den)."""
     k = np.asarray(k_counts, dtype=np.float64).ravel()
-    if float(np.sum(k)) < max(float(min_reads), 1e-9):
+    if not np.all(np.isfinite(k)):
+        return None
+    total = float(np.sum(k))
+    if not math.isfinite(total) or total < max(float(min_reads), 1e-9):
         return None
     a_val = max(float(alpha), 1.0)
     pf, pm = _norm_simplex(p_fetal), _norm_simplex(p_maternal)
@@ -305,13 +312,15 @@ class _DmEvidence:
 
     def __init__(self, specs: Sequence[_DmSpec], f_bio: float = 0.05) -> None:
         built: list[tuple[_F64, _F64, _F64, _OptF64, float, float]] = []
-        for idx, (k, p_f, p_m, p_0, alpha) in enumerate(specs):
-            if k is None or p_f is None or p_m is None or float(np.sum(k)) <= 0.0:
+        for k, p_f, p_m, p_0, alpha in specs:
+            if k is None or p_f is None or p_m is None:
+                continue
+            if not np.all(np.isfinite(k)) or float(np.sum(k)) <= 0.0:
                 continue
             pf, pm = _norm_simplex(p_f), _norm_simplex(p_m)
-            w = 0.5 if (idx and built) else 1.0
+            r_ratio = _raking_ratio(p_0, pf, pm, f_bio)
             built.append(
-                (k, pf, pm, _raking_ratio(p_0, pf, pm, f_bio), float(alpha), w)
+                (k, pf, pm, r_ratio, max(float(alpha), 1.0), 0.5 if built else 1.0)
             )
         self._channels = tuple(built)
 
@@ -461,16 +470,16 @@ def classify_segment_origin_5state(
     ll_cpm, m_cpm, v_cpm = _mos((2.0 / b0) * f_dep, is_fetal=True, se_slope=df_d * f_se)
     ll_cpm -= twin_occ
 
-    phi_mu = _clip_phi(c_f0 * f_bio, (2.0 + delta) * (1.0 - f_bio) + c_f0 * f_bio)
+    phi_mu = _fetal_share_phi(c_f0, 2.0 + delta, f_bio)
     r_mu = 1.0 + (delta * (1.0 - f_dep)) / b0
     ll_mu = _t4_ll(r_obs, r_mu, sigma_r, dm_d * f_se) + dm.ll(phi_mu)
 
     se_mfi = (abs(2.0 - c_f0) / (b0 * b0)) * f_se
-    if fetal_baseline_cn == 2:
-        phi_mfi = f_bio
-    else:
-        cf_m = max(c_f0 + delta, 0.0)
-        phi_mfi = _clip_phi(cf_m * f_bio, (2.0 + delta) * (1.0 - f_bio) + cf_m * f_bio)
+    phi_mfi = (
+        f_bio
+        if fetal_baseline_cn == 2
+        else _fetal_share_phi(c_f0 + delta, 2.0 + delta, f_bio)
+    )
     ll_mfi = _t4_ll(r_obs, 1.0 + delta / b0, sigma_r, se_mfi) + dm.ll(phi_mfi)
 
     ll_mm, m_mat, v_mat = _mos(
@@ -840,14 +849,8 @@ def annotate_prenatal_origin_and_lod(
             frag_sr = float(np.sum(k_s[:_SHORT_FRAG_BAND_STOP]) / float(np.sum(k_s)))
             if not is_y and pf24 is not None and pm24 is not None:
                 c_f0_s, delta_s = float(f_base_cn), (1.0 if seg_gain else -1.0)
-                cf_fc = max(c_f0_s + delta_s, 0.0)
-                phi_fc = _clip_phi(
-                    cf_fc * f_bio_seg, 2.0 * (1.0 - f_bio_seg) + cf_fc * f_bio_seg
-                )
-                phi_mu = _clip_phi(
-                    c_f0_s * f_bio_seg,
-                    (2.0 + delta_s) * (1.0 - f_bio_seg) + c_f0_s * f_bio_seg,
-                )
+                phi_fc = _fetal_share_phi(c_f0_s + delta_s, 2.0, f_bio_seg)
+                phi_mu = _fetal_share_phi(c_f0_s, 2.0 + delta_s, f_bio_seg)
                 frag_llr = anchored_dm_log_bf(
                     k_s,
                     p0_24,

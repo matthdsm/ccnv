@@ -698,6 +698,7 @@ class TestStatsPackageExports(unittest.TestCase):
             "pca_irlba_numpy",
             "predict_ff_fragmentomics",
             "predict_ff_kl_deconvolution",
+            "prepare_indirect_ff_channels",
             "project_huber_pca_wave",
             "reconstruct_whitened_pca_expected",
             "segment_and_score_genome",

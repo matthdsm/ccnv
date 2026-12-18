@@ -189,7 +189,7 @@ flowchart LR
     L_IN --> EX_FP["extract.extract_for_predict"]
     L_IN --> REB_SB["rebinning.rebin_sample_buffers"]
     R_PRD --> PR_INF["prenatal.predict_prenatal"]
-    PR_INF --> PM_SCA["prenatal_sca.classify_sca_ray_4d / prenatal_sca.classify_twin_pregnancy / prenatal_sca.fuse_active_fetal_fraction_student_t4 / prenatal_sca.fuse_indirect_fetal_fraction"]
+    PR_INF --> PM_SCA["prenatal_sca.classify_sca_ray_4d / prenatal_sca.classify_twin_pregnancy / prenatal_sca.fuse_active_fetal_fraction_student_t4 / prenatal_sca.fuse_indirect_fetal_fraction / prenatal_sca.prepare_indirect_ff_channels"]
     PR_INF --> PM_EFF["prenatal_math.evaluate_poisson_msy_ffy"]
     PR_INF --> FG_KL["stats.fragmentomics.predict_ff_kl_deconvolution / stats.fragmentomics.predict_ff_fragmentomics"]
     PR_INF --> PG_5K["prenatal_grid.prepare_5k_msy_sample / prenatal_grid.compute_5k_msy_exposure"]

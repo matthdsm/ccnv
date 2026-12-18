@@ -451,6 +451,8 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
             0.15, 0.008, 0.20, 0.008, 0.08, 0.015, 0.08, 0.015
         )
         self.assertEqual(res_disc.call, "DISCORDANT_MIXED")
+        self.assertAlmostEqual(res_disc.active_ff, 0.08, places=4)
+        self.assertEqual(res_disc.active_ff_source, "FUSED")
 
     def test_student_t4_fusion_robust_against_single_modality_corruption(self) -> None:
         estimates = [0.08, 0.082, 0.079, 0.350]
@@ -637,7 +639,7 @@ class TestTwinStoichiometryAndForwardCalibration(unittest.TestCase):
         yfrac_thresh = 0.000043
         ffa_cal = (0.100, 0.02)
         sigma_ffa_eff = 0.005
-        sigma_size = 0.0247
+        sigma_size = 0.018
         sigma_ffy = 0.0050
         sigma_x = 0.5 * 0.009393 / 0.398684
 

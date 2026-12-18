@@ -19,6 +19,8 @@ from ccnv.stats.prenatal_sca import (
     classify_sca_ray_4d,
     classify_twin_pregnancy,
     fuse_active_fetal_fraction_student_t4,
+    fuse_indirect_fetal_fraction,
+    prepare_indirect_ff_channels,
 )
 from ccnv.stats.regression import mad_scale
 
@@ -37,6 +39,8 @@ __all__ = [
     "fit_msy_sex_mixture",
     "fit_poisson_msy_ffy",
     "fuse_active_fetal_fraction_student_t4",
+    "fuse_indirect_fetal_fraction",
+    "prepare_indirect_ff_channels",
 ]
 
 
@@ -90,14 +94,18 @@ def fit_forward_ff_calibration(
     valid = np.isfinite(y) & np.isfinite(f)
     n = int(np.count_nonzero(valid))
     if n == 0:
-        return ForwardFFCalibration(0.0, 0.0, 0.25)
+        return ForwardFFCalibration(0.0, 0.0, max(0.25, sigma_floor))
 
     y_valid = y[valid]
     f_valid = f[valid]
     var_f = float(np.var(f_valid))
     std_y = float(np.std(y_valid))
     if n < 5 or var_f <= 1e-8 or std_y <= 1e-12:
-        scale = max(mad_scale(y_valid), std_y, sigma_floor) if n >= 2 else 0.25
+        scale = (
+            max(mad_scale(y_valid), std_y, sigma_floor)
+            if n >= 2
+            else max(0.25, sigma_floor)
+        )
         return ForwardFFCalibration(float(np.median(y_valid)), 0.0, scale)
 
     f_mean = float(np.mean(f_valid))

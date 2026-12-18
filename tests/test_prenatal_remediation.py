@@ -571,7 +571,6 @@ class TestPrenatalRemediation(unittest.TestCase):
             alpha_dm_motif=5_000.0,
         )
 
-        # 5 kb reference (BRANCH_AUTOSOMAL + BRANCH_FEMALE_SEX)
         ref_5k = make_reference_table(
             branches=[BRANCH_AUTOSOMAL] * n_a + [BRANCH_FEMALE_SEX] * n_x,
             contigs=c_list,
@@ -687,7 +686,6 @@ class TestPrenatalRemediation(unittest.TestCase):
             self.fail("expected histogram fallback chrX DM log-BF")
         self.assertGreater(bf_hist_xo, 5.0)
 
-        # Low f_auto guard
         self.assertIsNone(
             compute_chrx_dm_log_bf(bufs_xo, ref_5k, pm, roles, ovr, 0.5, f_auto=0.002)
         )
@@ -881,6 +879,98 @@ class TestPrenatalRemediation(unittest.TestCase):
         )
         self.assertAlmostEqual(f_anchor, 0.14, places=6)
         self.assertAlmostEqual(se_anchor, 0.01, places=6)
+
+    def test_twin_forward_likelihood_prevents_weak_slope_mm_flip_and_guards_edge_inputs(
+        self,
+    ) -> None:
+        from ccnv.features.prenatal_chrx import _ref_branch_unmasked_mask
+        from ccnv.features.prenatal_origin import anchored_dm_log_bf
+        from ccnv.stats.prenatal_math import fit_forward_ff_calibration
+
+        for slope in (0.0, 1e-5, 0.05, 0.15, 0.5, 1.0):
+            res_mm = classify_twin_pregnancy(
+                fetal_sex="M",
+                chry_score=2e-4,
+                yfrac_threshold=4e-5,
+                ffy=0.10,
+                sigma_ffy=0.008,
+                delta_x=-0.05,
+                sigma_x=0.008,
+                ffa=0.08 + slope * 0.10,
+                sigma_ffa=0.02,
+                ff_size=None,
+                sigma_size=0.02,
+                active_ff=0.10,
+                active_ff_se=0.008,
+                active_ff_source="FFY",
+                twins=True,
+                ffa_cal=(0.08, slope),
+            )
+            self.assertEqual(res_mm.twin.call, "MM", msg=f"slope={slope}")
+            self.assertEqual(res_mm.fetal_sexes, ("M", "M"))
+            self.assertEqual(res_mm.female_ff, 0.0)
+
+        below_mm = classify_twin_pregnancy(
+            fetal_sex="M",
+            chry_score=2e-4,
+            yfrac_threshold=4e-5,
+            ffy=0.20,
+            sigma_ffy=0.008,
+            delta_x=-0.10,
+            sigma_x=0.008,
+            ffa=0.08,
+            sigma_ffa=0.02,
+            ff_size=None,
+            sigma_size=0.02,
+            active_ff=0.20,
+            active_ff_se=0.008,
+            active_ff_source="FFY",
+            twins=True,
+            ffa_cal=(0.08, 0.15),
+        )
+        self.assertEqual(below_mm.twin.call, "MM")
+
+        self.assertAlmostEqual(
+            fit_forward_ff_calibration([], [], min_sigma=0.40).sigma, 0.40, places=6
+        )
+        self.assertAlmostEqual(
+            fit_forward_ff_calibration([0.1], [0.1], min_sigma=0.40).sigma,
+            0.40,
+            places=6,
+        )
+        p_f, p_m = _build_24band_densities()
+        k_nan = np.full(24, 100.0, dtype=np.float64)
+        k_nan[0] = math.nan
+        self.assertIsNone(
+            anchored_dm_log_bf(
+                k_nan, p_m, p_f, p_m, phi_num=0.1, phi_den=0.2, f_bio=0.1, alpha=100.0
+            )
+        )
+
+        # Coarse 20 kb sample bin over four 5 kb ref bins: 1st unmasked, 3 masked -> masked (<50%)
+        ref_fine = make_reference_table(
+            branches=[BRANCH_AUTOSOMAL] * 4,
+            contigs=["chr1"] * 4,
+            starts=[0, 5_000, 10_000, 15_000],
+            ends=[5_000, 10_000, 15_000, 20_000],
+            contig_lengths={"chr1": 20_000},
+            masked=[False, True, True, True],
+            pca_mean=[1.0] * 4,
+            pca_loadings=[[0.0]] * 4,
+            mean_distance=[1.0] * 4,
+            null_mean=[0.0] * 4,
+            bio_dispersion=[0.01] * 4,
+        )
+        s_grid = (
+            ["chr1"],
+            np.array([0], dtype=np.int64),
+            np.array([20_000], dtype=np.int64),
+        )
+        ref_ok, any_hit = _ref_branch_unmasked_mask(
+            s_grid, ref_fine, np.array([True], dtype=np.bool_)
+        )
+        self.assertTrue(any_hit)
+        self.assertFalse(bool(ref_ok[0]))
 
 
 if __name__ == "__main__":

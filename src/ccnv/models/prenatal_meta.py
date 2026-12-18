@@ -221,6 +221,10 @@ class PrenatalModelMetadata:
                 raise ValueError(f"{attr} must be positive, got {sigma_val!r}")
         if not any(abs(w) > 1e-12 for w in self.olm_weights):
             object.__setattr__(self, "ffa_cal_slope", 0.0)
+        if self.ff_frag_weights is not None and not any(
+            abs(w) > 1e-12 for w in self.ff_frag_weights
+        ):
+            object.__setattr__(self, "ff_size_cal_slope", 0.0)
 
     def to_dict(self) -> dict[str, object]:
         """Convert metadata container to a JSON-serializable dictionary."""

@@ -245,8 +245,7 @@ class TestReferenceQCVerdictEscalation(unittest.TestCase):
     def test_prenatal_ref_qc_calibration_observability_and_missing_female_warn(
         self,
     ) -> None:
-        base_pm = replace(
-            make_prenatal_metadata(),
+        base_pm = make_prenatal_metadata(
             ffa_cal_intercept=0.012,
             ffa_cal_slope=0.35,
             ffa_cal_sigma=0.025,
@@ -258,7 +257,6 @@ class TestReferenceQCVerdictEscalation(unittest.TestCase):
         def _eval(
             *,
             include_female: bool = True,
-            sex_contigs: list[str] | None = None,
             pm: M.PrenatalModelMetadata = base_pm,
         ) -> M.ReferenceQCOutputs:
             branches = (
@@ -321,9 +319,7 @@ class TestReferenceQCVerdictEscalation(unittest.TestCase):
                     "mode": "prenatal",
                     "branches": branch_names,
                     "autosomal_contigs": ["chr1", "chr2"],
-                    "sex_contigs": (
-                        sex_contigs if sex_contigs is not None else ["chrX", "chrY"]
-                    ),
+                    "sex_contigs": ["chrX", "chrY"],
                     "sex_signal_contig": "chrY",
                     "sex_source": "prenatal_model",
                     "pca_components": 1,
@@ -349,7 +345,7 @@ class TestReferenceQCVerdictEscalation(unittest.TestCase):
         self.assertAlmostEqual(float(p_qc["ff_size_cal_slope"]), 0.78)
         self.assertAlmostEqual(float(p_qc["ff_size_cal_sigma"]), 0.019)
 
-        no_fem = _eval(include_female=False, sex_contigs=["chrX", "chrY"])
+        no_fem = _eval(include_female=False)
         self.assertEqual(no_fem.overall_verdict, "WARN")
         self.assertIn(
             "female_sex", " ".join(str(m) for m in no_fem.data.get("messages", []))

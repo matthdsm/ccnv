@@ -74,10 +74,10 @@ from ccnv.stats.prenatal_math import (
     evaluate_poisson_msy_ffy,
 )
 from ccnv.stats.prenatal_sca import (
-    _prepare_indirect_fusion,
     classify_sca_ray_4d,
     classify_twin_pregnancy,
     fuse_indirect_fetal_fraction,
+    prepare_indirect_ff_channels,
 )
 
 _REQUIRED_CHRY_REF_COLUMNS: Final[frozenset[str]] = frozenset(
@@ -566,20 +566,6 @@ def predict_prenatal(
     size_cal = (float(pm.ff_size_cal_intercept), float(pm.ff_size_cal_slope))
     ffa_raw_se = max(float(pm.ffa_std), sigma_ffa_val)
     size_raw_se = max(float(pm.ff_size_std), sigma_size_val)
-    auto_channels, raw_shrink_preds, _, _ = _prepare_indirect_fusion(
-        ffa,
-        sigma_ffa_val,
-        ffa_cal,
-        ff_size,
-        sigma_size_val,
-        size_cal,
-        ffa_raw_se=ffa_raw_se,
-        size_raw_se=size_raw_se,
-    )
-    f_auto, sigma_auto = fuse_indirect_fetal_fraction(auto_channels, raw_shrink_preds)
-    chrx_dm_log_bf = compute_chrx_dm_log_bf(
-        bufs, rt, pm, roles, ovr, min_mappability, f_auto=f_auto
-    )
 
     sca_res, active_ff, active_ff_se, active_ff_source = _evaluate_sca_and_active_ff(
         fetal_sex,
@@ -590,9 +576,40 @@ def predict_prenatal(
         chrx_ratio,
         pm,
         ff_size=ff_size,
-        chrx_dm_log_bf=chrx_dm_log_bf,
+        chrx_dm_log_bf=None,
         channels=ch,
     )
+    if sca_res.call == "XO":
+        auto_channels, raw_shrink_preds, _, _ = prepare_indirect_ff_channels(
+            ffa,
+            sigma_ffa_val,
+            ffa_cal,
+            ff_size,
+            sigma_size_val,
+            size_cal,
+            ffa_raw_se=ffa_raw_se,
+            size_raw_se=size_raw_se,
+        )
+        if auto_channels:
+            f_auto, _ = fuse_indirect_fetal_fraction(auto_channels, raw_shrink_preds)
+            chrx_dm_log_bf = compute_chrx_dm_log_bf(
+                bufs, rt, pm, roles, ovr, min_mappability, f_auto=f_auto
+            )
+            if chrx_dm_log_bf is not None:
+                sca_res, active_ff, active_ff_se, active_ff_source = (
+                    _evaluate_sca_and_active_ff(
+                        fetal_sex,
+                        ffy,
+                        ffy_se,
+                        ffx,
+                        ffa,
+                        chrx_ratio,
+                        pm,
+                        ff_size=ff_size,
+                        chrx_dm_log_bf=chrx_dm_log_bf,
+                        channels=ch,
+                    )
+                )
     twin_cls = classify_twin_pregnancy(
         fetal_sex=fetal_sex,
         chry_score=chry_score,
@@ -613,7 +630,6 @@ def predict_prenatal(
         size_cal=size_cal,
         ffa_raw_se=ffa_raw_se,
         size_raw_se=size_raw_se,
-        f_auto_fused=(f_auto, sigma_auto),
     )
     if twin_cls.gestation == "twin" and twin_cls.fetal_sexes == ("F", "M"):
         sca_2d, _, _, _ = _evaluate_sca_and_active_ff(
@@ -624,7 +640,7 @@ def predict_prenatal(
             None,
             chrx_ratio,
             pm,
-            chrx_dm_log_bf=chrx_dm_log_bf,
+            chrx_dm_log_bf=None,
         )
         sca_res = replace(
             sca_res,

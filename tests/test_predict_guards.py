@@ -172,6 +172,45 @@ class TestPredictGuards(unittest.TestCase):
             ):
                 load_inputs(sample_path, ref_path, mode="germline")
 
+    def test_preload_sample_track_overrides_loads_chrx_when_prenatal_ref_lacks_female_sex(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        import numpy as np
+        from helpers import make_sample_buffers
+
+        from ccnv.predict import _preload_sample_track_overrides
+
+        sample = make_sample_buffers(
+            {"chr1": 200_000, "chrX": 200_000, "chrY": 200_000},
+            100_000,
+            [100, 100, 100, 100, 5, 5],
+        )
+        ref_tbl = _fisher_weighted_prenatal_reference_table()
+        seen_contigs: list[str] = []
+
+        def _fake_map(
+            _path: Path, contigs: list[str], _s: object, _e: object
+        ) -> np.ndarray:
+            seen_contigs.extend(contigs)
+            return np.full(len(contigs), 0.95, dtype=np.float64)
+
+        with patch("ccnv.predict.load_mappability_track", side_effect=_fake_map):
+            _, _, _, s_map = _preload_sample_track_overrides(
+                sample,
+                ref_tbl,
+                (BRANCH_AUTOSOMAL,),
+                gc_path=None,
+                mappability_path=Path("dummy.bw"),
+                mode="prenatal",
+                extra_contigs=("chrX", "chrY"),
+            )
+        self.assertIn("chrX", seen_contigs)
+        if s_map is None:
+            self.fail("expected mappability override array")
+        self.assertTrue(bool(np.allclose(s_map[2:4], 0.95)))
+
 
 if __name__ == "__main__":
     unittest.main()

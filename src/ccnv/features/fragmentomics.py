@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import pyarrow as pa
+import scipy.special
 from numpy.typing import NDArray
 from sklearn.model_selection import KFold
 
@@ -30,7 +31,10 @@ from ccnv.stats.fragmentomics import (
     fit_ff_fragmentomics_ensemble,
     predict_ff_fragmentomics,
 )
-from ccnv.stats.prenatal_math import fit_forward_ff_calibration
+from ccnv.stats.prenatal_math import (
+    ForwardFFCalibration,
+    fit_forward_ff_calibration,
+)
 from ccnv.stats.regression import fit_logit_linear_ensemble
 
 __all__ = [
@@ -179,6 +183,7 @@ def fit_cohort_fragmentomics_model(
         x_finite,
         targets_clean[v_idx],
         seed=seed,
+        compute_oof=False,
     )
 
     y_cv = np.clip(targets_clean[v_idx], 0.005, 0.85)
@@ -229,6 +234,12 @@ def fit_cohort_fragmentomics_model(
 
     ff_size_std = max(float(np.sqrt(np.mean(np.square(oof_pred - y_cv)))), 0.015)
     cal = fit_forward_ff_calibration(oof_pred, y_cv, min_sigma=0.005)
+    if not np.any(np.abs(ens.weights) > 1e-12):
+        cal = ForwardFFCalibration(
+            float(np.clip(scipy.special.expit(ens.intercept), 0.005, 0.50)),
+            0.0,
+            cal.sigma,
+        )
     return CohortFragmentomicsFit(
         p_fetal_density=p_fet_list,
         p_maternal_density=p_mat_list,

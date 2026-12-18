@@ -534,7 +534,6 @@ class TestPrenatalTraining(unittest.TestCase):
             "chr2": 1_500_000,
             "chrX": 1_000_000,
         }
-        # Build a 5 kb reference table with BRANCH_AUTOSOMAL only (no BRANCH_FEMALE_SEX)
         ref_branches: list[str] = []
         ref_contigs: list[str] = []
         ref_starts: list[int] = []
@@ -575,8 +574,6 @@ class TestPrenatalTraining(unittest.TestCase):
         u100, gc100, gcq100, map100 = coarsen_covariates_to_100k(
             c100, s100, e100, reference_table=ref_tbl
         )
-        self.assertIsNotNone(gc100)
-        self.assertIsNotNone(map100)
         if gc100 is None or map100 is None:
             self.fail("expected autosomal GC and mappability tracks")
         c100_arr = np.asarray(c100, dtype=str)

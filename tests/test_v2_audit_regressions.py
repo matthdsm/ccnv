@@ -206,7 +206,7 @@ class TestV2AuditRegressions(unittest.TestCase):
         counts = np.concatenate(
             [
                 np.full(40, 1_000, dtype=np.uint32),
-                np.full(40, 943, dtype=np.uint32),
+                np.full(40, 945, dtype=np.uint32),
                 np.full(10, 40, dtype=np.uint32),
             ]
         )

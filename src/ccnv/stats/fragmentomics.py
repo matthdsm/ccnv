@@ -693,6 +693,7 @@ def fit_ff_fragmentomics_ensemble(
     ff_targets: ArrayLike,
     *,
     seed: int = 42,
+    compute_oof: bool = True,
 ) -> LogitEnsembleFit:
     """Train a standardized convex logit-link RidgeCV + ElasticNetCV ensemble for FF_size."""
     x_arr = np.asarray(features, dtype=np.float64)
@@ -711,6 +712,7 @@ def fit_ff_fragmentomics_ensemble(
         enet_alphas=np.logspace(-3, 2, 20),
         seed=seed,
         max_iter=2000,
+        compute_oof=compute_oof,
     )
     if fit.oof_rmse < 0.015:
         return LogitEnsembleFit(
