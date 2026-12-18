@@ -33,10 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > [!NOTE]
 > **Known limitations in versions `< 2.0.0` (resolved in `2.0.0` / Schema `3.0.0`):**
-> - **Germline mosaicism & off-target control**: Releases prior to `2.0.0` call only discrete constitutional integer copy numbers (missing continuous sub-clonal mosaic CNVs), gate calls on post-PELT `q <= 0.05`, and omit MAPQ precision weighting, pre-EB repeat masking, prototype-distance tail inflation, and arm-scale systematic variance.
+> - **Germline mosaicism & off-target control**: Releases before `2.0.0` call only discrete integer CNVs, gate on post-PELT `q <= 0.05`, and lack MAPQ weights, repeat masking, distance inflation, and arm systematic variance.
 > - **Sex-chromosome anchoring**: Independent sex-branch fitting without diploid autosomal anchoring and PAR1/PAR2/XTR masking can bias whole-chromosome sex aneuploidies (`45,X`, `47,XXX`, `47,XXY`, `47,XYY`) and germline `chrY` routing.
-> - **Prenatal FF calibration, SCA & twins**: Uncalibrated discriminative `FFA`/`FF_size` inputs, fixed `f_kl`/`f_ens` blending, and variance-dependent twin likelihoods can shrink female `active_ff`, miscall opposite-sex `FM` twins as `MM` (or weak-slope `MM` as `FM`), raise false `DISCORDANT_MIXED` alerts, mutate singletons under `--no-twins`, and fail `ref-qc` on unused prenatal `male_sex` branches.
-> - **Prenatal origin & lysis QC**: Unanchored cohort Dirichlet-Multinomial templates allow pre-analytical fragment-sizing shifts to invert fetal/placental vs. maternal origin calls, single-end cohorts lack 5' cleavage motif origin support, chaotic-genome malignancy guarding and adaptive `LoD_FF` are absent, and leukocyte-lysis warnings can fire on physiological dinucleosomes (`<= 380 bp`).
+> - **Prenatal FF, SCA & twins**: Uncalibrated `FFA`/`FF_size`, fixed `f_kl`/`f_ens` blending, and non-forward twin tests can shrink female `active_ff`, miscall `FM`/`MM` twins, trigger false `DISCORDANT_MIXED` alerts, mutate singletons, or fail `ref-qc` on `male_sex`.
+> - **Prenatal origin & lysis QC**: Unanchored DM templates let fragment-sizing shifts invert fetal vs. maternal origins, single-end libraries lack cleavage-motif origin calling, malignancy guarding and adaptive `LoD_FF` are absent, and lysis warnings fire on `<= 380 bp` dinucleosomes.
 
 ### Added
 
