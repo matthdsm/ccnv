@@ -22,25 +22,37 @@ from ccnv.features.covariates import (
     mask_covariates,
     table_col_np,
 )
+from ccnv.features.prenatal_origin import (
+    anchored_dm_log_bf,
+    collapse_hist_to_24_bands,
+)
+from ccnv.features.sex import par_xtr_mask
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
     BRANCH_FEMALE_SEX,
-    BRANCH_MALE_SEX,
+    BRANCH_PRENATAL_AUTOSOMAL,
     DEFAULT_MIN_MAPPABILITY,
+    NUM_FRAG_BANDS,
     NUM_GC_QUANTILES,
+    NUM_MOTIF_GROUPS,
     ContigLookup,
     PredictError,
+    PrenatalModelMetadata,
+    SampleBuffers,
     SampleMetadata,
     decode_dictionary_contigs,
     fixed_size_list_to_numpy,
     is_autosome_name,
+    iter_contig_runs,
     normalize_chr,
     reconstruct_sample_grid,
 )
+from ccnv.stats.fragmentomics import FRAG_NUM_BINS
 
 __all__ = [
     "SampleTrackOverrides",
     "coarsen_covariates_to_100k",
+    "compute_chrx_dm_log_bf",
     "fit_100k_exogenous_expected",
     "rebin_track_1d",
     "resolve_contig_masks",
@@ -274,8 +286,6 @@ def _coarsen_mask(
 
 def _extract_ref_5k_covariates(
     reference_table: pa.Table | None,
-    sex_contigs: Sequence[str] | None,
-    sex_signal_contig: str | None,
 ) -> (
     tuple[
         _Grid,
@@ -291,18 +301,7 @@ def _extract_ref_5k_covariates(
     b_col = reference_table.column("branch")
     auto_tbl = reference_table.filter(pc.equal(b_col, BRANCH_AUTOSOMAL))
     fem_tbl = reference_table.filter(pc.equal(b_col, BRANCH_FEMALE_SEX))
-    sex_tbl: pa.Table | None = fem_tbl if fem_tbl.num_rows > 0 else None
-    if sex_tbl is None:
-        male_tbl = reference_table.filter(pc.equal(b_col, BRANCH_MALE_SEX))
-        if male_tbl.num_rows > 0:
-            _, x_m, _ = resolve_contig_masks(
-                decode_dictionary_contigs(male_tbl.column("contig")),
-                sex_contigs=sex_contigs,
-                sex_signal_contig=sex_signal_contig,
-            )
-            if np.any(x_m):
-                sex_tbl = male_tbl.filter(pa.array(x_m))
-    parts = [t for t in (auto_tbl, sex_tbl) if t is not None and t.num_rows > 0]
+    parts = [t for t in (auto_tbl, fem_tbl) if t.num_rows > 0]
     if not parts:
         return None
     comb = pa.concat_tables(parts) if len(parts) > 1 else parts[0]
@@ -345,8 +344,6 @@ def coarsen_covariates_to_100k(
     sample_meta: SampleMetadata | None = None,
     overrides: SampleTrackOverrides | None = None,
     min_mappability: float = DEFAULT_MIN_MAPPABILITY,
-    sex_contigs: Sequence[str] | None = None,
-    sex_signal_contig: str | None = None,
 ) -> tuple[
     NDArray[np.bool_],
     NDArray[np.float64] | None,
@@ -377,9 +374,7 @@ def coarsen_covariates_to_100k(
         return usable_100k, gc_100k, gc_q_100k, map_100k
 
     ovr = overrides if overrides is not None else SampleTrackOverrides()
-    ref_cov = _extract_ref_5k_covariates(
-        reference_table, sex_contigs, sex_signal_contig
-    )
+    ref_cov = _extract_ref_5k_covariates(reference_table)
     if ref_cov is not None:
         ref_grid, ref_usable, ref_gc, ref_gc_q, ref_map = ref_cov
         usable_100k &= _coarsen_mask(ref_usable, ref_grid, dst, fill=1.0) >= 0.5
@@ -486,23 +481,31 @@ def fit_100k_exogenous_expected(
     eff_gc = gc_100k
     eff_gc_q = gc_q_100k
     eff_map = map_100k
-    has_x = bool(np.any(usable_glm & chrx_mask))
     has_a = bool(np.any(usable_glm & auto_excl_t13_18_21))
+    x_base = usable_glm & chrx_mask
+    x_fallback_mask = x_base.copy()
+    x_missing_cov = False
     if eff_gc is not None:
         g_arr = np.asarray(eff_gc, dtype=np.float64)
         g_ok = np.isfinite(g_arr) & (g_arr >= 0.0) & (g_arr <= 1.0)
-        if (has_a and not np.any(usable_glm & auto_excl_t13_18_21 & g_ok)) or (
-            has_x and not np.any(usable_glm & chrx_mask & g_ok)
-        ):
+        if has_a and not np.any(usable_glm & auto_excl_t13_18_21 & g_ok):
             eff_gc = None
             eff_gc_q = None
+        elif np.any(x_base) and not np.any(x_base & g_ok):
+            x_missing_cov = True
+        else:
+            x_fallback_mask &= g_ok
     if eff_map is not None:
         m_arr = np.asarray(eff_map, dtype=np.float64)
         m_ok = np.isfinite(m_arr) & (m_arr >= float(min_mappability))
-        if (has_a and not np.any(usable_glm & auto_excl_t13_18_21 & m_ok)) or (
-            has_x and not np.any(usable_glm & chrx_mask & m_ok)
-        ):
+        if has_a and not np.any(usable_glm & auto_excl_t13_18_21 & m_ok):
             eff_map = None
+        elif np.any(x_base) and not np.any(
+            x_base & np.isfinite(m_arr) & (m_arr >= 0.0)
+        ):
+            x_missing_cov = True
+        else:
+            x_fallback_mask &= m_ok
 
     _, c_ids = np.unique(norm_c, return_inverse=True)
     expected, active_cov, _ = fit_exogenous_expected_counts(
@@ -522,18 +525,269 @@ def fit_100k_exogenous_expected(
     rx_100k = np.ones(n_samples, dtype=np.float64)
     u_x = active_cov & chrx_mask
     u_a = active_cov & auto_excl_t13_18_21
+    use_x_exposure_fallback = (
+        not np.any(u_x) and x_missing_cov and bool(np.any(x_base)) and bool(np.any(u_a))
+    )
     for i in range(n_samples):
         c_i = c_2d[:, i]
         e_i = expected_2d[:, i]
-        valid_i = np.isfinite(e_i) & (e_i > 0.0) & np.isfinite(c_i) & (c_i >= 0.0)
-        ux_i = u_x & valid_i
+        valid_c = np.isfinite(c_i) & (c_i >= 0.0)
+        valid_i = np.isfinite(e_i) & (e_i > 0.0) & valid_c
         ua_i = u_a & valid_i
-        if np.any(ux_i) and np.any(ua_i):
-            sum_ex = float(np.sum(e_i[ux_i]))
-            sum_ea = float(np.sum(e_i[ua_i]))
-            sum_ca = float(np.sum(c_i[ua_i]))
-            if sum_ex > 0.0 and sum_ea > 0.0 and sum_ca > 0.0:
+        if not np.any(ua_i):
+            continue
+        sum_ea = float(np.sum(e_i[ua_i]))
+        sum_ca = float(np.sum(c_i[ua_i]))
+        if sum_ea <= 0.0 or sum_ca <= 0.0:
+            continue
+        ux_i = u_x & valid_i
+        if use_x_exposure_fallback:
+            ux_fb = x_fallback_mask & valid_c & (exposure_100k > 0.0)
+            sum_exp_a = float(np.sum(exposure_100k[ua_i]))
+            if np.any(ux_fb) and sum_exp_a > 0.0:
+                rate_a = sum_ea / sum_exp_a
+                expected_2d[ux_fb, i] = np.maximum(rate_a * exposure_100k[ux_fb], 1e-12)
+                ux_i = ux_fb
+        if np.any(ux_i):
+            sum_ex = float(np.sum(expected_2d[ux_i, i]))
+            if sum_ex > 0.0:
                 rx_100k[i] = float(
                     (float(np.sum(c_i[ux_i])) / sum_ex) / (sum_ca / sum_ea)
                 )
     return expected, rx_100k
+
+
+def _apply_override_masks(
+    usable: NDArray[np.bool_],
+    overrides: SampleTrackOverrides,
+    min_mappability: float,
+) -> NDArray[np.bool_]:
+    n_rows = usable.size
+    if overrides.n_mask is not None and overrides.n_mask.size == n_rows:
+        usable &= ~np.asarray(overrides.n_mask, dtype=np.bool_)
+    if overrides.mappability is not None and overrides.mappability.size == n_rows:
+        m_f64 = np.asarray(overrides.mappability, dtype=np.float64)
+        usable &= np.isfinite(m_f64) & (m_f64 >= float(min_mappability))
+    return usable
+
+
+def _ref_branch_unmasked_mask(
+    s_grid: _Grid,
+    ref_tbl: pa.Table,
+    target_mask: NDArray[np.bool_],
+) -> tuple[NDArray[np.bool_], bool]:
+    """Map target sample bins onto overlapping reference bins via base-pair overlap fraction."""
+    n_dst = len(s_grid[0])
+    if ref_tbl.num_rows == 0 or not np.any(target_mask):
+        return np.zeros(n_dst, dtype=np.bool_), False
+    r_grid: _Grid = (
+        decode_dictionary_contigs(ref_tbl.column("contig")),
+        table_col_np(ref_tbl, "start", np.int64),
+        table_col_np(ref_tbl, "end", np.int64),
+    )
+    r_unmasked = ~table_col_np(ref_tbl, "masked", np.bool_)
+    t_idx = np.flatnonzero(target_mask)
+    t_grid: _Grid = (
+        [s_grid[0][int(i)] for i in t_idx],
+        s_grid[1][t_idx],
+        s_grid[2][t_idx],
+    )
+    frac = _coarsen_mask(r_unmasked, r_grid, t_grid, fill=math.nan)
+    hits = np.isfinite(frac)
+    if not np.any(hits):
+        return np.zeros(n_dst, dtype=np.bool_), False
+    ref_ok = np.zeros(n_dst, dtype=np.bool_)
+    ref_ok[t_idx] = hits & (frac >= 0.5)
+    return ref_ok, True
+
+
+def _chrx_nonpar_usable_from_grid(
+    bufs: SampleBuffers,
+    s_grid: _Grid,
+    chrx_m: NDArray[np.bool_],
+    rt: pa.Table,
+    overrides: SampleTrackOverrides,
+    min_mappability: float,
+) -> NDArray[np.bool_]:
+    if not np.any(chrx_m):
+        return chrx_m
+    s_contigs, s_starts, s_ends = s_grid
+    usable = np.zeros(bufs.num_rows, dtype=np.bool_)
+    for cname, lo, hi in iter_contig_runs(s_contigs):
+        sub_x = chrx_m[lo:hi]
+        if not np.any(sub_x):
+            continue
+        c_len = int(
+            bufs.meta.contig_lengths.get(cname, int(np.max(s_ends[lo:hi][sub_x])))
+        )
+        usable[lo:hi] |= par_xtr_mask(
+            sub_x, s_starts[lo:hi], s_ends[lo:hi], c_len, contig_name=cname
+        )
+    if "branch" in rt.column_names:
+        fem_ref = rt.filter(pc.equal(rt.column("branch"), BRANCH_FEMALE_SEX))
+        ref_ok, any_hit = _ref_branch_unmasked_mask(s_grid, fem_ref, usable)
+        if any_hit:
+            usable &= ref_ok
+    return _apply_override_masks(usable, overrides, min_mappability)
+
+
+def _autosomal_usable_from_grid(
+    s_grid: _Grid,
+    auto_m: NDArray[np.bool_],
+    rt: pa.Table,
+    overrides: SampleTrackOverrides,
+    min_mappability: float,
+) -> NDArray[np.bool_]:
+    if not np.any(auto_m):
+        return auto_m
+    usable = auto_m.copy()
+    if "branch" in rt.column_names:
+        b_col = rt.column("branch")
+        ref_auto = rt.filter(pc.equal(b_col, BRANCH_AUTOSOMAL))
+        if ref_auto.num_rows == 0:
+            ref_auto = rt.filter(pc.equal(b_col, BRANCH_PRENATAL_AUTOSOMAL))
+        ref_ok, any_hit = _ref_branch_unmasked_mask(s_grid, ref_auto, usable)
+        if any_hit:
+            usable &= ref_ok
+    return _apply_override_masks(usable, overrides, min_mappability)
+
+
+def _to_24_bands(
+    vec: Sequence[float] | NDArray[np.floating], *, sizing_shift_bp: float = 0.0
+) -> NDArray[np.float64] | None:
+    arr = np.asarray(vec, dtype=np.float64).ravel()
+    if arr.size == FRAG_NUM_BINS:
+        return collapse_hist_to_24_bands(arr, sizing_shift_bp=sizing_shift_bp)
+    return arr if arr.size == NUM_FRAG_BANDS else None
+
+
+def _valid_marginal(
+    counts: NDArray[np.float64] | None, width: int, *, min_reads: float = 1_000.0
+) -> NDArray[np.float64] | None:
+    if counts is None or counts.size != width or float(np.sum(counts)) < min_reads:
+        return None
+    return counts
+
+
+def _masked_col_sum(
+    arr: NDArray[np.floating] | NDArray[np.integer], mask: NDArray[np.bool_]
+) -> NDArray[np.float64]:
+    return np.asarray(
+        np.sum(arr, axis=0, where=mask[:, None], dtype=np.float64), dtype=np.float64
+    )
+
+
+def compute_chrx_dm_log_bf(
+    bufs: SampleBuffers,
+    rt: pa.Table,
+    pm: PrenatalModelMetadata,
+    roles: tuple[tuple[str, ...] | None, tuple[str, ...] | None, str | None],
+    overrides: SampleTrackOverrides,
+    min_mappability: float,
+    *,
+    f_auto: float,
+) -> float | None:
+    """Compute autosomal-anchored chrX DM log-BF comparing fetal 45,X vs maternal 45,X mosaic."""
+    if not math.isfinite(f_auto) or f_auto < 0.005:
+        return None
+    f_base = float(np.clip(f_auto, 0.005, 0.60))
+    m_mat = min(1.0, f_base / max(1.0 - f_base, 1e-6))
+    phi_xo = float(np.clip(f_base / max(2.0 - f_base, 1e-6), 1e-6, 1.0 - 1e-6))
+    phi_mat = float(
+        np.clip(
+            (2.0 * f_base) / max((2.0 - m_mat) * (1.0 - f_base) + 2.0 * f_base, 1e-6),
+            1e-6,
+            1.0 - 1e-6,
+        )
+    )
+    frag_meta = bufs.meta.fragmentomics
+    bands, motifs = bufs.frag_bands, bufs.motif_groups
+    chrx_mask = np.empty(0, dtype=np.bool_)
+    auto_mask = np.empty(0, dtype=np.bool_)
+    has_bins = False
+    has_auto = False
+    if bands is not None or motifs is not None:
+        s_grid = sample_grid(bufs.meta)
+        auto_m, chrx_m, _ = resolve_contig_masks(
+            s_grid[0],
+            autosomes=roles[0],
+            sex_contigs=roles[1],
+            sex_signal_contig=roles[2],
+        )
+        chrx_mask = _chrx_nonpar_usable_from_grid(
+            bufs, s_grid, chrx_m, rt, overrides, min_mappability
+        )
+        auto_mask = _autosomal_usable_from_grid(
+            s_grid, auto_m, rt, overrides, min_mappability
+        )
+        has_bins, has_auto = bool(np.any(chrx_mask)), bool(np.any(auto_mask))
+
+    dm_24: float | None = None
+    if pm.p_fetal_density is not None and pm.p_maternal_density is not None:
+        shift = float(frag_meta.sizing_shift_bp) if frag_meta is not None else 0.0
+        p_f24 = _to_24_bands(pm.p_fetal_density, sizing_shift_bp=shift)
+        p_m24 = _to_24_bands(pm.p_maternal_density, sizing_shift_bp=shift)
+        if p_f24 is not None and p_m24 is not None:
+            k_24 = (
+                _masked_col_sum(bands, chrx_mask)
+                if (bands is not None and has_bins)
+                else (
+                    _to_24_bands(frag_meta.hist_chrx)
+                    if (
+                        bands is None and frag_meta is not None and frag_meta.paired_end
+                    )
+                    else None
+                )
+            )
+            if k_24 is not None and k_24.size == NUM_FRAG_BANDS:
+                if bands is not None:
+                    p0_24 = _valid_marginal(
+                        _masked_col_sum(bands, auto_mask) if has_auto else None,
+                        NUM_FRAG_BANDS,
+                    )
+                elif frag_meta is not None and frag_meta.paired_end:
+                    p0_24 = _valid_marginal(
+                        _to_24_bands(frag_meta.hist_autosomal), NUM_FRAG_BANDS
+                    )
+                else:
+                    p0_24 = None
+                dm_24 = anchored_dm_log_bf(
+                    k_24,
+                    p0_24,
+                    p_f24,
+                    p_m24,
+                    phi_num=phi_xo,
+                    phi_den=phi_mat,
+                    f_bio=f_base,
+                    alpha=pm.alpha_dm_frag,
+                    min_reads=50.0,
+                )
+
+    dm_8: float | None = None
+    if (
+        motifs is not None
+        and has_bins
+        and pm.p_fetal_motif_8 is not None
+        and pm.p_maternal_motif_8 is not None
+    ):
+        k_8 = _masked_col_sum(motifs, chrx_mask)
+        p0_8 = _valid_marginal(
+            _masked_col_sum(motifs, auto_mask) if has_auto else None,
+            NUM_MOTIF_GROUPS,
+        )
+        if k_8.size == NUM_MOTIF_GROUPS:
+            dm_8 = anchored_dm_log_bf(
+                k_8,
+                p0_8,
+                pm.p_fetal_motif_8,
+                pm.p_maternal_motif_8,
+                phi_num=phi_xo,
+                phi_den=phi_mat,
+                f_bio=f_base,
+                alpha=pm.alpha_dm_motif,
+                min_reads=50.0,
+            )
+
+    if dm_24 is not None and dm_8 is not None:
+        return float(dm_24 + 0.5 * dm_8)
+    return dm_24 if dm_24 is not None else dm_8

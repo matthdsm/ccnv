@@ -25,7 +25,6 @@ from ccnv.io.parquet import read_reference_parquet, write_sample_parquet
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
     BRANCH_FEMALE_SEX,
-    BRANCH_MALE_SEX,
     BRANCH_PRENATAL_AUTOSOMAL,
     BRANCH_PRENATAL_FFY,
     COORDINATE_SYSTEM,
@@ -404,7 +403,6 @@ class TestReferenceCohortQcIntegration(unittest.TestCase):
             {
                 BRANCH_AUTOSOMAL,
                 BRANCH_FEMALE_SEX,
-                BRANCH_MALE_SEX,
                 BRANCH_PRENATAL_AUTOSOMAL,
                 BRANCH_PRENATAL_FFY,
             },

@@ -160,6 +160,12 @@ class PrenatalModelMetadata:
     alpha_dm_motif: float = 10_000.0
     p_fetal_motif_8: list[float] | None = None
     p_maternal_motif_8: list[float] | None = None
+    ffa_cal_intercept: float = 0.0
+    ffa_cal_slope: float = 1.0
+    ffa_cal_sigma: float = 0.02
+    ff_size_cal_intercept: float = 0.0
+    ff_size_cal_slope: float = 1.0
+    ff_size_cal_sigma: float = 0.018
 
     def __post_init__(self) -> None:
         """Validate prenatal model metadata invariants and forward-model parameters."""
@@ -203,6 +209,22 @@ class PrenatalModelMetadata:
             motif_vec = getattr(self, attr)
             if motif_vec is not None:
                 _validate_motif_simplex_8(motif_vec, attr)
+        for attr in ("ffa_cal_intercept", "ff_size_cal_intercept"):
+            _as_float(getattr(self, attr), attr, finite=True)
+        for attr in ("ffa_cal_slope", "ff_size_cal_slope"):
+            slope_val = _as_float(getattr(self, attr), attr, finite=True)
+            if slope_val < 0.0:
+                raise ValueError(f"{attr} must be non-negative, got {slope_val!r}")
+        for attr in ("ffa_cal_sigma", "ff_size_cal_sigma"):
+            sigma_val = _as_float(getattr(self, attr), attr, finite=True)
+            if sigma_val <= 0.0:
+                raise ValueError(f"{attr} must be positive, got {sigma_val!r}")
+        if not any(abs(w) > 1e-12 for w in self.olm_weights):
+            object.__setattr__(self, "ffa_cal_slope", 0.0)
+        if self.ff_frag_weights is not None and not any(
+            abs(w) > 1e-12 for w in self.ff_frag_weights
+        ):
+            object.__setattr__(self, "ff_size_cal_slope", 0.0)
 
     def to_dict(self) -> dict[str, object]:
         """Convert metadata container to a JSON-serializable dictionary."""
@@ -226,6 +248,28 @@ class PrenatalModelMetadata:
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> PrenatalModelMetadata:
         """Construct prenatal model metadata from a parsed dictionary."""
+        ffa_std = _req_float(data, "ffa_std", 0.02)
+        ff_frag_weights = _opt_float_list(data, "ff_frag_weights")
+        ff_size_std = _req_float(data, "ff_size_std", 0.018)
+        ffa_oof_r2 = _opt_float(data, "ffa_oof_r2")
+        default_ffa_slope = (
+            0.0
+            if (
+                ffa_oof_r2 is not None
+                and math.isfinite(ffa_oof_r2)
+                and ffa_oof_r2 <= 0.0
+            )
+            else 1.0
+        )
+        default_ffa_sigma = (
+            ffa_std if (math.isfinite(ffa_std) and ffa_std > 0.0) else 0.02
+        )
+        valid_size_std = (
+            ff_size_std if (math.isfinite(ff_size_std) and ff_size_std > 0.0) else 0.018
+        )
+        default_size_sigma = (
+            max(valid_size_std, 0.08) if ff_frag_weights is None else valid_size_std
+        )
         return cls(
             prenatal_bin_size=_req_int(data, "prenatal_bin_size"),
             yfrac_threshold=_req_float(data, "yfrac_threshold"),
@@ -240,26 +284,40 @@ class PrenatalModelMetadata:
             ),
             alpha_1=_req_float(data, "alpha_1", -0.5, finite=True),
             ffy_std=_req_float(data, "ffy_std", 0.01),
-            ffa_std=_req_float(data, "ffa_std", 0.02),
+            ffa_std=ffa_std,
             ffa_logit_mode=_req_bool(data, "ffa_logit_mode", True),
             p_fetal_density=_opt_float_list(data, "p_fetal_density"),
             p_maternal_density=_opt_float_list(data, "p_maternal_density"),
-            ff_frag_weights=_opt_float_list(data, "ff_frag_weights"),
+            ff_frag_weights=ff_frag_weights,
             ff_frag_bias=_opt_float(data, "ff_frag_bias"),
             ff_frag_feature_mean=_opt_float_list(data, "ff_frag_feature_mean"),
             ff_frag_feature_scale=_opt_float_list(data, "ff_frag_feature_scale"),
-            ff_size_std=_req_float(data, "ff_size_std", 0.018),
+            ff_size_std=ff_size_std,
             msy_bg_rate=_opt_float(data, "msy_bg_rate"),
             clean_msy_bins=_opt_int_list(data, "clean_msy_bins"),
             quarantined_samples=_opt_int_list(data, "quarantined_samples"),
             band_fisher_weights=_opt_float_list(data, "band_fisher_weights"),
             mu_fetal_w=_opt_float(data, "mu_fetal_w"),
             mu_maternal_w=_opt_float(data, "mu_maternal_w"),
-            ffa_oof_r2=_opt_float(data, "ffa_oof_r2"),
+            ffa_oof_r2=ffa_oof_r2,
             alpha_dm_frag=_req_float(data, "alpha_dm_frag", 10_000.0, finite=True),
             alpha_dm_motif=_req_float(data, "alpha_dm_motif", 10_000.0, finite=True),
             p_fetal_motif_8=_opt_float_list(data, "p_fetal_motif_8"),
             p_maternal_motif_8=_opt_float_list(data, "p_maternal_motif_8"),
+            ffa_cal_intercept=_req_float(data, "ffa_cal_intercept", 0.0, finite=True),
+            ffa_cal_slope=_req_float(
+                data, "ffa_cal_slope", default_ffa_slope, finite=True
+            ),
+            ffa_cal_sigma=_req_float(
+                data, "ffa_cal_sigma", default_ffa_sigma, finite=True
+            ),
+            ff_size_cal_intercept=_req_float(
+                data, "ff_size_cal_intercept", 0.0, finite=True
+            ),
+            ff_size_cal_slope=_req_float(data, "ff_size_cal_slope", 1.0, finite=True),
+            ff_size_cal_sigma=_req_float(
+                data, "ff_size_cal_sigma", default_size_sigma, finite=True
+            ),
         )
 
     def encode(self) -> bytes:

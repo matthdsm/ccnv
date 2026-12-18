@@ -38,7 +38,7 @@
             </when>
         </conditional>
         <param argument="--bin-size" type="integer" value="5000" min="1" max="4294967295" label="Base bin size (bp)" help="Base genomic bin width in base pairs; downstream reference and predict runs can load this exact bin size or coarsen to any integer multiple."/>
-        <param argument="--all-contigs" type="boolean" truevalue="--all-contigs" falsevalue="" checked="false" label="Scan all FASTA contigs" help="By default only canonical chromosomes (1-22, X, Y) are scanned; enable for non-human or custom assemblies."/>
+        <param argument="--all-contigs" type="boolean" truevalue="--all-contigs" falsevalue="" checked="false" label="Scan all FASTA contigs" help="By default only canonical chromosomes (positive integers &gt;= 1 plus X and Y, with or without chr prefix) are scanned; enable for non-numeric or custom assemblies."/>
         <expand macro="checksum_param"/>
         <expand macro="loglevel_param"/>
     </inputs>

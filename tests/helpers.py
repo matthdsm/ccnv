@@ -412,6 +412,12 @@ def make_prenatal_metadata(
     alpha_dm_motif: float = 10_000.0,
     p_fetal_motif_8: list[float] | None = None,
     p_maternal_motif_8: list[float] | None = None,
+    ffa_cal_intercept: float = 0.0,
+    ffa_cal_slope: float = 1.0,
+    ffa_cal_sigma: float = 0.02,
+    ff_size_cal_intercept: float = 0.0,
+    ff_size_cal_slope: float = 1.0,
+    ff_size_cal_sigma: float = 0.018,
 ) -> M.PrenatalModelMetadata:
     """Build a synthetic PrenatalModelMetadata instance."""
     return M.PrenatalModelMetadata(
@@ -438,6 +444,12 @@ def make_prenatal_metadata(
         alpha_dm_motif=alpha_dm_motif,
         p_fetal_motif_8=p_fetal_motif_8,
         p_maternal_motif_8=p_maternal_motif_8,
+        ffa_cal_intercept=ffa_cal_intercept,
+        ffa_cal_slope=ffa_cal_slope,
+        ffa_cal_sigma=ffa_cal_sigma,
+        ff_size_cal_intercept=ff_size_cal_intercept,
+        ff_size_cal_slope=ff_size_cal_slope,
+        ff_size_cal_sigma=ff_size_cal_sigma,
     )
 
 

@@ -20,7 +20,7 @@ graph LR
     subgraph pren_sec [Prenatal Calibration & Pre-Norm]
         s8a[S8.1-8.2 FFY, FFX & FFA]
         s8b[S8.3 Fisher, FF_size & DM]
-        s9a[S9.1-9.2 FF, 4D SCA, Twin & Fisher Weighting]
+        s9a[S9.1-9.2 FF, 4D SCA, Twin & S8.3 Fisher]
         s8a -->|prenatal| s8b
         s8b -->|prenatal| s9a
     end
@@ -28,7 +28,7 @@ graph LR
     subgraph ref_sec [Branch Modeling & Normalization]
         s4[S4. SVHT PCA & Huber]
         s5[S5. Reference Clusters & EB]
-        s6[S6. Norm & Weights (+ 5 kb chrY)]
+        s6[S6 & S9.3 Norm & Weights (+ 5 kb chrY)]
         s4 -->|core,prenatal| s5
         s5 -->|core,prenatal| s6
     end

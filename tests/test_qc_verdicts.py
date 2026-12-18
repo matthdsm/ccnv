@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pyarrow.parquet as pq
 from helpers import make_prenatal_metadata, make_reference_table, metadata_for
 
 import ccnv.models as M
+from ccnv.features.cnv_branches import fit_cnv_branches
+from ccnv.features.cohort import Cohort
 from ccnv.qc.reference import ReferenceQCError, run_reference_qc_on_table
 from ccnv.ref_qc import run_reference_qc
 
@@ -237,6 +241,177 @@ class TestReferenceQCVerdictEscalation(unittest.TestCase):
                 p_tbl, write_json=False, emit_stderr=False
             )
             self.assertEqual(p_out.overall_verdict, expected_v)
+
+    def test_prenatal_ref_qc_calibration_observability_and_missing_female_warn(
+        self,
+    ) -> None:
+        base_pm = make_prenatal_metadata(
+            ffa_cal_intercept=0.012,
+            ffa_cal_slope=0.35,
+            ffa_cal_sigma=0.025,
+            ff_size_cal_intercept=-0.004,
+            ff_size_cal_slope=0.78,
+            ff_size_cal_sigma=0.019,
+        )
+
+        def _eval(
+            *,
+            include_female: bool = True,
+            pm: M.PrenatalModelMetadata = base_pm,
+        ) -> M.ReferenceQCOutputs:
+            branches = (
+                [M.BRANCH_AUTOSOMAL] * 20
+                + ([M.BRANCH_FEMALE_SEX] * 2 if include_female else [])
+                + [M.BRANCH_PRENATAL_AUTOSOMAL] * 2
+                + [M.BRANCH_PRENATAL_FFY] * 2
+            )
+            contigs = (
+                ["chr1"] * 10
+                + ["chr2"] * 10
+                + (["chrX"] * 2 if include_female else [])
+                + ["chr1"] * 2
+                + ["chrY"] * 2
+            )
+            starts = (
+                [i * 5_000 for i in range(10)] * 2
+                + ([0, 5_000] if include_female else [])
+                + [0, 100_000]
+                + [0, 5_000]
+            )
+            ends = [s + 5_000 for s in starts]
+            ends[len(ends) - 4] = 100_000
+            ends[len(ends) - 3] = 200_000
+            pids = (
+                [[0, 0, 0, 0]] * 10
+                + [[1, 1, 1, 1]] * 10
+                + ([[0, 1, 0, 0], [1, 0, 0, 0]] if include_female else [])
+                + [[0, 0, 0, 0]] * 4
+            )
+            pweights = (
+                [[1.0, 0.0, 0.0, 0.0]] * 20
+                + ([[0.6, 0.4, 0.0, 0.0]] * 2 if include_female else [])
+                + [[1.0, 0.0, 0.0, 0.0]] * 4
+            )
+            n = len(branches)
+            branch_names = [M.BRANCH_AUTOSOMAL] + (
+                [M.BRANCH_FEMALE_SEX] if include_female else []
+            )
+            branch_names.extend([M.BRANCH_PRENATAL_AUTOSOMAL, M.BRANCH_PRENATAL_FFY])
+            tbl = make_reference_table(
+                branches=branches,
+                contigs=contigs,
+                starts=starts,
+                ends=ends,
+                contig_lengths={
+                    "chr1": 200_000,
+                    "chr2": 50_000,
+                    "chrX": 10_000,
+                    "chrY": 10_000,
+                },
+                pca_loadings=[[0.1]] * n,
+                proto_ids=pids,
+                proto_weights=pweights,
+                mean_distance=[0.5] * n,
+                sample_count=6,
+                model={
+                    "bin_size": 5_000,
+                    "prenatal_bin_size": 100_000,
+                    "mode": "prenatal",
+                    "branches": branch_names,
+                    "autosomal_contigs": ["chr1", "chr2"],
+                    "sex_contigs": ["chrX", "chrY"],
+                    "sex_signal_contig": "chrY",
+                    "sex_source": "prenatal_model",
+                    "pca_components": 1,
+                    "sample_count": 6,
+                },
+                extra_metadata={"prenatal": pm.to_dict()},
+            )
+            return run_reference_qc_on_table(tbl, write_json=False, emit_stderr=False)
+
+        ok = _eval(include_female=True)
+        self.assertEqual(ok.overall_verdict, "PASS")
+        branches_ok = ok.data["branches"]
+        if not isinstance(branches_ok, dict):
+            self.fail("expected branches dict")
+        self.assertNotIn(M.BRANCH_MALE_SEX, branches_ok)
+        p_qc = ok.data["prenatal"]
+        if not isinstance(p_qc, dict):
+            self.fail("expected prenatal dict")
+        self.assertAlmostEqual(float(p_qc["ffa_cal_intercept"]), 0.012)
+        self.assertAlmostEqual(float(p_qc["ffa_cal_slope"]), 0.35)
+        self.assertAlmostEqual(float(p_qc["ffa_cal_sigma"]), 0.025)
+        self.assertAlmostEqual(float(p_qc["ff_size_cal_intercept"]), -0.004)
+        self.assertAlmostEqual(float(p_qc["ff_size_cal_slope"]), 0.78)
+        self.assertAlmostEqual(float(p_qc["ff_size_cal_sigma"]), 0.019)
+
+        no_fem = _eval(include_female=False)
+        self.assertEqual(no_fem.overall_verdict, "WARN")
+        self.assertIn(
+            "female_sex", " ".join(str(m) for m in no_fem.data.get("messages", []))
+        )
+
+        one_zero = _eval(pm=replace(base_pm, ffa_cal_slope=0.0, ff_size_cal_slope=0.6))
+        self.assertEqual(one_zero.overall_verdict, "PASS")
+
+        both_zero = _eval(pm=replace(base_pm, ffa_cal_slope=0.0, ff_size_cal_slope=0.0))
+        self.assertEqual(both_zero.overall_verdict, "WARN")
+        self.assertIn(
+            "calibration slopes",
+            " ".join(str(m) for m in both_zero.data.get("messages", [])),
+        )
+
+    def test_fit_cnv_branches_omits_male_sex_only_in_prenatal_mode(self) -> None:
+        rng = np.random.default_rng(7)
+        contigs = ("chr1",) * 10 + ("chr2",) * 10 + ("chrX",) * 6 + ("chrY",) * 6
+        starts = np.array(
+            [i * 5_000 for i in range(10)] * 2
+            + [i * 5_000 for i in range(6)]
+            + [i * 5_000 for i in range(6)],
+            dtype=np.int64,
+        )
+        ends = starts + 5_000
+        n_bins, n_samples = len(contigs), 6
+        counts = rng.poisson(200.0, size=(n_bins, n_samples)).astype(np.float32)
+        cohort = Cohort(
+            counts=counts,
+            contigs=contigs,
+            starts=starts,
+            ends=ends,
+            contig_lengths={
+                "chr1": 50_000,
+                "chr2": 50_000,
+                "chrX": 30_000,
+                "chrY": 30_000,
+            },
+            bin_size=5_000,
+            paths=tuple(Path(f"s{i}.ccnv") for i in range(n_samples)),
+            ref_mean_mapq=np.full(n_bins, 60.0, dtype=np.float32),
+        )
+        sexes = ("female", "female", "female", "male", "male", "male")
+        for mode, expect_male in (("prenatal", False), ("germline", True)):
+            cfg = M.ReferenceConfig(bin_size=5_000, mode=mode, min_sex_group_size=2)
+            res = fit_cnv_branches(
+                cohort,
+                config=cfg,
+                is_flat=False,
+                autosomes=("chr1", "chr2"),
+                sex_contigs=("chrX", "chrY"),
+                signal="chrY",
+                sexes=sexes,
+                inference=None,
+                cohort_gc=None,
+                cohort_map=None,
+                cohort_n_mask=None,
+                cohort_gc_q=None,
+            )
+            names = {b.branch for b in res.branches}
+            self.assertIn(M.BRANCH_AUTOSOMAL, names)
+            self.assertIn(M.BRANCH_FEMALE_SEX, names)
+            if expect_male:
+                self.assertIn(M.BRANCH_MALE_SEX, names)
+            else:
+                self.assertNotIn(M.BRANCH_MALE_SEX, names)
 
 
 if __name__ == "__main__":

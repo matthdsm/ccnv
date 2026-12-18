@@ -16,9 +16,11 @@ from ccnv.features.prenatal_origin import (
     BandPrefixSums,
     PrenatalLoDMetrics,
     _integrate_mosaic_state,
+    anchor_dm_simplex,
     annotate_prenatal_origin_and_lod,
     annotate_sample_prenatal_segments,
     classify_segment_origin_5state,
+    collapse_hist_to_24_bands,
 )
 from ccnv.models import (
     NUM_FRAG_BANDS,
@@ -555,6 +557,7 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         self.assertIsNone(ann_xy[0].implied_ff)
         self.assertFalse(ann_xy[0].discordant)
         self.assertIsNone(ann_xy[0].origin_call)
+        self.assertIsNone(ann_xy[0].frag_llr_size)
         self.assertIsNotNone(ann_xy[0].frag_short_ratio)
 
         ann_xyy, _, _ = annotate_prenatal_origin_and_lod(
@@ -903,6 +906,79 @@ class TestPrenatalSelfReferencedOriginEngine(unittest.TestCase):
         self.assertGreater(lod_extreme.lod_ff_35mb, 0.0)
         self.assertLessEqual(lod_extreme.lod_ff_35mb, lod_extreme.lod_ff_3mb)
         self.assertLessEqual(lod_extreme.lod_ff_3mb, 1.0)
+
+    def test_multiplicative_dm_raking_anchoring_and_drift_recovery(self) -> None:
+        pf, pm, ff = self.p_f_24, self.p_m_24, 0.12
+        p_coh = ff * pf + (1.0 - ff) * pm
+        lens = np.arange(FRAG_MIN_LEN, FRAG_MAX_LEN + 1, dtype=np.float64)
+
+        def _mix(loc: float, sd: float) -> NDArray[np.float64]:
+            t = collapse_hist_to_24_bands(norm.pdf(lens, loc=loc, scale=sd))
+            p = np.clip(0.7 * p_coh + 0.3 * (t / float(np.sum(t))), 1e-6, None)
+            return p / float(np.sum(p))
+
+        p_long, p_short = _mix(195.0, 14.0), _mix(130.0, 10.0)
+        self.assertGreater(float(np.sum(np.abs(p_long - p_coh))), 0.15)
+        self.assertGreater(float(np.sum(np.abs(p_short - p_coh))), 0.15)
+        np.testing.assert_allclose(anchor_dm_simplex(p_long, pf, pm, ff, ff), p_long)
+        np.testing.assert_allclose(
+            anchor_dm_simplex(p_coh, pf, pm, 0.06, ff), 0.06 * pf + 0.94 * pm
+        )
+        np.testing.assert_allclose(
+            anchor_dm_simplex(None, pf, pm, 0.06, ff), 0.06 * pf + 0.94 * pm
+        )
+        q_neg = anchor_dm_simplex(p_long, pf, pm, 0.04, ff)
+        self.assertTrue(bool(np.all(q_neg > 1e-8)))
+        self.assertAlmostEqual(float(np.sum(q_neg)), 1.0, places=10)
+
+        n_seg = SegmentResult("chr1", 0, 500_000, 0.0, 0.0, 50.0, 10, None)
+        phi_fc = (3.0 * ff) / (2.0 * (1.0 - ff) + 3.0 * ff)
+        r_cpm = 1.0 + 0.5 * 0.45 * ff
+        phi_cpm = ((1.0 + 0.5 * 0.45) * ff) / r_cpm
+        r_fc, r_cm, r_xd = (
+            math.log2(1.0 + 0.5 * ff),
+            math.log2(r_cpm),
+            math.log2(2.0 * (1.0 - ff) / (2.0 - ff)),
+        )
+        fc, pm_c = "FETAL_CONSTITUTIONAL", "PLACENTAL_MOSAIC"
+        cases = (
+            (p_long, phi_fc, "chr18", r_fc, 8.0, "gain", "XX", fc, True),
+            (p_short, phi_cpm, "chr7", r_cm, 4.0, "gain", "XX", pm_c, False),
+            (p_long, 1e-6, "chrX", r_xd, -7.0, "loss", "XY", None, True),
+        )
+        for p0, phi_s, ch, rat, z, call, sca, exp_o, pos_llr in cases:
+            rows = [25_000 * p0, 25_000 * anchor_dm_simplex(p0, pf, pm, phi_s, ff)]
+            c_idx, starts, ends = [0, 1], [0, 0], [500_000, 500_000]
+            segs = [n_seg, SegmentResult(ch, 0, 500_000, rat, z, 80.0, 10, call)]
+            if ch == "chrX":
+                rows.append(25_000 * p0)
+                c_idx.append(1)
+                starts.append(500_000)
+                ends.append(10_000_000)
+                segs.append(
+                    SegmentResult(
+                        "chrX", 500_000, 10_000_000, 0.0, 0.0, 400.0, 190, None
+                    )
+                )
+            ps = BandPrefixSums(
+                np.round(np.vstack(rows)).astype(np.uint32),
+                np.array(c_idx, np.int16),
+                ("chr1", ch),
+                np.array(starts, np.int64),
+                np.array(ends, np.int64),
+            )
+            ann, _, _ = annotate_prenatal_origin_and_lod(
+                segs,
+                prefix_sums=ps,
+                p_fetal_density=pf,
+                p_maternal_density=pm,
+                active_ff=ff,
+                sca_call="XY" if sca == "XY" else "XX",
+            )
+            if exp_o is not None:
+                self.assertEqual(ann[1].origin_call, exp_o)
+            if pos_llr:
+                self.assertGreater(float(ann[1].frag_llr_size or 0.0), 1.0)
 
 
 if __name__ == "__main__":

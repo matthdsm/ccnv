@@ -523,7 +523,7 @@ class TestRealWorldTestdataRegression(unittest.TestCase):
                     and any(exp_msg in str(m) for m in messages),
                     f"expected {exp_msg!r} in ref-qc messages: {messages}",
                 )
-                if not exp_flat:
+                if not exp_flat and meta.mode != "prenatal":
                     branches = pf.require_dict(qc_out.data, "branches")
                     male_b = pf.require_dict(branches, "male_sex")
                     sig = pf.require_dict(male_b, "signal_contig_metrics")

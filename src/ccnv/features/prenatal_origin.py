@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Sequence
+from dataclasses import replace
 from typing import Final, Literal
 
 import numpy as np
@@ -13,6 +13,12 @@ import scipy.special
 from numpy.typing import NDArray
 
 from ccnv._core import FRAG_BAND_EDGES
+from ccnv.features._prenatal_lod import (
+    _NON_AUTOSOME_CHRS,
+    _apply_chaotic_genome_guard,
+    _compute_prenatal_lod,
+    _eff_to_bio_ff,
+)
 from ccnv.features.fragmentomics import resolve_fisher_moment_weights
 from ccnv.models import (
     BRANCH_AUTOSOMAL,
@@ -30,14 +36,16 @@ from ccnv.models import (
 )
 from ccnv.stats.fragmentomics import FRAG_MIN_LEN, FRAG_NUM_BINS, align_histogram
 from ccnv.stats.mosaic import integrate_bounded_loglik_gl16
-from ccnv.stats.superblocks import partition_contiguous_superblocks
 
 __all__ = [
     "BandPrefixSums",
     "PrenatalLoDMetrics",
+    "anchor_dm_simplex",
+    "anchored_dm_log_bf",
     "annotate_prenatal_origin_and_lod",
     "annotate_sample_prenatal_segments",
     "classify_segment_origin_5state",
+    "collapse_hist_to_24_bands",
 ]
 
 _T4_LOG_NORM: Final[float] = float(
@@ -45,11 +53,10 @@ _T4_LOG_NORM: Final[float] = float(
     - scipy.special.gammaln(2.0)
     - 0.5 * math.log(4.0 * math.pi)
 )
+_F64 = NDArray[np.float64]
+_OptF64 = _F64 | None
+_DmSpec = tuple[_OptF64, _OptF64, _OptF64, _OptF64, float]
 _LARGE_SPAN_BP: Final[int] = 10_000_000
-_CHAOS_MIN_AUTOSOMES: Final[int] = 3
-_CHAOS_AUTOSOME_MIN_BP: Final[int] = 10_000_000
-_CHAOS_TOTAL_MIN_BP: Final[int] = 100_000_000
-_CHAOS_WARNING: Final[str] = "WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY"
 _MOSAIC_LO: Final[float] = 0.05
 _MOSAIC_HI: Final[float] = 0.95
 _LARGE_LOG_PRIORS: Final[dict[str, float]] = {
@@ -69,7 +76,6 @@ _FOCAL_LOG_PRIORS: Final[dict[str, float]] = {
 _SHORT_FRAG_BAND_STOP: Final[int] = int(
     np.searchsorted(FRAG_BAND_EDGES, 150, side="right") - 1
 )
-_NON_AUTOSOME_CHRS: Final[frozenset[str]] = frozenset({"X", "Y", "M", "MT"})
 _BAND_OFFSETS: Final[NDArray[np.int64]] = (
     np.asarray(FRAG_BAND_EDGES, dtype=np.int64) - FRAG_MIN_LEN
 )
@@ -171,12 +177,87 @@ def _clip_phi(num: float, den: float) -> float:
     return min(max(num / max(den, 1e-6), 1e-6), 1.0 - 1e-6)
 
 
-def _collapse_hist_to_24_bands(
+def _fetal_share_phi(c_f: float, c_m: float, f_bio: float) -> float:
+    cf_n = max(c_f, 0.0) * f_bio
+    return _clip_phi(cf_n, max(c_m, 0.0) * (1.0 - f_bio) + cf_n)
+
+
+def _norm_simplex(vec: Sequence[float] | NDArray[np.floating]) -> NDArray[np.float64]:
+    raw = np.asarray(vec, dtype=np.float64).ravel()
+    arr = np.where(np.isfinite(raw), np.maximum(raw, 0.0), 0.0)
+    total = float(np.sum(arr))
+    if total > 0.0:
+        arr = arr / total
+    arr = np.clip(arr, 1e-8, None)
+    return arr / float(np.sum(arr))
+
+
+def collapse_hist_to_24_bands(
     arr: NDArray[np.float64], *, sizing_shift_bp: float = 0.0
 ) -> NDArray[np.float64]:
+    """Collapse a 571-bin [30, 600] bp length histogram into 24 piecewise-uniform bands."""
     if abs(sizing_shift_bp) >= 1e-6:
         arr = align_histogram(arr, -float(sizing_shift_bp))
     return np.add.reduceat(arr[: int(_BAND_OFFSETS[-1])], _BAND_OFFSETS[:-1])
+
+
+def _raking_ratio(
+    p_0: Sequence[float] | NDArray[np.floating] | None,
+    pf: _F64,
+    pm: _F64,
+    f_bio: float,
+) -> _OptF64:
+    if p_0 is None:
+        return None
+    fb_c = float(np.clip(f_bio, 0.001, 0.60))
+    return _norm_simplex(p_0) / np.maximum(fb_c * pf + (1.0 - fb_c) * pm, 1e-12)
+
+
+def _rake_dm_simplex(pf: _F64, pm: _F64, p0_over: _OptF64, phi: float) -> _F64:
+    phi_c = float(np.clip(phi, 0.0, 1.0))
+    mix = np.maximum(phi_c * pf + (1.0 - phi_c) * pm, 1e-12)
+    q = mix if p0_over is None else np.maximum(p0_over * mix, 1e-12)
+    return q / float(np.sum(q))
+
+
+def anchor_dm_simplex(
+    p_0: Sequence[float] | NDArray[np.floating] | None,
+    p_fetal: Sequence[float] | NDArray[np.floating],
+    p_maternal: Sequence[float] | NDArray[np.floating],
+    phi: float,
+    f_bio: float,
+) -> NDArray[np.float64]:
+    """Anchor cohort fetal/maternal templates to sample baseline simplex via multiplicative raking."""
+    pf, pm = _norm_simplex(p_fetal), _norm_simplex(p_maternal)
+    return _rake_dm_simplex(pf, pm, _raking_ratio(p_0, pf, pm, f_bio), phi)
+
+
+def anchored_dm_log_bf(
+    k_counts: NDArray[np.floating],
+    p_0: Sequence[float] | NDArray[np.floating] | None,
+    p_fetal: Sequence[float] | NDArray[np.floating],
+    p_maternal: Sequence[float] | NDArray[np.floating],
+    *,
+    phi_num: float,
+    phi_den: float,
+    f_bio: float,
+    alpha: float,
+    min_reads: float = 0.0,
+) -> float | None:
+    """Evaluate autosomal-anchored Dirichlet-Multinomial log-Bayes factor (phi_num vs phi_den)."""
+    k = np.asarray(k_counts, dtype=np.float64).ravel()
+    if not np.all(np.isfinite(k)):
+        return None
+    total = float(np.sum(k))
+    if not math.isfinite(total) or total < max(float(min_reads), 1e-9):
+        return None
+    a_val = max(float(alpha), 1.0)
+    pf, pm = _norm_simplex(p_fetal), _norm_simplex(p_maternal)
+    p0_over = _raking_ratio(p_0, pf, pm, f_bio)
+    return float(
+        _dm_logpmf(k, a_val * _rake_dm_simplex(pf, pm, p0_over, phi_num))
+        - _dm_logpmf(k, a_val * _rake_dm_simplex(pf, pm, p0_over, phi_den))
+    )
 
 
 def _to_simplex(
@@ -189,11 +270,34 @@ def _to_simplex(
         return None
     p = np.asarray(density, dtype=np.float64).ravel()
     if width == NUM_FRAG_BANDS and p.size == FRAG_NUM_BINS:
-        p = _collapse_hist_to_24_bands(p, sizing_shift_bp=sizing_shift_bp)
+        p = collapse_hist_to_24_bands(p, sizing_shift_bp=sizing_shift_bp)
     elif p.size != width:
         raise ValueError(f"density must have {width} items, got {p.size}")
-    res = np.clip(p, 1e-8, None)
-    return res / float(np.sum(res))
+    return _norm_simplex(p)
+
+
+def _neutral_autosomal_marginal(
+    prefix_sums: BandPrefixSums | None,
+    segments: Sequence[SegmentResult],
+    width: int,
+    *,
+    autosomal_contigs: Collection[str] | None = None,
+    min_reads: float = 1_000.0,
+) -> NDArray[np.float64] | None:
+    if prefix_sums is None:
+        return None
+    acc = np.zeros(width, dtype=np.float64)
+    for seg in segments:
+        is_auto = (
+            seg.contig in autosomal_contigs
+            if autosomal_contigs is not None
+            else normalize_chr(seg.contig) not in _NON_AUTOSOME_CHRS
+        )
+        if seg.call is None and is_auto:
+            acc += prefix_sums.query(seg.contig, seg.start, seg.end)
+    if float(np.sum(acc)) < min_reads:
+        return None
+    return _norm_simplex(acc)
 
 
 def _coerce_counts(
@@ -207,41 +311,47 @@ def _coerce_counts(
     return arr
 
 
-@dataclass(frozen=True, slots=True)
 class _DmEvidence:
-    """Bundled 24-band and 8-motif channel counts and simplex densities."""
+    """Pre-normalized 24-band and 8-motif DM channels with cached baseline raking."""
 
-    k_f: NDArray[np.float64] | None
-    pf24: NDArray[np.float64] | None
-    pm24: NDArray[np.float64] | None
-    p0_24: NDArray[np.float64] | None
-    af: float
-    k_m: NDArray[np.float64] | None = None
-    pf8: NDArray[np.float64] | None = None
-    pm8: NDArray[np.float64] | None = None
-    p0_8: NDArray[np.float64] | None = None
-    am: float = 10_000.0
+    __slots__ = ("_channels",)
 
-    def ll(self, phi: float, *, base: bool = False) -> float:
-        tot, has_f = 0.0, False
-        kf, pf24, pm24 = self.k_f, self.pf24, self.pm24
-        if kf is not None and pf24 is not None and pm24 is not None and kf.sum() > 0.0:
-            has_f = True
-            p24 = (
-                self.p0_24
-                if (base and self.p0_24 is not None)
-                else phi * pf24 + (1.0 - phi) * pm24
+    def __init__(self, specs: Sequence[_DmSpec], f_bio: float = 0.05) -> None:
+        built: list[tuple[_F64, _F64, _F64, _OptF64, float, float]] = []
+        for k, p_f, p_m, p_0, alpha in specs:
+            if k is None or p_f is None or p_m is None:
+                continue
+            if not np.all(np.isfinite(k)) or float(np.sum(k)) <= 0.0:
+                continue
+            pf, pm = _norm_simplex(p_f), _norm_simplex(p_m)
+            r_ratio = _raking_ratio(p_0, pf, pm, f_bio)
+            built.append(
+                (k, pf, pm, r_ratio, max(float(alpha), 1.0), 0.5 if built else 1.0)
             )
-            tot += _dm_logpmf(kf, self.af * p24)
-        km, pf8, pm8 = self.k_m, self.pf8, self.pm8
-        if km is not None and pf8 is not None and pm8 is not None and km.sum() > 0.0:
-            p8 = (
-                self.p0_8
-                if (base and self.p0_8 is not None)
-                else phi * pf8 + (1.0 - phi) * pm8
-            )
-            tot += (0.5 if has_f else 1.0) * _dm_logpmf(km, self.am * p8)
-        return tot
+        self._channels = tuple(built)
+
+    def ll(self, phi: float) -> float:
+        return sum(
+            w * _dm_logpmf(k, alpha * _rake_dm_simplex(pf, pm, p0_over, phi))
+            for k, pf, pm, p0_over, alpha, w in self._channels
+        )
+
+
+def _fetal_constitutional_phis(
+    c_f0: float,
+    delta: float,
+    f_bio: float,
+    twin_min_ff: float | None,
+) -> tuple[tuple[float, float], ...]:
+    cand_ffs: tuple[float, ...] = (f_bio,)
+    if twin_min_ff is not None and twin_min_ff > 0.0:
+        f_1 = float(np.clip(twin_min_ff, 1e-4, f_bio))
+        cand_ffs = (f_bio, f_1, float(np.clip(f_bio - f_1, 1e-4, f_bio)))
+    out: list[tuple[float, float]] = []
+    for f_aff in cand_ffs:
+        cf_n = max(c_f0 * f_bio + delta * f_aff, 0.0)
+        out.append((f_aff, _clip_phi(cf_n, 2.0 * (1.0 - f_bio) + cf_n)))
+    return tuple(out)
 
 
 def _integrate_mosaic_state(
@@ -267,7 +377,9 @@ def _integrate_mosaic_state(
     ev = (
         dm
         if dm is not None
-        else _DmEvidence(k_band_counts, p_fetal_24, p_maternal_24, None, alpha_dm)
+        else _DmEvidence(
+            ((k_band_counts, p_fetal_24, p_maternal_24, None, alpha_dm),), f_bio
+        )
     )
     eff_slope = abs(delta_cn) * f_se if se_slope is None else se_slope
     denom = delta_cn * depth_scale
@@ -326,18 +438,16 @@ def classify_segment_origin_5state(
     f_bio = float(np.clip(active_ff, 0.001, 0.60))
     f_dep = float(np.clip(active_ff if depth_ff is None else depth_ff, 0.001, 0.60))
 
-    pf24 = _to_simplex(p_fetal_24, NUM_FRAG_BANDS)
-    pm24 = _to_simplex(p_maternal_24, NUM_FRAG_BANDS)
-    p0_24 = _to_simplex(p_plasma_0, NUM_FRAG_BANDS)
-    if p0_24 is None and pf24 is not None and pm24 is not None:
-        p0_24 = f_bio * pf24 + (1.0 - f_bio) * pm24
-    pf8 = _to_simplex(p_fetal_motif_8, NUM_MOTIF_GROUPS)
-    pm8 = _to_simplex(p_maternal_motif_8, NUM_MOTIF_GROUPS)
-    p0_8 = _to_simplex(p_plasma_motif_0, NUM_MOTIF_GROUPS)
-    if p0_8 is None and pf8 is not None and pm8 is not None:
-        p0_8 = f_bio * pf8 + (1.0 - f_bio) * pm8
+    pf24, pm24, p0_24 = (
+        _to_simplex(x, NUM_FRAG_BANDS) for x in (p_fetal_24, p_maternal_24, p_plasma_0)
+    )
+    pf8, pm8, p0_8 = (
+        _to_simplex(x, NUM_MOTIF_GROUPS)
+        for x in (p_fetal_motif_8, p_maternal_motif_8, p_plasma_motif_0)
+    )
     dm = _DmEvidence(
-        k_arr, pf24, pm24, p0_24, alpha_dm, k_m8, pf8, pm8, p0_8, alpha_dm_motif
+        ((k_arr, pf24, pm24, p0_24, alpha_dm), (k_m8, pf8, pm8, p0_8, alpha_dm_motif)),
+        f_bio,
     )
 
     c_f0, delta = float(fetal_baseline_cn), (1.0 if is_gain else -1.0)
@@ -347,77 +457,68 @@ def classify_segment_origin_5state(
     b0 = 2.0 * (1.0 - f_dep) + c_f0 * f_dep
     df_d, dm_d = 2.0 / (b0 * b0), c_f0 / (b0 * b0)
 
-    cand_ffs: tuple[float, ...] = (f_bio,)
-    if twin_min_ff is not None and twin_min_ff > 0.0:
-        f_1 = float(np.clip(twin_min_ff, 1e-4, f_bio))
-        cand_ffs = (f_bio, f_1, float(np.clip(f_bio - f_1, 1e-4, f_bio)))
+    cand_phis = _fetal_constitutional_phis(c_f0, delta, f_bio, twin_min_ff)
     cand_lls: list[float] = []
-    for f_aff in cand_ffs:
-        cf_n = max(c_f0 * f_bio + delta * f_aff, 0.0)
-        phi = _clip_phi(cf_n, 2.0 * (1.0 - f_bio) + cf_n)
+    for f_aff, phi in cand_phis:
         rel = f_aff / f_bio
         se_a = df_d * (f_se if f_aff == f_bio else math.hypot(f_se * rel, 0.04 * f_dep))
         r_e = 1.0 + (delta * f_dep * rel) / b0
         cand_lls.append(_t4_ll(r_obs, r_e, sigma_r, se_a) + dm.ll(phi))
-    twin_occ = math.log(len(cand_ffs))
+    twin_occ = math.log(len(cand_phis))
     ll_fc = float(scipy.special.logsumexp(cand_lls)) - twin_occ
 
-    ll_cpm, m_cpm, v_cpm = _integrate_mosaic_state(
-        _MOSAIC_LO,
-        _MOSAIC_HI,
-        delta_cn,
-        (2.0 / b0) * f_dep,
-        f_bio,
-        f_se,
-        is_fetal=True,
-        r_obs=r_obs,
-        sigma_r=sigma_r,
-        c_f0=c_f0,
-        se_slope=df_d * f_se,
-        dm=dm,
-    )
+    def _mos(
+        scale: float, *, is_fetal: bool, se_slope: float
+    ) -> tuple[float, float, float]:
+        return _integrate_mosaic_state(
+            _MOSAIC_LO,
+            _MOSAIC_HI,
+            delta_cn,
+            scale,
+            f_bio,
+            f_se,
+            is_fetal=is_fetal,
+            r_obs=r_obs,
+            sigma_r=sigma_r,
+            c_f0=c_f0,
+            se_slope=se_slope,
+            dm=dm,
+        )
+
+    ll_cpm, m_cpm, v_cpm = _mos((2.0 / b0) * f_dep, is_fetal=True, se_slope=df_d * f_se)
     ll_cpm -= twin_occ
 
-    phi_mu = _clip_phi(c_f0 * f_bio, (2.0 + delta) * (1.0 - f_bio) + c_f0 * f_bio)
+    phi_mu = _fetal_share_phi(c_f0, 2.0 + delta, f_bio)
     r_mu = 1.0 + (delta * (1.0 - f_dep)) / b0
     ll_mu = _t4_ll(r_obs, r_mu, sigma_r, dm_d * f_se) + dm.ll(phi_mu)
 
     se_mfi = (abs(2.0 - c_f0) / (b0 * b0)) * f_se
-    if fetal_baseline_cn == 2:
-        phi_mfi, use_base = f_bio, True
-    else:
-        cf_m = max(c_f0 + delta, 0.0)
-        phi_mfi = _clip_phi(cf_m * f_bio, (2.0 + delta) * (1.0 - f_bio) + cf_m * f_bio)
-        use_base = False
-    ll_mfi = _t4_ll(r_obs, 1.0 + delta / b0, sigma_r, se_mfi) + dm.ll(
-        phi_mfi, base=use_base
+    phi_mfi = (
+        f_bio
+        if fetal_baseline_cn == 2
+        else _fetal_share_phi(c_f0 + delta, 2.0 + delta, f_bio)
+    )
+    ll_mfi = _t4_ll(r_obs, 1.0 + delta / b0, sigma_r, se_mfi) + dm.ll(phi_mfi)
+
+    ll_mm, m_mat, v_mat = _mos(
+        (2.0 / b0) * (1.0 - f_dep), is_fetal=False, se_slope=dm_d * f_se
     )
 
-    ll_mm, m_mat, v_mat = _integrate_mosaic_state(
-        _MOSAIC_LO,
-        _MOSAIC_HI,
-        delta_cn,
-        (2.0 / b0) * (1.0 - f_dep),
-        f_bio,
-        f_se,
-        is_fetal=False,
-        r_obs=r_obs,
-        sigma_r=sigma_r,
-        c_f0=c_f0,
-        se_slope=dm_d * f_se,
-        dm=dm,
+    pri = (
+        _FOCAL_LOG_PRIORS
+        if (span_bp is not None and span_bp < _LARGE_SPAN_BP)
+        else _LARGE_LOG_PRIORS
     )
-
-    is_focal = span_bp is not None and span_bp < _LARGE_SPAN_BP
-    pri = _FOCAL_LOG_PRIORS if is_focal else _LARGE_LOG_PRIORS
-    lls = {
-        "FETAL_CONSTITUTIONAL": ll_fc,
-        "PLACENTAL_MOSAIC": ll_cpm,
-        "MATERNAL_UNINHERITED": ll_mu,
-        "MATERNAL_AND_FETAL_INHERITED": ll_mfi,
-        "MATERNAL_MOSAIC": ll_mm,
+    lj = {
+        k: ll + pri[k]
+        for k, ll in (
+            ("FETAL_CONSTITUTIONAL", ll_fc),
+            ("PLACENTAL_MOSAIC", ll_cpm),
+            ("MATERNAL_UNINHERITED", ll_mu),
+            ("MATERNAL_AND_FETAL_INHERITED", ll_mfi),
+            ("MATERNAL_MOSAIC", ll_mm),
+        )
     }
-    lj = {k: lls[k] + pri[k] for k in lls}
     max_lj = max(lj.values())
     unnorm = {k: math.exp(v - max_lj) for k, v in lj.items()}
     s_post = sum(unnorm.values())
@@ -437,121 +538,6 @@ def classify_segment_origin_5state(
             round(float(min(_MOSAIC_HI, m_hat + 1.96 * se_m)), 4),
         )
     return call, posteriors, mosaic_frac, mosaic_ci
-
-
-def _eff_to_bio_ff(raw_eff: float, mu_f: float, mu_m: float) -> float:
-    if raw_eff <= 0.0:
-        return 0.0
-    if raw_eff > 1.0:
-        return float("inf")
-    if abs(mu_f - mu_m) > 1e-9:
-        return float((raw_eff * mu_m) / ((1.0 - raw_eff) * mu_f + raw_eff * mu_m))
-    return float(raw_eff)
-
-
-def _compute_prenatal_lod(
-    sample_depth_per_mb: float,
-    sys_var_per_mb: float,
-    z_threshold: float,
-    lod_scale: float,
-    *,
-    bins: Sequence[BinResult] | None = None,
-    dyadic_kappas: tuple[float, float] = (1.0, 1.0),
-    sys_var_log2_auto: float = 0.0,
-    mu_f: float = 1.0,
-    mu_m: float = 1.0,
-) -> PrenatalLoDMetrics:
-    """Evaluate sample-adaptive 99%-power 35 Mb and 3 Mb biological prenatal LoD_FF."""
-    z_target = max(float(z_threshold), 0.1) + 2.3263479
-    auto_bins = (
-        tuple(br for br in bins if br.branch == BRANCH_AUTOSOMAL and br.starts.size > 0)
-        if bins is not None
-        else ()
-    )
-    se_pair: list[float | None] = [None, None]
-    if auto_bins:
-        k0, k1 = max(1.0, float(dyadic_kappas[0])), max(1.0, float(dyadic_kappas[1]))
-        scales = ((35_000_000, k0), (3_000_000, k1))
-        sys_v = max(0.0, float(sys_var_log2_auto))
-        win_ses: tuple[list[NDArray[np.float64]], list[NDArray[np.float64]]] = ([], [])
-        tot_omega, tot_bp = 0.0, 0.0
-        for br in auto_bins:
-            s_c = np.asarray(br.starts, dtype=np.int64)
-            e_c = np.asarray(br.ends, dtype=np.int64)
-            w_r = np.asarray(br.weights, dtype=np.float64)
-            u_c = (
-                (~np.asarray(br.masked, dtype=np.bool_)) & np.isfinite(w_r) & (w_r > 0)
-            )
-            if not bool(np.any(u_c)):
-                continue
-            w_c = np.where(u_c, w_r, 0.0)
-            tot_omega += float(np.sum(w_c))
-            tot_bp += float(np.sum(np.maximum(e_c[u_c] - s_c[u_c], 0)))
-            pos_w = (e_c - s_c)[e_c > s_c]
-            b_sz = max(1, int(np.median(pos_w))) if pos_w.size > 0 else 5_000
-            c_arr = np.asarray(br.contigs)
-            diff_c = (c_arr[1:] != c_arr[:-1]).astype(np.int64)
-            c_ids = np.cumsum(np.concatenate(([0], diff_c)))
-            cum_w = np.concatenate(([0.0], np.cumsum(w_c)))
-            cum_u = np.concatenate(([0], np.cumsum(u_c.astype(np.int64))))
-            for idx, (win_bp, kap) in enumerate(scales):
-                bs, be = partition_contiguous_superblocks(
-                    c_ids,
-                    bin_size=b_sz,
-                    block_bp=win_bp,
-                    starts=s_c,
-                    ends=e_c,
-                    max_gap_bp=2_000_000,
-                )
-                n_w, om, u_n = be - bs, cum_w[be] - cum_w[bs], cum_u[be] - cum_u[bs]
-                span_ok = (e_c[be - 1] - s_c[bs]) >= int(0.75 * win_bp)
-                keep = (n_w > 0) & span_ok & (u_n >= 0.5 * n_w) & (om > 0.0)
-                if bool(np.any(keep)):
-                    om_k = om[keep]
-                    se_k = np.sqrt(np.maximum(kap / om_k, 1.0 / om_k + sys_v) + 1e-8)
-                    win_ses[idx].append(se_k)
-        for idx, (win_bp, kap) in enumerate(scales):
-            if win_ses[idx]:
-                se_pair[idx] = float(np.median(np.concatenate(win_ses[idx])))
-            elif tot_omega > 0.0 and tot_bp > 0.0:
-                om_e = max((tot_omega / tot_bp) * float(win_bp), 1e-12)
-                se_pair[idx] = math.sqrt(max(kap / om_e, 1.0 / om_e + sys_v) + 1e-8)
-
-    if se_pair[0] is not None and se_pair[1] is not None:
-        r35_v = 2.0 * (2.0 ** min(z_target * se_pair[0], 20.0) - 1.0)
-        r3_v = 2.0 * (2.0 ** min(z_target * se_pair[1], 20.0) - 1.0)
-        raw_35 = min(max(r35_v, 0.005), 0.999)
-        raw_3 = min(max(r3_v, 0.005), 0.999)
-    else:
-        d_mb = max(float(sample_depth_per_mb), 1.0)
-        v_sys = max(float(sys_var_per_mb), 0.0)
-        r35_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 35.0) + v_sys / 35.0)
-        r3_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 3.0) + v_sys / 3.0)
-        raw_35 = min(max(r35_v, 0.005), 0.999)
-        raw_3 = min(max(r3_v, raw_35), 0.999)
-    lod_35 = min(_eff_to_bio_ff(raw_35, mu_f, mu_m) * lod_scale, 1.0)
-    lod_3 = min(max(_eff_to_bio_ff(raw_3, mu_f, mu_m) * lod_scale, lod_35), 1.0)
-    return PrenatalLoDMetrics(lod_ff_35mb=lod_35, lod_ff_3mb=lod_3)
-
-
-def _apply_chaotic_genome_guard(
-    segments: Sequence[SegmentResult],
-) -> tuple[tuple[SegmentResult, ...], tuple[str, ...]]:
-    auto_bp: dict[str, int] = {}
-    for seg in segments:
-        nc = normalize_chr(seg.contig)
-        if seg.call is not None and nc not in _NON_AUTOSOME_CHRS:
-            auto_bp[nc] = auto_bp.get(nc, 0) + max(0, int(seg.end - seg.start))
-    qual = [bp for bp in auto_bp.values() if bp >= _CHAOS_AUTOSOME_MIN_BP]
-    if len(qual) < _CHAOS_MIN_AUTOSOMES or sum(qual) < _CHAOS_TOTAL_MIN_BP:
-        return tuple(segments), ()
-    guarded = tuple(
-        replace(s, origin_call="INDETERMINATE", mosaic_fraction=None, mosaic_ci=None)
-        if s.origin_call is not None
-        else s
-        for s in segments
-    )
-    return guarded, (_CHAOS_WARNING,)
 
 
 def annotate_prenatal_origin_and_lod(
@@ -601,22 +587,42 @@ def annotate_prenatal_origin_and_lod(
         mu_m=mu_m,
     )
 
-    pf24 = _to_simplex(p_fetal_density, NUM_FRAG_BANDS, sizing_shift_bp=sizing_shift_bp)
-    pm24 = _to_simplex(
-        p_maternal_density, NUM_FRAG_BANDS, sizing_shift_bp=sizing_shift_bp
-    )
-    if pf24 is not None and pm24 is not None:
-        p0_24: NDArray[np.float64] | None = f_act * pf24 + (1.0 - f_act) * pm24
-        log_ratio_fm = np.log(np.maximum(pf24, 1e-12)) - np.log(np.maximum(pm24, 1e-12))
-    else:
-        pf24 = pm24 = p0_24 = None
-        log_ratio_fm = np.zeros(NUM_FRAG_BANDS, dtype=np.float64)
-    pf8 = _to_simplex(p_fetal_motif_8, NUM_MOTIF_GROUPS)
-    pm8 = _to_simplex(p_maternal_motif_8, NUM_MOTIF_GROUPS)
-    p0_8 = (
-        f_act * pf8 + (1.0 - f_act) * pm8
-        if pf8 is not None and pm8 is not None
+    f_bio_seg = float(np.clip(f_act, 0.001, 0.60))
+
+    auto_contigs: frozenset[str] | None = (
+        frozenset(c for b in bins if b.branch == BRANCH_AUTOSOMAL for c in b.contigs)
+        if bins
         else None
+    )
+
+    def _prep_pair(
+        pf_raw: Sequence[float] | NDArray[np.floating] | None,
+        pm_raw: Sequence[float] | NDArray[np.floating] | None,
+        width: int,
+        ps: BandPrefixSums | None,
+        shift: float = 0.0,
+    ) -> tuple[_OptF64, _OptF64, _OptF64]:
+        pf_v = _to_simplex(pf_raw, width, sizing_shift_bp=shift)
+        pm_v = _to_simplex(pm_raw, width, sizing_shift_bp=shift)
+        if pf_v is None or pm_v is None:
+            return None, None, None
+        return (
+            pf_v,
+            pm_v,
+            _neutral_autosomal_marginal(
+                ps, segments, width, autosomal_contigs=auto_contigs
+            ),
+        )
+
+    pf24, pm24, p0_24 = _prep_pair(
+        p_fetal_density,
+        p_maternal_density,
+        NUM_FRAG_BANDS,
+        prefix_sums,
+        sizing_shift_bp,
+    )
+    pf8, pm8, p0_8 = _prep_pair(
+        p_fetal_motif_8, p_maternal_motif_8, NUM_MOTIF_GROUPS, motif_prefix_sums
     )
     af_eff, am_eff = max(float(alpha_dm_frag), 1.0), max(float(alpha_dm_motif), 1.0)
 
@@ -744,21 +750,46 @@ def annotate_prenatal_origin_and_lod(
         origin_call: str | None = None
         mos_f: float | None = None
         mos_ci: tuple[float, float] | None = None
-        k_s = (
-            None
-            if prefix_sums is None
-            else prefix_sums.query(seg.contig, seg.start, seg.end)
-        )
-        k_m = (
-            None
-            if motif_prefix_sums is None
-            else motif_prefix_sums.query(seg.contig, seg.start, seg.end)
-        )
+        ps_f, ps_m = prefix_sums, motif_prefix_sums
+        k_s = None if ps_f is None else ps_f.query(seg.contig, seg.start, seg.end)
+        k_m = None if ps_m is None else ps_m.query(seg.contig, seg.start, seg.end)
         has_fk = k_s is not None and float(np.sum(k_s)) > 0.0
         has_mk = k_m is not None and float(np.sum(k_m)) > 0.0
+        seg_gain = (
+            (ratio_rel >= 0.0)
+            if (not has_call or ratio_rel != seg.ratio)
+            else (seg.call == "gain")
+        )
         if has_fk and k_s is not None:
             frag_sr = float(np.sum(k_s[:_SHORT_FRAG_BAND_STOP]) / float(np.sum(k_s)))
-            frag_llr = float(np.sum(k_s * log_ratio_fm))
+            if not is_y and pf24 is not None and pm24 is not None:
+                c_f0_s, delta_s = float(f_base_cn), (1.0 if seg_gain else -1.0)
+                phi_mu = _fetal_share_phi(c_f0_s, 2.0 + delta_s, f_bio_seg)
+                cand_phis = _fetal_constitutional_phis(
+                    c_f0_s, delta_s, f_bio_seg, twin_min_ff
+                )
+                bfs = [
+                    anchored_dm_log_bf(
+                        k_s,
+                        p0_24,
+                        pf24,
+                        pm24,
+                        phi_num=phi_fc,
+                        phi_den=phi_mu,
+                        f_bio=f_bio_seg,
+                        alpha=af_eff,
+                    )
+                    for _, phi_fc in cand_phis
+                ]
+                if all(bf is not None for bf in bfs):
+                    bf_vals = [float(bf) for bf in bfs if bf is not None]
+                    frag_llr = (
+                        bf_vals[0]
+                        if len(bf_vals) == 1
+                        else float(
+                            scipy.special.logsumexp(bf_vals) - math.log(len(bf_vals))
+                        )
+                    )
 
         can_origin = (
             (has_fk or has_mk)
@@ -768,7 +799,6 @@ def annotate_prenatal_origin_and_lod(
             and reason != "SCA_DISCORDANT"
         )
         if can_origin:
-            is_gain = ratio_rel >= 0.0 if ratio_rel != seg.ratio else seg.call == "gain"
             sig_l2 = (
                 abs(seg.ratio / seg.zscore)
                 if abs(seg.zscore) > 1e-6
@@ -783,7 +813,7 @@ def annotate_prenatal_origin_and_lod(
                 p0_24 if use_f else None,
                 f_act,
                 active_ff_se,
-                is_gain,
+                seg_gain,
                 depth_ff=f_eff,
                 twin_min_ff=twin_min_ff,
                 fetal_baseline_cn=f_base_cn,
@@ -859,11 +889,8 @@ def annotate_sample_prenatal_segments(
             )
         else:
             f_twin_min = 0.5 * float(pr.active_ff)
-    shift_bp = (
-        0.0
-        if bufs.meta.fragmentomics is None
-        else bufs.meta.fragmentomics.sizing_shift_bp
-    )
+    fm = bufs.meta.fragmentomics
+    shift_bp = 0.0 if fm is None else fm.sizing_shift_bp
     return annotate_prenatal_origin_and_lod(
         segments,
         prefix_sums=ps_frag,

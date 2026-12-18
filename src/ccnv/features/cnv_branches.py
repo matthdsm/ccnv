@@ -735,7 +735,7 @@ def fit_cnv_branches(
     cohort_n_mask: NDArray[np.bool_] | None,
     cohort_gc_q: NDArray[np.float32] | None,
 ) -> CnvBranchFitResult:
-    """Fit autosomal first, then anchor optional female_sex and male_sex CNV branches."""
+    """Fit autosomal first, then anchor optional female_sex and germline male_sex CNV branches."""
     n_samples = int(cohort.counts.shape[1])
     sex_specs: list[tuple[str, NDArray[np.integer], tuple[str, ...]]] = []
     female_contigs = tuple(
@@ -745,7 +745,8 @@ def fit_cnv_branches(
         empty_idx = np.empty(0, dtype=np.int64)
         if female_contigs:
             sex_specs.append((BRANCH_FEMALE_SEX, empty_idx, female_contigs))
-        sex_specs.append((BRANCH_MALE_SEX, empty_idx, sex_contigs))
+        if config.mode != "prenatal":
+            sex_specs.append((BRANCH_MALE_SEX, empty_idx, sex_contigs))
     elif not is_flat and sex_contigs and sexes is not None:
         labels = np.asarray(sexes)
         clean = (
@@ -763,8 +764,10 @@ def fit_cnv_branches(
         ):
             sex_specs.append((BRANCH_FEMALE_SEX, female_indices, female_contigs))
         if (
-            male_indices := np.flatnonzero((labels == "male") & clean)
-        ).size >= config.min_sex_group_size:
+            config.mode != "prenatal"
+            and (male_indices := np.flatnonzero((labels == "male") & clean)).size
+            >= config.min_sex_group_size
+        ):
             sex_specs.append((BRANCH_MALE_SEX, male_indices, sex_contigs))
 
     outcomes: list[_BranchFitOutcome] = []

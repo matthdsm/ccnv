@@ -22,6 +22,7 @@ _TRIM_CHUNK_BYTES: Final[int] = 32 * 1024 * 1024
 __all__ = [
     "assign_bins_to_prototypes",
     "compute_external_kish_loco_inflation",
+    "compute_prototype_distance_variance_inflation",
     "detect_dispersion_outlier_bins",
     "estimate_branch_arm_sys_var",
     "evaluate_external_prototype_baseline",
@@ -376,6 +377,43 @@ def compute_external_kish_loco_inflation(
     return (f_loco, support) if return_support else f_loco
 
 
+def compute_prototype_distance_variance_inflation(
+    mean_distance: NDArray[np.floating],
+    unmasked: NDArray[np.bool_],
+    *,
+    is_flat: bool = False,
+) -> NDArray[np.float64]:
+    """Compute per-bin prototype-distance variance inflation factor ``g_d >= 1.0``.
+
+    On flat FASTA references (``is_flat=True``), scales unmasked bins above the
+    positive median distance ``d_med`` by ``clip(d / d_med, 1.0, 20.0)``.
+    On empirical cohort references (``is_flat=False``), leaves typical bins at ``1.0``
+    and inflates upper-tail outliers beyond ``d_cut = d_med + 3 * mad_scale`` by
+    ``min((d / d_cut)^2, 25.0)``. Returns all ones when no finite positive unmasked
+    distance exists or when cohort MAD scale collapses.
+    """
+    d = np.asarray(mean_distance, dtype=np.float64)
+    u = np.asarray(unmasked, dtype=np.bool_)
+    if d.ndim != 1 or u.ndim != 1 or d.shape != u.shape:
+        raise InvalidInputError(
+            "mean_distance and unmasked must be 1D arrays of matching length"
+        )
+    pos_d = d[u & np.isfinite(d) & (d > 0.0)]
+    if pos_d.size == 0:
+        return np.ones(d.shape[0], dtype=np.float64)
+    d_med = float(np.median(pos_d))
+    if is_flat:
+        d_safe = np.where(np.isfinite(d) & (d > 0.0), d, d_med)
+        return np.where(u, np.clip(d_safe / d_med, 1.0, 20.0), 1.0)
+    s_d = mad_scale(pos_d)
+    if s_d <= 1e-9:
+        return np.ones(d.shape[0], dtype=np.float64)
+    d_cut = d_med + 3.0 * s_d
+    tail = u & np.isfinite(d) & (d > d_cut)
+    scaled = np.minimum(np.where(tail, d, d_cut) / d_cut, 5.0)
+    return np.where(tail, np.square(scaled), 1.0)
+
+
 def detect_dispersion_outlier_bins(
     r_store: NDArray[np.floating],
     f_loco: NDArray[np.floating],
@@ -383,10 +421,16 @@ def detect_dispersion_outlier_bins(
     usable: NDArray[np.bool_],
     *,
     trim_frac: float = 0.01,
-    phi_floor: float = 0.04,
+    phi_floor: float = 0.01,
     mad_mult: float = 6.0,
 ) -> NDArray[np.bool_]:
-    """Flag repeat/polymorphic extreme-dispersion bins via 1%-trimmed LOCO excess variance."""
+    """Flag repeat/polymorphic extreme-dispersion bins via 1%-trimmed LOCO excess variance.
+
+    Excess variance ``v_ex`` and ``phi_floor`` are in ``log2^2`` variance units
+    (default ``phi_floor = 0.01``, corresponding to ``0.10 log2`` SD or ~6.9%
+    natural-log depth CV), converting to natural-log ``bio_dispersion`` via
+    ``phi_nat = phi_log2 * LN2_SQ`` where ``LN2_SQ = (ln 2)^2``.
+    """
     if r_store.ndim != 2:
         raise InvalidInputError("r_store must be a 2D array of shape (U, N)")
     u_count, n_samples = r_store.shape

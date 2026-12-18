@@ -39,6 +39,7 @@ __all__ = [
     "QUAD_WEIGHTS_16",
     "evaluate_germline_mosaic_nb_bf",
     "integrate_bounded_loglik_gl16",
+    "mosaic_multiplicity_log_penalty",
 ]
 
 
@@ -278,3 +279,16 @@ def evaluate_germline_mosaic_nb_bf(
     ci_lo = round(min(max(post_mean - _Z_95_HALF * post_sd, m_lo), m_hi), 4)
     ci_hi = round(min(max(post_mean + _Z_95_HALF * post_sd, m_lo), m_hi), 4)
     return float(penalized_log_bf), float(post_mean), (ci_lo, ci_hi)
+
+
+def mosaic_multiplicity_log_penalty(
+    total_usable_bins: int,
+    n_usable: int,
+) -> float:
+    """Compute genome-wide locus-discovery multiplicity log-penalty for a mosaic segment.
+
+    Returns ``ln(max(total_usable_bins / max(n_usable, 1), 1.0))`` in nats, scaling
+    the neutral-vs-mosaic discovery barrier with effective genome-wide search count
+    without biasing within-locus integer-vs-mosaic state competition.
+    """
+    return math.log(max(float(total_usable_bins) / float(max(n_usable, 1)), 1.0))

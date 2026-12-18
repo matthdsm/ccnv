@@ -655,6 +655,9 @@ class TestPrenatalModelTrainingAndInference(unittest.TestCase):
             olm_bias=math.log(0.20 / 0.80),
             ffa_std=0.015,
             ffa_oof_r2=0.80,
+            ffa_cal_intercept=0.0,
+            ffa_cal_slope=1.0,
+            ffa_cal_sigma=0.015,
             ffy_std=0.008,
             ffy_slope=1.0,
         )
@@ -924,8 +927,9 @@ class TestPrenatalEndToEndIntegration(unittest.TestCase):
     def test_prenatal_pipeline_deliverables(self) -> None:
         ref_table = pq.read_table(self.prenatal_ref)
         branches = set(ref_table.column("branch").unique().to_pylist())
-        for b in (BRANCH_AUTOSOMAL, BRANCH_FEMALE_SEX, BRANCH_MALE_SEX):
+        for b in (BRANCH_AUTOSOMAL, BRANCH_FEMALE_SEX):
             self.assertIn(b, branches)
+        self.assertNotIn(BRANCH_MALE_SEX, branches)
         for b in (BRANCH_PRENATAL_AUTOSOMAL, BRANCH_PRENATAL_FFY):
             self.assertIn(b, branches)
 

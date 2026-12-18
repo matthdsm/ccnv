@@ -198,6 +198,7 @@ class TestV2AuditRegressions(unittest.TestCase):
             ),
             yfrac_threshold=0.0,
             ffa_std=0.015,
+            ffa_cal_sigma=0.015,
             ffa_oof_r2=0.80,
             ffy_std=0.010,
             clean_msy_bins=[],
@@ -205,7 +206,7 @@ class TestV2AuditRegressions(unittest.TestCase):
         counts = np.concatenate(
             [
                 np.full(40, 1_000, dtype=np.uint32),
-                np.full(40, 943, dtype=np.uint32),
+                np.full(40, 945, dtype=np.uint32),
                 np.full(10, 40, dtype=np.uint32),
             ]
         )

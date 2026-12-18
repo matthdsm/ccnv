@@ -503,13 +503,13 @@ class TestModeGuardrails(unittest.TestCase):
             write_reference_parquet(_reference_table(), reference_path)
 
             expected_msg = (
-                "reference was built in germline mode and lacks prenatal models; "
-                "rebuild reference with --mode prenatal or run predict with --mode germline"
+                "cannot run --mode prenatal against a 'germline' reference; "
+                "use --mode germline or provide a 'prenatal' reference"
             )
             with self.assertRaisesRegex(PredictError, expected_msg):
                 load_inputs(sample_path, reference_path, mode="prenatal")
 
-    def test_germline_mode_with_prenatal_ref_warns_and_filters_branches(self) -> None:
+    def test_germline_mode_with_prenatal_ref_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             directory = Path(tmpdir)
             sample_path = directory / "sample.ccnv"
@@ -517,18 +517,12 @@ class TestModeGuardrails(unittest.TestCase):
             write_sample_parquet(_prenatal_sample_table(), sample_path)
             write_reference_parquet(_prenatal_reference_table(), reference_path)
 
-            with self.assertLogs("ccnv.predict", level="WARNING") as cm:
-                inputs = load_inputs(sample_path, reference_path, mode="germline")
-
-            self.assertTrue(
-                any(
-                    "prenatal models are ignored in germline mode" in log
-                    for log in cm.output
-                )
+            expected_msg = (
+                "cannot run --mode germline against a 'prenatal' reference; "
+                "use --mode prenatal or provide a 'germline' reference"
             )
-            self.assertIn(BRANCH_AUTOSOMAL, inputs.branches)
-            self.assertNotIn(BRANCH_PRENATAL_AUTOSOMAL, inputs.branches)
-            self.assertNotIn(BRANCH_PRENATAL_FFY, inputs.branches)
+            with self.assertRaisesRegex(PredictError, expected_msg):
+                load_inputs(sample_path, reference_path, mode="germline")
 
 
 class TestPrenatalPredictPipeline(unittest.TestCase):

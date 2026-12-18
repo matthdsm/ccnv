@@ -38,7 +38,6 @@ from ccnv.models import (
     SegmentResult,
     assemble_reference_table,
 )
-from ccnv.qc.sample import summarize_fragmentomics_qc
 from ccnv.stats.fragmentomics import (
     FRAG_MAX_LEN,
     FRAG_MIN_LEN,
@@ -46,7 +45,6 @@ from ccnv.stats.fragmentomics import (
     align_histogram,
     estimate_dm_concentration_mom,
     predict_ff_fragmentomics,
-    predict_ff_kl_deconvolution,
 )
 from ccnv.stats.prenatal_sca import classify_sca_ray_4d, classify_twin_pregnancy
 
@@ -227,15 +225,20 @@ def _sample_frag(
 
 
 class TestPrenatalFragmentomicsAndAdvisoryTwins(unittest.TestCase):
-    """Verify nested-CV FF_size, [85, 220] bp lysis invariance, and advisory twins."""
+    """Verify nested-CV FF_size calibration and advisory twin guards."""
 
     def test_nested_cv_ff_size_std_matches_holdout_rmse_within_10_percent(self) -> None:
         rng = np.random.default_rng(_SEED)
-        pf, pm = _canonical_571_densities()
-        ff_tr = rng.permutation(np.linspace(0.05, 0.25, 40))
-        is_m = np.arange(40) % 2 == 0
+        pf0, pm0 = _canonical_571_densities()
+        x = np.arange(FRAG_MIN_LEN, FRAG_MAX_LEN + 1, dtype=np.float64)
+        tail = ((x >= 80.0) & (x <= 230.0)).astype(np.float64) * 5e-4
+        pf = (pf0 + 1.5 * tail) / float(np.sum(pf0 + 1.5 * tail))
+        pm = (pm0 + tail) / float(np.sum(pm0 + tail))
+        ff_tr = rng.permutation(np.linspace(0.05, 0.25, 100))
+        is_m = np.arange(100) % 2 == 0
         metas = [
-            _sample_frag(rng, float(ff_tr[i]), bool(is_m[i]), pf, pm) for i in range(40)
+            _sample_frag(rng, float(ff_tr[i]), bool(is_m[i]), pf, pm)
+            for i in range(100)
         ]
         fit = fit_cohort_fragmentomics_model(metas, is_m, ff_tr, seed=_SEED)
         if fit is None or fit.ff_frag_weights is None:
@@ -264,41 +267,12 @@ class TestPrenatalFragmentomicsAndAdvisoryTwins(unittest.TestCase):
             preds[i] = float(pred)
 
         rmse = float(np.sqrt(np.mean(np.square(preds - ff_va))))
+        res_cal = preds - (fit.ff_size_cal_intercept + fit.ff_size_cal_slope * ff_va)
+        ho_sig = float(np.sqrt(np.mean(np.square(res_cal))))
         self.assertGreater(rmse, 0.015)
-        self.assertLessEqual(
-            abs(fit.ff_size_std - rmse) / rmse,
-            0.10,
-            f"ff_size_std={fit.ff_size_std:.4f} vs holdout_rmse={rmse:.4f}",
-        )
-
-    def test_kl_85_220_lysis_invariance_and_ultra_hmw_warning_gating(self) -> None:
-        pf, pm = _canonical_571_densities()
-        h_clean = np.round(100_000.0 * (0.12 * pf + 0.88 * pm))
-        f_clean, _ = predict_ff_kl_deconvolution(h_clean, pf, pm)
-
-        h_lysed = h_clean.copy()
-        h_lysed[351:] += np.round(11_111.0 / float(FRAG_NUM_BINS - 351))
-        f_lysed, _ = predict_ff_kl_deconvolution(h_lysed, pf, pm)
-        self.assertLessEqual(abs(f_lysed - f_clean), 0.005)
-
-        h_dinuc = np.round(86_000.0 * (0.12 * pf + 0.88 * pm)).astype(np.int64)
-        h_dinuc[250:351] += 120
-        h_dinuc[351:371] += 100
-        f_dinuc = _frag_meta(h_dinuc)
-        self.assertGreaterEqual(f_dinuc.dinucleosome_fraction, 0.11)
-        self.assertLessEqual(f_dinuc.ultra_hmw_fraction, 0.03)
-        self.assertEqual(
-            (summarize_fragmentomics_qc(f_dinuc) or {}).get("warnings"), []
-        )
-
-        h_ultra = h_dinuc.copy()
-        h_ultra[351:451] += 50
-        f_ultra = _frag_meta(h_ultra)
-        self.assertGreater(f_ultra.ultra_hmw_fraction, 0.03)
-        self.assertEqual(
-            (summarize_fragmentomics_qc(f_ultra) or {}).get("warnings"),
-            ["WARN_HIGH_LEUKOCYTE_DNA"],
-        )
+        self.assertGreater(fit.ff_size_cal_slope, 0.5)
+        self.assertLessEqual(abs(fit.ff_size_std - rmse) / rmse, 0.10)
+        self.assertLessEqual(abs(fit.ff_size_cal_sigma - ho_sig) / ho_sig, 0.10)
 
     def test_advisory_twins_guard_against_ff_size_outliers_and_high_ff_singletons(
         self,
@@ -417,6 +391,8 @@ class TestPrenatalFfaFfxAndScaCalibration(unittest.TestCase):
         rot = auto_fit.pca_loadings[~auto_fit.masked].astype(np.float64)
         np.testing.assert_allclose(rot.T @ rot, np.eye(rot.shape[1]), atol=1e-4)
         self.assertGreater(float(meta.ffa_oof_r2 or 0.0), 0.50)
+        self.assertGreater(meta.ffa_cal_slope, 0.25)
+        self.assertGreaterEqual(meta.ffa_cal_sigma, 0.005)
 
         ref_tbl = assemble_reference_table(
             [
@@ -937,6 +913,52 @@ class TestPrenatalOriginDmAndLodCalibration(unittest.TestCase):
             l_t.lod_ff_35mb, min(1.0, l_f.lod_ff_35mb * 3.0), places=6
         )
         self.assertAlmostEqual(l_t.lod_ff_3mb, min(1.0, l_f.lod_ff_3mb * 3.0), places=6)
+
+    def test_affine_sca_sign_orientation_and_precision_floor(self) -> None:
+        ca, cs = (0.08, 0.17), (0.04, 0.55)
+        for row in (
+            ("XY", 0.24, 0.015, -0.12, 0.01, 0.24, 0.008, 0.11, 0.03, 0.172, 0.022),
+            ("XX", 0.030, 0.004, 0.0, 0.01, 0.0, 0.005, 0.085, 0.03, 0.0565, 0.02),
+            ("XX", 0.18, 0.015, 0.0, 0.01, None, 0.005, 0.11, 0.03, 0.140, 0.022),
+            ("XYY", 0.12, 0.01, -0.06, 0.01, 0.24, 0.01, None, 0.02, 0.106, 0.02),
+            ("XO", 0.12, 0.01, -0.06, 0.008, 0.0, 0.004, 0.10, 0.025, 0.106, 0.02),
+        ):
+            res = classify_sca_ray_4d(*row[3:], ffa_cal=ca, size_cal=cs)
+            self.assertEqual(res.call, row[0])
+            self.assertAlmostEqual(res.active_ff, row[1], delta=row[2])
+        se_w = classify_sca_ray_4d(
+            0.0, 0.01, 0.0, 0.005, 0.095, 0.025, None, ffa_cal=(0.08, 0.15)
+        )
+        se_z = classify_sca_ray_4d(
+            0.0, 0.01, 0.0, 0.005, 0.09, 0.025, None, ffa_cal=(0.09, 0.0)
+        )
+        self.assertEqual((se_w.call, se_w.active_ff_source), ("XX", "FFA"))
+        self.assertAlmostEqual(se_w.active_ff_se, 0.08, places=5)
+        self.assertTrue(0.095 < se_w.active_ff < 0.10)
+        self.assertEqual((se_z.call, se_z.active_ff_source), ("XX", "FFA"))
+        self.assertAlmostEqual(se_z.active_ff, 0.09, places=5)
+        self.assertAlmostEqual(se_z.active_ff_se, 0.08, places=5)
+        fm = classify_twin_pregnancy(
+            fetal_sex="M",
+            chry_score=2e-4,
+            yfrac_threshold=4e-5,
+            ffy=0.10,
+            sigma_ffy=0.005,
+            delta_x=-0.05,
+            sigma_x=0.008,
+            ffa=0.13,
+            sigma_ffa=0.025,
+            ff_size=0.13,
+            sigma_size=0.02,
+            active_ff=0.10,
+            active_ff_se=0.005,
+            active_ff_source="FUSED",
+            twins=True,
+            ffa_cal=(0.08, 0.25),
+            size_cal=(0.02, 0.55),
+        )
+        self.assertEqual(fm.twin.call, "FM")
+        self.assertAlmostEqual(fm.female_ff or 0.0, 0.10, delta=0.02)
 
 
 if __name__ == "__main__":

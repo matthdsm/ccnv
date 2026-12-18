@@ -12,16 +12,18 @@ from ccnv.features.prenatal_origin import _integrate_mosaic_state
 from ccnv.models import NUM_FRAG_BANDS
 from ccnv.stats.pca import pca_irlba_numpy
 from ccnv.stats.prenatal_math import (
+    ForwardFFCalibration,
     classify_sca_ray_4d,
     classify_twin_pregnancy,
     compute_autosomal_density,
-    effective_ffa_sigma,
     evaluate_poisson_msy_ffy,
+    fit_forward_ff_calibration,
     fit_forward_ffx_model,
     fit_msy_sex_mixture,
     fit_poisson_msy_ffy,
     fuse_active_fetal_fraction_student_t4,
 )
+from ccnv.stats.prenatal_sca import fuse_indirect_fetal_fraction
 from ccnv.stats.regression import fit_logit_linear_ensemble
 
 
@@ -449,6 +451,8 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
             0.15, 0.008, 0.20, 0.008, 0.08, 0.015, 0.08, 0.015
         )
         self.assertEqual(res_disc.call, "DISCORDANT_MIXED")
+        self.assertAlmostEqual(res_disc.active_ff, 0.08, places=4)
+        self.assertEqual(res_disc.active_ff_source, "FUSED")
 
     def test_student_t4_fusion_robust_against_single_modality_corruption(self) -> None:
         estimates = [0.08, 0.082, 0.079, 0.350]
@@ -577,44 +581,65 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
         self.assertGreater(m_hat_hi, 0.90)
 
 
-class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
-    def test_effective_ffa_sigma_inflates_only_when_shrunk_and_alt_channel_present(
-        self,
-    ) -> None:
-        shrunk_weights = [0.01525, 0.0, 0.0]
-        sig_inflated = effective_ffa_sigma(0.0375, shrunk_weights, has_alt_ff=True)
-        self.assertGreater(sig_inflated, 0.50)
-        self.assertAlmostEqual(sig_inflated, 0.25 * math.sqrt(0.10 / 0.01525), places=6)
+class TestTwinStoichiometryAndForwardCalibration(unittest.TestCase):
+    def test_fit_forward_ff_calibration_and_indirect_precision_floor(self) -> None:
+        f_lin = np.linspace(0.04, 0.24, 20)
+        cal_lin = fit_forward_ff_calibration(0.04 + 0.65 * f_lin, f_lin)
+        self.assertAlmostEqual(cal_lin.intercept, 0.04, places=6)
+        self.assertAlmostEqual(cal_lin.slope, 0.65, places=6)
+        self.assertAlmostEqual(cal_lin.sigma, 0.005, places=6)
 
-        sig_no_alt = effective_ffa_sigma(0.0375, shrunk_weights, has_alt_ff=False)
-        self.assertAlmostEqual(sig_no_alt, 0.0375, places=6)
-
-        sig_none_alt = effective_ffa_sigma(0.0375, None, has_alt_ff=True)
-        self.assertAlmostEqual(sig_none_alt, 0.25 * math.sqrt(0.10 / 0.01), places=6)
-
-        unshrunk_weights = [0.20, 0.15]
-        sig_unshrunk = effective_ffa_sigma(0.0375, unshrunk_weights, has_alt_ff=True)
-        self.assertAlmostEqual(sig_unshrunk, 0.0375, places=6)
-
-        sig_floor = effective_ffa_sigma(0.001, unshrunk_weights, has_alt_ff=False)
-        self.assertAlmostEqual(sig_floor, 0.005, places=6)
-
-        sig_bad_r2 = effective_ffa_sigma(
-            0.0375, unshrunk_weights, has_alt_ff=True, ffa_oof_r2=0.01
+        rng = np.random.default_rng(7)
+        y_n = 0.03 + 0.50 * f_lin + rng.normal(0.0, 0.015, size=f_lin.size)
+        cal_n = fit_forward_ff_calibration(
+            np.concatenate([y_n, [np.nan, np.inf]]),
+            np.concatenate([f_lin, [0.10, 0.12]]),
         )
-        self.assertGreater(sig_bad_r2, 0.20)
-        sig_good_r2 = effective_ffa_sigma(
-            0.0375, shrunk_weights, has_alt_ff=True, ffa_oof_r2=0.45
+        self.assertGreater(cal_n.slope, 0.25)
+        self.assertAlmostEqual(cal_n.sigma, 0.015, delta=0.008)
+        y_neg = 0.20 - 0.5 * f_lin
+        cal_neg = fit_forward_ff_calibration(y_neg, f_lin)
+        self.assertEqual(cal_neg.slope, 0.0)
+        self.assertAlmostEqual(cal_neg.intercept, float(np.mean(y_neg)))
+        self.assertEqual(
+            fit_forward_ff_calibration([], []), ForwardFFCalibration(0.0, 0.0, 0.25)
         )
-        self.assertAlmostEqual(sig_good_r2, 0.0375, places=6)
+        self.assertEqual(
+            fit_forward_ff_calibration([0.11], [0.10]),
+            ForwardFFCalibration(0.11, 0.0, 0.25),
+        )
+        cal_sm = fit_forward_ff_calibration(
+            [0.08, 0.10, 0.12, 0.14], [0.05, 0.10, 0.15, 0.20]
+        )
+        self.assertEqual((cal_sm.slope, round(cal_sm.intercept, 6)), (0.0, 0.11))
+        self.assertGreaterEqual(cal_sm.sigma, 0.02)
+        self.assertEqual(
+            fit_forward_ff_calibration(np.full(8, 0.10), f_lin[:8]),
+            ForwardFFCalibration(0.10, 0.0, 0.005),
+        )
+        f_aff, se_aff = fuse_active_fetal_fraction_student_t4(
+            [0.095], [0.01], intercepts=[0.045], slopes=[0.5]
+        )
+        self.assertAlmostEqual(f_aff, 0.10, places=5)
+        self.assertAlmostEqual(se_aff, 0.02, places=5)
+        f_hi, se_hi = fuse_indirect_fetal_fraction(
+            [(0.0565, 0.04, 0.55, 0.02)], [(0.0565, 0.02)]
+        )
+        self.assertAlmostEqual(f_hi, 0.03, places=4)
+        self.assertAlmostEqual(se_hi, 0.02 / 0.55, places=4)
+        f_lo, se_lo = fuse_indirect_fetal_fraction(
+            [(0.095, 0.08, 0.15, 0.025)], [(0.095, 0.025)]
+        )
+        self.assertAlmostEqual(se_lo, 0.08, places=5)
+        self.assertTrue(0.095 < f_lo < 0.10)
 
     def test_classify_twin_pregnancy_and_sca_cohort_concordance(
         self,
     ) -> None:
         yfrac_thresh = 0.000043
-        olm_norm = 0.01525
-        sigma_ffa_eff = effective_ffa_sigma(0.0375, [olm_norm], has_alt_ff=True)
-        sigma_size = 0.0247
+        ffa_cal = (0.100, 0.02)
+        sigma_ffa_eff = 0.005
+        sigma_size = 0.018
         sigma_ffy = 0.0050
         sigma_x = 0.5 * 0.009393 / 0.398684
 
@@ -646,6 +671,7 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
         ) in empirical_twins:
             truth_sexes = (truth_call[0], truth_call[1])
             delta_x = -0.5 * ffx
+            cal_row = (0.102, 0.0) if sid == "sample1" else ffa_cal
             cls = classify_twin_pregnancy(
                 fetal_sex="F" if sex == "F" else "M",
                 chry_score=chry_sc,
@@ -662,7 +688,7 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
                 active_ff_se=0.015,
                 active_ff_source="FUSED",
                 twins=True,
-                olm_norm=olm_norm,
+                ffa_cal=cal_row,
             )
             self.assertEqual(cls.twin.call, truth_call, f"Failed on {sid}")
             self.assertEqual(cls.twin.fetal_sexes, truth_sexes, f"Failed on {sid}")
@@ -680,7 +706,10 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
             elif truth_call == "FM":
                 self.assertAlmostEqual(cls.male_ff or 0.0, ffy or 0.0, places=5)
                 self.assertGreater(cls.female_ff or 0.0, 0.0)
-                self.assertEqual(cls.active_ff_source, "FF_SIZE")
+                if sid == "sample1":
+                    self.assertEqual(cls.active_ff_source, "FF_SIZE")
+                else:
+                    self.assertIn(cls.active_ff_source, ("FUSED", "FF_SIZE"))
             else:
                 self.assertGreater(cls.male_ff or 0.0, 0.0)
                 self.assertEqual(cls.female_ff, 0.0)
@@ -705,6 +734,7 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
                 sigma_ffa=sigma_ffa_eff,
                 ff_size=ff_size,
                 sigma_size=sigma_size,
+                ffa_cal=ffa_cal,
                 clinical_priors=fem_p if fsex == "F" else male_p,
             )
             self.assertEqual(sca_cls.call, truth_sca, f"SCA failed on {sid}")
@@ -724,7 +754,7 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
                 active_ff_se=sca_cls.active_ff_se,
                 active_ff_source=sca_cls.active_ff_source,
                 twins=False,
-                olm_norm=olm_norm,
+                ffa_cal=ffa_cal,
             )
             self.assertEqual(twin_cls.gestation, "singleton", f"Twin failed on {sid}")
             self.assertFalse(twin_cls.twin.is_twin, f"Twin failed on {sid}")
@@ -746,7 +776,6 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
             active_ff_se=0.01,
             active_ff_source="FUSED",
             twins=False,
-            olm_norm=0.50,
         )
         self.assertEqual(fm_auto.gestation, "singleton")
         self.assertFalse(fm_auto.twin.is_twin)
@@ -862,7 +891,7 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
             active_ff_se=0.006,
             active_ff_source="FFY",
             twins=False,
-            olm_norm=0.01525,
+            ffa_cal=(0.10, 0.0),
         )
         self.assertEqual(no_size_male.gestation, "singleton")
         self.assertEqual(no_size_male.twin.call, "MM")
@@ -948,7 +977,6 @@ class TestTwinStoichiometryAndDegenerateFFASigma(unittest.TestCase):
             active_ff_se=0.005,
             active_ff_source="FFY",
             twins=True,
-            olm_norm=0.50,
         )
         self.assertEqual(unequal_fm.twin.call, "FM")
         self.assertEqual(unequal_fm.active_ff_source, "FF_SIZE")

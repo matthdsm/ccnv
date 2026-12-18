@@ -46,7 +46,6 @@ from ccnv.stats.neighbors import (
 from ccnv.stats.pca import project_huber_pca_wave
 from ccnv.stats.prenatal_math import (
     compute_autosomal_density,
-    effective_ffa_sigma,
     fuse_active_fetal_fraction_student_t4,
 )
 
@@ -527,33 +526,47 @@ def resolve_chry_anchor_ff(
     if prenatal_result.sca.call != "XY" or prenatal_result.ffy is None:
         return f_base, se_base
 
+    se_ffx = max(
+        float(pm.female_chrx_ratio_std) / max(abs(float(pm.alpha_1)), 1e-6),
+        0.015,
+    )
     if is_fm_twin:
-        f_off = (
-            max(float(prenatal_result.ffx), 1e-4)
-            if math.isfinite(prenatal_result.ffx) and prenatal_result.ffx > 0.015
-            else f_base
+        has_off_channel = (
+            math.isfinite(prenatal_result.ffx) and prenatal_result.ffx > 0.015
         )
-        se_off = max(2.0 * float(pm.female_chrx_ratio_std), 0.015)
+        f_off = max(float(prenatal_result.ffx), 1e-4) if has_off_channel else f_base
+        se_off = se_ffx
     else:
-        off_ests = [float(prenatal_result.ffa), float(prenatal_result.ffx)]
-        off_ses = [
-            max(
-                effective_ffa_sigma(
-                    float(pm.ffa_std),
-                    pm.olm_weights,
-                    has_alt_ff=True,
-                    ffa_oof_r2=pm.ffa_oof_r2,
-                ),
-                0.01,
-            ),
-            max(2.0 * float(pm.female_chrx_ratio_std), 0.015),
-        ]
-        if prenatal_result.ff_size is not None and math.isfinite(
-            prenatal_result.ff_size
+        off_ests: list[float] = []
+        off_ses: list[float] = []
+        off_ints: list[float] = []
+        off_slopes: list[float] = []
+        if math.isfinite(prenatal_result.ffx):
+            off_ests.append(float(prenatal_result.ffx))
+            off_ses.append(se_ffx)
+            off_ints.append(0.0)
+            off_slopes.append(1.0)
+        if math.isfinite(prenatal_result.ffa) and float(pm.ffa_cal_slope) > 1e-6:
+            off_ests.append(float(prenatal_result.ffa))
+            off_ses.append(max(float(pm.ffa_cal_sigma), 0.005))
+            off_ints.append(float(pm.ffa_cal_intercept))
+            off_slopes.append(float(pm.ffa_cal_slope))
+        if (
+            prenatal_result.ff_size is not None
+            and math.isfinite(prenatal_result.ff_size)
+            and float(pm.ff_size_cal_slope) > 1e-6
         ):
             off_ests.append(float(prenatal_result.ff_size))
-            off_ses.append(max(float(pm.ff_size_std), 0.01))
-        f_off, se_off = fuse_active_fetal_fraction_student_t4(off_ests, off_ses)
+            off_ses.append(max(float(pm.ff_size_cal_sigma), 0.005))
+            off_ints.append(float(pm.ff_size_cal_intercept))
+            off_slopes.append(float(pm.ff_size_cal_slope))
+        has_off_channel = bool(off_ests)
+        if has_off_channel:
+            f_off, se_off = fuse_active_fetal_fraction_student_t4(
+                off_ests, off_ses, intercepts=off_ints, slopes=off_slopes
+            )
+        else:
+            f_off, se_off = f_base, se_base
 
     ffy_val = float(prenatal_result.ffy)
 
@@ -580,7 +593,7 @@ def resolve_chry_anchor_ff(
                 )
                 return max(f_intact, 1e-4), max(1.5 * se_ffy_obs, 0.008)
 
-    if not is_fm_twin:
+    if not is_fm_twin and has_off_channel:
         sigma_diff = math.sqrt(se_ffy_obs**2 + float(pm.ffy_std) ** 2 + se_off**2)
         if se_off <= 0.06 and abs(ffy_val - f_off) > 1.8 * sigma_diff:
             return max(f_off, 1e-4), se_off

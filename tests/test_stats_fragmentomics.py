@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from helpers import encode_kmer_4, make_sample_table
@@ -23,6 +24,7 @@ from ccnv.models import (
     PrenatalModelMetadata,
     SampleBuffers,
 )
+from ccnv.qc.sample import summarize_fragmentomics_qc
 from ccnv.stats.fragmentomics import (
     CANONICAL_CHROMATOSOME_BP,
     FRAG_MAX_LEN,
@@ -361,6 +363,52 @@ class TestFragmentomicsKernels(unittest.TestCase):
         self.assertIsNone(fit.ff_frag_feature_mean)
         self.assertIsNone(fit.ff_frag_feature_scale)
         self.assertEqual(fit.ff_size_std, 0.018)
+        self.assertEqual(fit.ff_size_cal_intercept, 0.0)
+        self.assertEqual(fit.ff_size_cal_slope, 1.0)
+        self.assertEqual(fit.ff_size_cal_sigma, 0.08)
+
+    def test_predict_ff_fragmentomics_f_ens_primary_and_kl_fallback(self) -> None:
+        lengths = np.arange(FRAG_MIN_LEN, FRAG_MAX_LEN + 1, dtype=np.float64)
+        p_f = np.exp(-0.5 * ((lengths - 143.0) / 10.0) ** 2)
+        p_f /= np.sum(p_f)
+        p_m = np.exp(-0.5 * ((lengths - 166.0) / 12.0) ** 2)
+        p_m /= np.sum(p_m)
+        hist = np.round(100_000.0 * (0.25 * p_f + 0.75 * p_m))
+        motifs = [20] * 256
+        zero_w = np.zeros(35, dtype=np.float64)
+        zero_m = np.zeros(35, dtype=np.float64)
+        unit_s = np.ones(35, dtype=np.float64)
+        bias_008 = float(np.log(0.08 / 0.92))
+
+        with patch(
+            "ccnv.stats.fragmentomics.predict_ff_kl_deconvolution",
+            side_effect=AssertionError(
+                "f_kl must not run when 35-feature weights exist"
+            ),
+        ):
+            pred_ens = predict_ff_fragmentomics(
+                hist,
+                motifs,
+                paired_end=True,
+                p_fetal_density=p_f,
+                p_maternal_density=p_m,
+                ff_frag_weights=zero_w,
+                ff_frag_bias=bias_008,
+                ff_frag_feature_mean=zero_m,
+                ff_frag_feature_scale=unit_s,
+            )
+        self.assertIsNotNone(pred_ens)
+        self.assertAlmostEqual(float(pred_ens or 0.0), 0.08, places=6)
+
+        pred_kl = predict_ff_fragmentomics(
+            hist,
+            motifs,
+            paired_end=True,
+            p_fetal_density=p_f,
+            p_maternal_density=p_m,
+        )
+        self.assertIsNotNone(pred_kl)
+        self.assertAlmostEqual(float(pred_kl or 0.0), 0.25, delta=0.015)
 
     def test_align_reference_to_weighted_sample_deleted_and_fisher_weighting(
         self,
@@ -743,6 +791,55 @@ class TestFragmentomicsDeconvolutionAndFisher(unittest.TestCase):
             np.testing.assert_allclose(eff_c, 40.0 * scale, rtol=1e-6)
             np.testing.assert_allclose(kappa_cp, scale, rtol=1e-6)
             np.testing.assert_allclose(kappa_cp / eff_c, 1.0 / 40.0, rtol=1e-6)
+
+    def test_kl_85_220_lysis_invariance_and_ultra_hmw_warning_gating(self) -> None:
+        pf, pm = self.p_f_true, self.p_m_true
+        h_clean = np.round(100_000.0 * (0.12 * pf + 0.88 * pm))
+        f_clean, _ = predict_ff_kl_deconvolution(h_clean, pf, pm)
+
+        h_lysed = h_clean.copy()
+        h_lysed[351:] += np.round(11_111.0 / float(FRAG_NUM_BINS - 351))
+        f_lysed, _ = predict_ff_kl_deconvolution(h_lysed, pf, pm)
+        self.assertLessEqual(abs(f_lysed - f_clean), 0.005)
+
+        def _make_meta(hist: NDArray[np.int64]) -> FragmentomicsMetadata:
+            total = max(int(np.sum(hist)), 1)
+            return FragmentomicsMetadata(
+                paired_end=True,
+                total_paired_fragments=total,
+                chromatosome_mode_bp=166.0,
+                core_shoulder_bp=143.0,
+                sizing_shift_bp=0.0,
+                self_referenced_peak_ratio=0.50,
+                dinucleosome_fraction=float(np.sum(hist[250:351])) / float(total),
+                high_mw_fraction=float(np.sum(hist[221:])) / float(total),
+                helical_10bp_amplitude=0.05,
+                helical_10bp_phase=0.0,
+                motif_diversity_score=0.95,
+                hist_autosomal=[int(v) for v in hist],
+                hist_chry=[0] * FRAG_NUM_BINS,
+                hist_chrx=[0] * FRAG_NUM_BINS,
+                end_motif_counts=[400] * 64 + [200] * 192,
+            )
+
+        h_dinuc = np.round(86_000.0 * (0.12 * pf + 0.88 * pm)).astype(np.int64)
+        h_dinuc[250:351] += 120
+        h_dinuc[351:371] += 100
+        f_dinuc = _make_meta(h_dinuc)
+        self.assertGreaterEqual(f_dinuc.dinucleosome_fraction, 0.11)
+        self.assertLessEqual(f_dinuc.ultra_hmw_fraction, 0.03)
+        self.assertEqual(
+            (summarize_fragmentomics_qc(f_dinuc) or {}).get("warnings"), []
+        )
+
+        h_ultra = h_dinuc.copy()
+        h_ultra[351:451] += 50
+        f_ultra = _make_meta(h_ultra)
+        self.assertGreater(f_ultra.ultra_hmw_fraction, 0.03)
+        self.assertEqual(
+            (summarize_fragmentomics_qc(f_ultra) or {}).get("warnings"),
+            ["WARN_HIGH_LEUKOCYTE_DNA"],
+        )
 
 
 if __name__ == "__main__":

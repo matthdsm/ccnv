@@ -145,7 +145,7 @@
                     </valid>
                 </sanitizer>
             </param>
-            <param argument="--sex-contig" type="text" optional="true" value="" label="Sex contigs (optional, comma- or space-separated)" help="Override default sex contigs (default: X,Y,chrX,chrY).">
+            <param argument="--sex-contig" type="text" optional="true" value="" label="Sex contigs (optional, comma- or space-separated)" help="Override default sex contigs (defaults to X,Y,chrX,chrY intersected with sample contigs in cohort mode; omitted in flat FASTA mode unless specified).">
                 <sanitizer invalid_char="">
                     <valid initial="string.ascii_letters,string.digits">
                         <add value=","/>

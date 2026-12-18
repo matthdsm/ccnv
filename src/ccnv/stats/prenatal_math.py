@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,10 +19,13 @@ from ccnv.stats.prenatal_sca import (
     classify_sca_ray_4d,
     classify_twin_pregnancy,
     fuse_active_fetal_fraction_student_t4,
+    fuse_indirect_fetal_fraction,
+    prepare_indirect_ff_channels,
 )
 from ccnv.stats.regression import mad_scale
 
 __all__ = [
+    "ForwardFFCalibration",
     "MSYSexModel",
     "PoissonFFYModel",
     "SCARayClassification",
@@ -31,13 +33,24 @@ __all__ = [
     "classify_sca_ray_4d",
     "classify_twin_pregnancy",
     "compute_autosomal_density",
-    "effective_ffa_sigma",
     "evaluate_poisson_msy_ffy",
+    "fit_forward_ff_calibration",
     "fit_forward_ffx_model",
     "fit_msy_sex_mixture",
     "fit_poisson_msy_ffy",
     "fuse_active_fetal_fraction_student_t4",
+    "fuse_indirect_fetal_fraction",
+    "prepare_indirect_ff_channels",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ForwardFFCalibration:
+    """Linear Gaussian OOF forward calibration y | f ~ N(intercept + slope * f, sigma^2)."""
+
+    intercept: float
+    slope: float
+    sigma: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,30 +72,53 @@ class PoissonFFYModel:
     pooled_bg_rate: float
 
 
-def effective_ffa_sigma(
-    sigma_ffa: float,
-    olm_weights: Sequence[float] | NDArray[np.floating] | None,
+def fit_forward_ff_calibration(
+    oof_predictions: ArrayLike,
+    targets: ArrayLike,
     *,
-    has_alt_ff: bool,
-    ffa_oof_r2: float | None = None,
-) -> float:
-    """Compute effective FFA standard error, inflating on poor OOF R^2 or shrunk OLM weights."""
-    base = max(float(sigma_ffa), 0.005)
-    if not has_alt_ff:
-        return float(base)
-    if ffa_oof_r2 is not None and math.isfinite(float(ffa_oof_r2)):
-        r2 = float(ffa_oof_r2)
-        if r2 < 0.05:
-            return float(max(base, 0.25 * math.sqrt(0.05 / max(r2, 0.005))))
-        return float(base)
-    olm_norm = (
-        float(np.linalg.norm(np.asarray(olm_weights, dtype=np.float64)))
-        if olm_weights is not None and len(olm_weights) > 0
-        else 0.0
+    min_sigma: float = 0.005,
+) -> ForwardFFCalibration:
+    """Fit linear Gaussian OOF forward calibration y | f ~ N(a + b * f, sigma^2)."""
+    y = np.asarray(oof_predictions, dtype=np.float64).ravel()
+    f = np.asarray(targets, dtype=np.float64).ravel()
+    if y.size != f.size:
+        raise InvalidInputError(
+            "oof_predictions and targets must have identical length"
+        )
+    sigma_floor = float(min_sigma)
+    if not math.isfinite(sigma_floor) or sigma_floor <= 0.0:
+        raise InvalidInputError(
+            f"min_sigma must be positive and finite, got {min_sigma!r}"
+        )
+
+    valid = np.isfinite(y) & np.isfinite(f)
+    n = int(np.count_nonzero(valid))
+    if n == 0:
+        return ForwardFFCalibration(0.0, 0.0, max(0.25, sigma_floor))
+
+    y_valid = y[valid]
+    f_valid = f[valid]
+    var_f = float(np.var(f_valid))
+    std_y = float(np.std(y_valid))
+    if n < 5 or var_f <= 1e-8 or std_y <= 1e-12:
+        scale = (
+            max(mad_scale(y_valid), std_y, sigma_floor)
+            if n >= 2
+            else max(0.25, sigma_floor)
+        )
+        return ForwardFFCalibration(float(np.median(y_valid)), 0.0, scale)
+
+    f_mean = float(np.mean(f_valid))
+    y_mean = float(np.mean(y_valid))
+    cov_fy = float(np.mean((f_valid - f_mean) * (y_valid - y_mean)))
+    slope = max(cov_fy / var_f, 0.0)
+    intercept = y_mean - slope * f_mean
+    residuals = y_valid - (intercept + slope * f_valid)
+    sigma = max(
+        float(np.sqrt(np.sum(np.square(residuals)) / float(n - 2))),
+        sigma_floor,
     )
-    if olm_norm < 0.10:
-        return float(max(base, 0.25 * math.sqrt(0.10 / max(olm_norm, 0.01))))
-    return float(base)
+    return ForwardFFCalibration(float(intercept), float(slope), float(sigma))
 
 
 def _poisson_logpmf(

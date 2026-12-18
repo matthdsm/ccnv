@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal, overload
@@ -138,6 +138,7 @@ def _preload_sample_track_overrides(
     gc_path: Path | None,
     mappability_path: Path | None,
     mode: AnalysisMode,
+    extra_contigs: Sequence[str] = (),
 ) -> tuple[
     NDArray[np.float64] | None,
     NDArray[np.float32] | None,
@@ -152,7 +153,9 @@ def _preload_sample_track_overrides(
         (*branches, BRANCH_PRENATAL_FFY) if mode == "prenatal" else branches
     )
     sub_ref = filter_reference_branches(reference, track_branches)
-    ref_contigs = unique_dictionary_contigs(sub_ref.column("contig"))
+    ref_contigs = list(unique_dictionary_contigs(sub_ref.column("contig")))
+    if mode == "prenatal":
+        ref_contigs.extend(extra_contigs if extra_contigs else ("chrX", "X"))
     lookup = ContigLookup.from_names(sample.meta.contig_order)
     target_contigs: set[str] = set()
     for c_name in ref_contigs:
@@ -224,6 +227,14 @@ def _normalize_branches_once(
                 gc_path=config.gc,
                 mappability_path=config.mappability,
                 mode=config.mode,
+                extra_contigs=(
+                    inputs.ref_meta.sex_contigs
+                    if (
+                        inputs.ref_meta is not None
+                        and inputs.ref_meta.sex_contigs is not None
+                    )
+                    else ()
+                ),
             )
         )
     has_overrides = (
@@ -344,6 +355,11 @@ def run(config: PredictConfig) -> PredictionOutputs:
         gc_path=config.gc,
         mappability_path=config.mappability,
         mode=config.mode,
+        extra_contigs=(
+            inputs.ref_meta.sex_contigs
+            if (inputs.ref_meta is not None and inputs.ref_meta.sex_contigs is not None)
+            else ()
+        ),
     )
 
     prenatal_meta: PrenatalModelMetadata | None = None
@@ -587,6 +603,13 @@ def load_inputs(
     except (OSError, pa.ArrowException, SchemaError, ExtractError, ValueError) as err:
         raise PredictError(f"failed to read reference {reference_path}: {err}") from err
 
+    if mode != ref_meta_obj.mode:
+        req_mode, ref_mode = str(mode), str(ref_meta_obj.mode)
+        raise PredictError(
+            f"cannot run --mode {req_mode} against a {ref_mode!r} reference; "
+            f"use --mode {ref_mode} or provide a {req_mode!r} reference"
+        )
+
     if sample_path.suffix.lower() in {".bam", ".cram"}:
         sample = extract_for_predict(
             sample_path,
@@ -607,26 +630,6 @@ def load_inputs(
             ValueError,
         ) as err:
             raise PredictError(f"failed to read sample {sample_path}: {err}") from err
-
-    if mode == "prenatal" and ref_meta_obj.mode != "prenatal":
-        raise PredictError(
-            "reference was built in germline mode and lacks prenatal models; "
-            "rebuild reference with --mode prenatal or run predict with --mode germline"
-        )
-    if mode == "germline" and ref_meta_obj.mode == "prenatal":
-        if (
-            ref_meta_obj.prenatal is not None
-            and ref_meta_obj.prenatal.band_fisher_weights is not None
-        ):
-            raise PredictError(
-                "reference CNV branches were trained with prenatal Fisher fragment "
-                "weights and cannot be used in germline mode; rebuild a germline "
-                "reference or run with --mode prenatal"
-            )
-        logger.warning(
-            "reference was built in prenatal mode; "
-            "prenatal models are ignored in germline mode"
-        )
 
     branch_vals = set(ref_meta_obj.branches)
     if BRANCH_AUTOSOMAL not in branch_vals:

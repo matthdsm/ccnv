@@ -31,7 +31,7 @@ Commands accept `--prefix` and append canonical suffixes automatically; omit fil
 
 - **0-Based Half-Open Coordinates**: All internal bins, `.ccnv` Parquet tables, and BED deliverables use 0-based half-open `[start, end)` intervals. VCFv4.2 deliverables use 1-based closed coordinates per the VCFv4.2 specification.
 - **Natural Contig Ordering**: Output records in BED, VCF, and HTML reports follow natural contig sort order (`chr1`–`chr22`, `chrX`, `chrY`, or organism-specific header contigs). Sample `.ccnv` Parquet files preserve exact alignment header contig order and partial final bin bounds.
-- **Single-Pass BGZF & Automatic `.tbi` / `.csi` Indexing**: BED and VCF files are written in a single streaming pass via the compiled Rust [`ccnv._core`](https://github.com/matthdsm/ccnv/blob/master/crates/ccnv-core/src/bgzf_index.rs) writer (`noodles-bgzf`, `noodles-tabix`, `noodles-csi`). Standard Tabix (`.tbi`) indexes are emitted by default, switching automatically to `.csi` whenever any contig exceeds `512 MiB` ($2^{29} = 536{,}870{,}912\text{ bp}$).
+- **Single-Pass BGZF & Automatic `.tbi` / `.csi` Indexing**: BED and VCF files are written in a single streaming pass via the compiled Rust [`ccnv._core`](https://github.com/matthdsm/ccnv/blob/master/crates/ccnv-core/src/bgzf_index.rs) writer (`noodles-bgzf`, `noodles-tabix`, `noodles-csi`). Standard Tabix (`.tbi`) indexes are emitted by default, switching automatically to `.csi` whenever any contig exceeds `512 Mbp` ($2^{29} = 536{,}870{,}912\text{ bp}$).
 
 ## Parquet Artifacts (`<prefix>.ccnv`)
 
@@ -57,11 +57,11 @@ JSON-encoded Parquet schema metadata records `ccnv.artifact_kind` (`"sample"`), 
 
 ### Reference Parquet (`reference`)
 
-Reference tables store 18 columns partitioned by `branch` (`autosomal`, `female_sex`, `male_sex`, plus `prenatal_autosomal` at `100 kb` and `prenatal_ffy` at `5 kb` `chrY` in `--mode prenatal`). Top-level JSON-encoded Parquet schema metadata records `ccnv.artifact_kind` (`"reference"`), `ccnv.schema_version`, `ccnv.coordinate_system`, and `ccnv.contig_lengths`, alongside model hyperparameters in `ccnv.model` (including optional anonymous `cohort_qc` screening summaries, per-branch arm systematic variance `branch_sys_var_log2`, and pre-EB repeat auto-mask tallies `repeat_mask_summary`) and scalar prenatal hyperparameters under `ccnv.prenatal` metadata (35-feature `ff_frag_*`, `ffa_oof_r2`, `alpha_dm_frag`, `alpha_dm_motif`, `p_fetal_motif_8`, `p_maternal_motif_8`).
+Reference tables store 18 columns partitioned by `branch` (`autosomal`, `female_sex`, and `male_sex` in `--mode germline`; `autosomal`, optional `female_sex`, `prenatal_autosomal` at `100 kb`, and `prenatal_ffy` at `5 kb` `chrY`—omitting `male_sex`—in `--mode prenatal`). Top-level JSON-encoded Parquet schema metadata records `ccnv.artifact_kind` (`"reference"`), `ccnv.schema_version`, `ccnv.coordinate_system`, and `ccnv.contig_lengths`, alongside model hyperparameters in `ccnv.model` (including optional anonymous `cohort_qc` screening summaries, per-branch arm systematic variance `branch_sys_var_log2`, and pre-EB repeat auto-mask tallies `repeat_mask_summary`) and scalar prenatal hyperparameters under `ccnv.prenatal` metadata (35-feature `ff_frag_*`, `ffa_oof_r2`, linear Gaussian OOF forward calibrations `ffa_cal_intercept`/`ffa_cal_slope`/`ffa_cal_sigma` and `ff_size_cal_intercept`/`ff_size_cal_slope`/`ff_size_cal_sigma`, `alpha_dm_frag`, `alpha_dm_motif`, `p_fetal_motif_8`, `p_maternal_motif_8`).
 
 | Column | Arrow Type | Description |
 | :--- | :--- | :--- |
-| `branch` | `dictionary<values=string, indices=int8>` (non-nullable) | Model branch name (`autosomal`, `female_sex`, `male_sex`, `prenatal_autosomal`, `prenatal_ffy`). |
+| `branch` | `dictionary<values=string, indices=int8>` (non-nullable) | Model branch name (`autosomal`, `female_sex`, germline `male_sex`, `prenatal_autosomal`, `prenatal_ffy`). |
 | `contig` | `dictionary<values=string, indices=int16>` (non-nullable) | Contig name matching the alignment/FASTA header. |
 | `start`, `end` | `uint32` | 0-based half-open bin interval `[start, end)`. |
 | `masked` | `bool` | Whether the bin is excluded due to high `N` content, low mappability, coverage filters, `PAR1`/`PAR2`/`XTR` masking on `male_sex`, or pre-EB repeat auto-masking. |
@@ -70,7 +70,7 @@ Reference tables store 18 columns partitioned by `branch` (`autosomal`, `female_
 | `ref_frag_len`, `ref_ep_rate` | `float32` | Cohort reference mean fragment length and endpoint rate covariates (`-1.0` sentinel when missing or non-finite). |
 | `pca_mean`, `pca_loadings` | `float32`, `fixed_size_list<float32, pca_rank>` (nullable when `pca_rank == 0`) | Cohort variance-whitened PCA baseline mean and SVHT principal component loadings (cross-projected onto autosomal scores for `female_sex`/`male_sex`). |
 | `proto_ids`, `proto_weights` | `fixed_size_list<uint16, 4>`, `fixed_size_list<float16, 4>` | $k=4$ nearest off-chromosome reference cluster indices (indexing `autosomal` clusters on `female_sex`/`male_sex`) and normalized inverse-distance weights. |
-| `mean_distance` | `float32` | Mean weighted distance to assigned reference clusters (used by `ref-qc`). |
+| `mean_distance` | `float32` | Mean weighted distance to assigned reference clusters (used by `ref-qc` and prediction-time prototype-distance tail variance inflation). |
 | `null_mean`, `bio_dispersion` | `float32` | Empirical Bayes ([`squeeze_var`](https://github.com/matthdsm/ccnv/blob/master/src/ccnv/stats/neighbors.py)) null log-ratio offset and depth-decomposed biological dispersion. |
 | `ref_mean_mapq` | `float32` | Post-QC cohort-pooled mean capped MAPQ (`-1.0` sentinel on masked bins, flat FASTA references, zero-MAPQ inputs, and prenatal summary branches). |
 
@@ -112,7 +112,7 @@ All BED outputs are bgzipped, tab-delimited, 0-based half-open, and indexed with
 | `call` / `type` | `_segments` (`call`), `_calls` (`type`) | Segment event call (`gain`, `loss`, or empty string `""` for neutral segments in `_segments`; `gain` or `loss` only in `_calls`). |
 | `expected_ratio`, `implied_ff` | prenatal only | Expected fetal $\log_2$ ratio shift at `active_ff` and implied fetal fraction for the segment. |
 | `discordant`, `discordance_reason` | prenatal only | Boolean discordance flag and trigger (`SCA_DISCORDANT`, `SUB_FETAL_RATIO`, or `SUPER_FETAL_RATIO`). |
-| `frag_short_ratio`, `frag_llr_size` | prenatal only | Segment short-fragment ratio ($[30, 150)\text{ bp}$, i.e., $\lt 150\text{ bp}$) and fetal-vs-maternal fragment-length log-likelihood ratio. |
+| `frag_short_ratio`, `frag_llr_size` | prenatal only | Segment short-fragment ratio ($[30, 150)\text{ bp}$, i.e., $\lt 150\text{ bp}$; empty when 24-band profiles are unavailable) and autosomal-anchored 24-band fetal-vs-maternal DM log-Bayes factor (empty on `chrY` or when 24-band profiles are unavailable). |
 | `origin_call` | prenatal only | 5-state biological origin (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE`). |
 | `mosaic_fraction`, `mosaic_ci_low`, `mosaic_ci_high` | `_segments`, `_calls` (germline & prenatal) | Posterior mean mosaic cell fraction and 95% credible interval bounds (4 decimal places when mosaic, empty otherwise; `11`/`10` columns in germline and `18`/`17` columns in prenatal `_segments`/`_calls`). |
 | `iscn` | `_calls` | Trailing ISCN 2020/2024 copy-number notation (e.g., `seq[GRCh38] 17p12p11.2(14000001_17000000)x3`, mosaic `x3[0.35]`, or non-integer `x2~3`/`x1~2`; empty when no cytobands match). |
@@ -135,7 +135,7 @@ Generated by default (`--vcf`; disable with `--no-vcf`). `_segments.vcf.gz` cont
 | `FORMAT/BINS` | `_segments`, `_calls` | `Integer` | Number of unmasked bins spanning the segment. |
 | `##fetalSex`, `##fetalFraction`, `##scaCall` | prenatal `_segments`, `_calls` | Header meta | Sample-level inferred fetal sex, `active_ff`, and SCA classification. |
 | `INFO/DISCORDANT`, `INFO/DISC_REASON` | prenatal `_segments`, `_calls` | `Flag`, `String` | Prenatal dosage discordance flag and reason code. |
-| `INFO/FRAG_SHORT_R`, `INFO/FRAG_LLR` | prenatal `_segments`, `_calls` | `Float` | Segment short-fragment fraction and fragment-length LLR. |
+| `INFO/FRAG_SHORT_R`, `INFO/FRAG_LLR` | prenatal `_segments`, `_calls` | `Float` | Segment short-fragment fraction (omitted when 24-band profiles are unavailable) and autosomal-anchored 24-band fetal-vs-maternal DM log-Bayes factor (omitted on `chrY` or when unavailable). |
 | `INFO/ORIGIN` | prenatal `_segments`, `_calls` | `String` | 5-state biological origin classification (`FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, or `INDETERMINATE`). |
 | `FORMAT/EXP_LOG2R`, `FORMAT/IMPLIED_FF` | prenatal `_segments`, `_calls` | `Float` | Expected fetal $\log_2$ ratio and implied fetal fraction. |
 
