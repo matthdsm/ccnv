@@ -201,7 +201,7 @@ flowchart LR
     N_SBR --> SB_EST["superblocks.estimate_superblock_scales"]
     N_SBR --> REG_POI["regression.fit_poisson_covariate_trends"]
     N_SBR --> PCA_HUB["pca.project_huber_pca_wave"]
-    N_SBR --> GON_EXT["gonosome.evaluate_external_prototype_baseline"]
+    N_SBR --> GON_EXT["gonosome.evaluate_external_prototype_baseline / gonosome.compute_prototype_distance_variance_inflation"]
     R_PRD --> PR_CHRY["prenatal.normalize_prenatal_chry"]
     PR_CHRY --> PG_5K
     PR_CHRY --> PG_ANCH["prenatal_grid.resolve_chry_anchor_ff"]
@@ -211,7 +211,7 @@ flowchart LR
     R_PCR --> DOM_RUN["domain.iter_contig_runs / domain.contig_run_slices"]
     S_C --> SEG_GEN["segmentation.segment_and_score_genome"]
     SEG_GEN --> SEG_PRE["_segment_and_prescore_contig"]
-    SEG_GEN --> MOS_BF["mosaic.evaluate_germline_mosaic_nb_bf"]
+    SEG_GEN --> MOS_BF["mosaic.evaluate_germline_mosaic_nb_bf / mosaic.mosaic_multiplicity_log_penalty"]
     SEG_PRE --> SEG_BP["_find_breakpoints"]
     SEG_BP --> C_PELT["_core.pelt_weighted_l2"]
     R_PRD --> SEG_KAP["segmentation.compute_autosomal_dyadic_kappas"]

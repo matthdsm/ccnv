@@ -52,7 +52,10 @@ from ccnv.stats import (
     partition_contiguous_superblocks,
     project_huber_pca_wave,
 )
-from ccnv.stats.gonosome import summarize_prototype_donors
+from ccnv.stats.gonosome import (
+    compute_prototype_distance_variance_inflation,
+    summarize_prototype_donors,
+)
 from ccnv.stats.regression import (
     ExogenousBasisParams,
     evaluate_poisson_covariate_trends,
@@ -705,11 +708,17 @@ def normalize_sample_branch(
     c_ids_u = contig_ids_full[u_idx]
     pids_u, pw_u = model.proto_ids[u_idx], model.proto_weights[u_idx]
     c_u, phi_u = counts_arr[u_idx], bio_disp_full[u_idx]
-    kap_u, mu0_u, w_mapq_u = (
-        kappa_full[u_idx],
-        null_mean_full[u_idx],
-        w_mapq_full[u_idx],
-    )
+    kap_u, mu0_u = kappa_full[u_idx], null_mean_full[u_idx]
+    w_mapq_u = w_mapq_full[u_idx]
+    g_d_u = compute_prototype_distance_variance_inflation(
+        dist_full, unmasked, is_flat=model.is_flat
+    )[u_idx]
+    if model.is_flat:
+        phi_eff_u = phi_u
+    else:
+        pos_phi = phi_u[np.isfinite(phi_u) & (phi_u > 0.0)]
+        phi_med = max(float(np.median(pos_phi)) if pos_phi.size > 0 else 1e-4, 1e-4)
+        phi_eff_u = np.where(g_d_u > 1.0, np.maximum(phi_u, phi_med) * g_d_u, phi_u)
 
     def _project(
         fit_mask: NDArray[np.bool_] | None = None,
@@ -779,8 +788,9 @@ def normalize_sample_branch(
             f_it = compute_kish_loco_inflation(
                 c_ids_u, pids_u, pw_u, sup_u, eligible=donor_elig
             )
+            f_it_eff = f_it * g_d_u if model.is_flat else f_it
             _, r_raw_it, sig0_sq_it = _evaluate_loco_scores(
-                c_u, lam_u, b_cal, ok_iter, f_it, kap_u, phi_u, w_mapq_u
+                c_u, lam_u, b_cal, ok_iter, f_it_eff, kap_u, phi_eff_u, w_mapq_u
             )
             z_u = np.zeros(u_count, dtype=np.float64)
             z_u[ok_iter] = (
@@ -830,8 +840,9 @@ def normalize_sample_branch(
         return _empty_norm_result(
             counts_arr * w_mapq_full, bio_disp_full, reference_sizes
         )
+    f_final_eff = f_final * g_d_u if model.is_flat else f_final
     eff_lam_v, r_raw_v, sig0_sq_v = _evaluate_loco_scores(
-        c_u, lam_u, b_cal, valid_u, f_final, kap_u, phi_u, w_mapq_u
+        c_u, lam_u, b_cal, valid_u, f_final_eff, kap_u, phi_eff_u, w_mapq_u
     )
     valid_global = u_idx[valid_u]
     if anchor is not None:
@@ -888,15 +899,7 @@ def normalize_sample_branch(
 
     sig_v = tau_sample * np.sqrt(sig0_sq_v)
     zscores[valid_global] = (r_tilde_v - null_mean_full[valid_global]) / sig_v
-    weights_v = 1.0 / np.square(sig_v)
-    if model.is_flat:
-        d_v = dist_full[valid_global]
-        pos_d = d_v[np.isfinite(d_v) & (d_v > 0.0)]
-        if pos_d.size > 0:
-            d_med = float(np.median(pos_d))
-            d_safe = np.where(np.isfinite(d_v) & (d_v > 0.0), d_v, d_med)
-            weights_v *= np.clip(d_med / np.maximum(d_safe, d_med), 0.05, 1.0)
-    weights[valid_global] = weights_v
+    weights[valid_global] = 1.0 / np.square(sig_v)
     logger.debug(
         "branch %s: %d usable bins, median shift=%.4f (tau=%.3f)",
         model.branch,

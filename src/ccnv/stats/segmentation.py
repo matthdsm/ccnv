@@ -26,6 +26,7 @@ from ccnv.models.results import BinResult, SegmentResult
 from ccnv.stats.mosaic import (
     _evaluate_integer_cn_bf,
     evaluate_germline_mosaic_nb_bf,
+    mosaic_multiplicity_log_penalty,
 )
 from ccnv.stats.neighbors import (
     LN2_SQ,
@@ -408,6 +409,27 @@ def _as_optional_1d_f64(
     return arr
 
 
+def _usable_mask_from_arrays(
+    ratios: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    zscores: NDArray[np.float64] | None = None,
+) -> NDArray[np.bool_]:
+    """Return usable-bin mask from already-coerced float64 arrays."""
+    u = np.isfinite(ratios) & np.isfinite(weights) & (weights > 0.0)
+    return u if zscores is None else (u & np.isfinite(zscores))
+
+
+def _usable_bin_mask(item: ContigSegmentationInput) -> NDArray[np.bool_]:
+    """Return usable-bin mask shared by segmentation and genome-wide multiplicity counts."""
+    return _usable_mask_from_arrays(
+        np.ravel(np.asarray(item.ratios, dtype=np.float64)),
+        np.ravel(np.asarray(item.weights, dtype=np.float64)),
+        None
+        if item.zscores is None
+        else np.ravel(np.asarray(item.zscores, dtype=np.float64)),
+    )
+
+
 def _segment_and_prescore_contig(
     contig_name: str,
     item: ContigSegmentationInput,
@@ -445,12 +467,12 @@ def _segment_and_prescore_contig(
     c_exp = _as_optional_1d_f64(item.expected, n_bins, "expected")
     c_bg = _as_optional_1d_f64(item.background_expected, n_bins, "background_expected")
 
-    u = np.isfinite(c_ratios) & np.isfinite(c_weights) & (c_weights > 0.0)
-    if c_z_raw is None:
-        c_z = np.where(u, c_ratios * np.sqrt(np.maximum(c_weights, 0.0)), 0.0)
-    else:
-        u = u & np.isfinite(c_z_raw)
-        c_z = np.where(u, c_z_raw, 0.0)
+    u = _usable_mask_from_arrays(c_ratios, c_weights, c_z_raw)
+    c_z = (
+        np.where(u, c_ratios * np.sqrt(np.maximum(c_weights, 0.0)), 0.0)
+        if c_z_raw is None
+        else np.where(u, c_z_raw, 0.0)
+    )
 
     if not np.any(u):
         return []
@@ -726,6 +748,11 @@ def segment_and_score_genome(
     q_vals = np.empty(n_segs, dtype=np.float64)
     q_vals[order] = cummin_bh
 
+    total_usable_bins = (
+        sum(int(np.count_nonzero(_usable_bin_mask(item))) for item in contigs.values())
+        if (mode == "germline" and mosaic and min_mosaic_fraction < 1.0)
+        else 0
+    )
     results: list[SegmentResult] = []
     for seg, q_raw in zip(pre_segments, q_vals, strict=True):
         q_val = float(q_raw)
@@ -734,9 +761,11 @@ def segment_and_score_genome(
             if ratio_threshold is not None
             else abs(seg.zscore) >= z_threshold
         )
-        call: CallType | None
-        final_cn: int | None
-        final_bf: float | None
+        loss_dir = seg.zscore < 0.0 and seg.ratio < 0.0
+        gain_dir = seg.zscore > 0.0 and seg.ratio > 0.0
+        call: CallType | None = None
+        final_cn: int | None = None
+        final_bf: float | None = None
         final_mos_frac: float | None = None
         final_mos_ci: tuple[float, float] | None = None
         if mode == "germline" or seg.baseline_ploidy == 1 or seg.poisson_pooled:
@@ -744,23 +773,12 @@ def segment_and_score_genome(
             bf = seg.log_bf
             k_cand = seg.cand_cn
             m_bf = seg.mosaic_bf
-            concordant_loss = (
-                k_cand is not None
-                and k_cand < neutral_cn
-                and seg.zscore < 0.0
-                and seg.ratio < 0.0
-            )
-            concordant_gain = (
-                k_cand is not None
-                and k_cand > neutral_cn
-                and seg.zscore > 0.0
-                and seg.ratio > 0.0
-            )
+            concordant_loss = k_cand is not None and k_cand < neutral_cn and loss_dir
+            concordant_gain = k_cand is not None and k_cand > neutral_cn and gain_dir
             int_ok = (
                 passes_thresh
                 and bf is not None
                 and bf > 2.0
-                and k_cand is not None
                 and (concordant_loss or concordant_gain)
             )
             m_obs = abs((2.0 ** min(max(seg.ratio, -20.0), 20.0)) - 1.0) * float(
@@ -770,11 +788,15 @@ def segment_and_score_genome(
                 mode == "germline"
                 and mosaic
                 and m_bf is not None
-                and m_bf > 2.0
+                and (
+                    m_bf
+                    - mosaic_multiplicity_log_penalty(total_usable_bins, seg.n_usable)
+                )
+                > 2.0
                 and m_obs >= min_mosaic_fraction
                 and abs(seg.zscore) >= z_threshold
                 and passes_thresh
-                and (seg.zscore * seg.ratio > 0.0)
+                and (loss_dir or gain_dir)
             )
             if int_ok and (
                 not mos_ok or m_bf is None or (bf is not None and bf >= m_bf)
@@ -783,33 +805,18 @@ def segment_and_score_genome(
                 final_cn = k_cand
                 final_bf = bf
             elif mos_ok:
-                call = "gain" if seg.ratio > 0.0 else "loss"
-                final_cn = None
+                call = "gain" if gain_dir else "loss"
                 final_bf = m_bf
                 final_mos_frac = seg.mosaic_fraction
                 final_mos_ci = seg.mosaic_ci
-            elif (
-                mode == "prenatal"
-                and passes_thresh
-                and seg.zscore < 0.0
-                and seg.ratio < 0.0
-            ):
+            elif mode == "prenatal" and passes_thresh and loss_dir:
                 call = "loss"
-                final_cn = None
                 final_bf = bf
             else:
-                call = None
                 final_cn = neutral_cn
                 final_bf = bf
-        else:
-            if passes_thresh and seg.zscore < 0.0 and seg.ratio < 0.0:
-                call = "loss"
-            elif passes_thresh and seg.zscore > 0.0 and seg.ratio > 0.0:
-                call = "gain"
-            else:
-                call = None
-            final_cn = None
-            final_bf = None
+        elif passes_thresh and (loss_dir or gain_dir):
+            call = "loss" if loss_dir else "gain"
 
         results.append(
             SegmentResult(
