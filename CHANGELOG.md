@@ -31,6 +31,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [1.4.0] - 2026-12-10
 
+> [!NOTE]
+> **Known limitations in versions `< 2.0.0` (resolved in `2.0.0` / Schema `3.0.0`):**
+> - **Germline mosaicism & off-target control**: Releases prior to `2.0.0` call only discrete constitutional integer copy numbers (missing continuous sub-clonal mosaic CNVs), gate calls on post-PELT `q <= 0.05`, and omit MAPQ precision weighting, pre-EB repeat masking, prototype-distance tail inflation, and arm-scale systematic variance.
+> - **Sex-chromosome anchoring**: Independent sex-branch fitting without diploid autosomal anchoring and PAR1/PAR2/XTR masking can bias whole-chromosome sex aneuploidies (`45,X`, `47,XXX`, `47,XXY`, `47,XYY`) and germline `chrY` routing.
+> - **Prenatal FF calibration, SCA & twins**: Uncalibrated discriminative `FFA`/`FF_size` inputs, fixed `f_kl`/`f_ens` blending, and variance-dependent twin likelihoods can shrink female `active_ff`, miscall opposite-sex `FM` twins as `MM` (or weak-slope `MM` as `FM`), raise false `DISCORDANT_MIXED` alerts, mutate singletons under `--no-twins`, and fail `ref-qc` on unused prenatal `male_sex` branches.
+> - **Prenatal origin & lysis QC**: Unanchored cohort Dirichlet-Multinomial templates allow pre-analytical fragment-sizing shifts to invert fetal/placental vs. maternal origin calls, single-end cohorts lack 5' cleavage motif origin support, chaotic-genome malignancy guarding and adaptive `LoD_FF` are absent, and leukocyte-lysis warnings can fire on physiological dinucleosomes (`<= 380 bp`).
+
 ### Added
 
 - **Pre-Reference Cohort Anomaly Screening (`--cohort-qc-action`)**: Automatically screens `ccnv reference` control cohorts for low-depth/empty-contig, GC-detrended autosomal aneuploidy, sex-chromosome, and high-dispersion outliers before fitting, defaulting to `exclude` with `warn`/`fail` policies.
