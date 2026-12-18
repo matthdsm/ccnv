@@ -24,7 +24,7 @@ from ccnv.stats.segmentation import (
     ContigSegmentationInput,
     _evaluate_integer_cn_bf,
     _PreScoredSegment,
-    _usable_bin_mask,
+    _usable_mask_from_arrays,
     estimate_dyadic_inflation,
     segment_and_score_genome,
 )
@@ -253,7 +253,7 @@ class TestWeightClampingAndBhFdrNanResilience(unittest.TestCase):
         with patch.object(
             seg_mod,
             "_segment_and_prescore_contig",
-            side_effect=[[nan_seg], [real_seg]],
+            side_effect=[([nan_seg], 4), ([real_seg], 4)],
         ):
             scored = segment_and_score_genome({"chr1": dummy, "chr2": dummy})
 
@@ -419,7 +419,7 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
         with patch.object(
             seg_mod,
             "_segment_and_prescore_contig",
-            side_effect=[pre_many, [pre_hit]],
+            side_effect=[(pre_many, 2), ([pre_hit], 2)],
         ):
             scored = segment_and_score_genome(
                 {"chr1": dummy, "chr2": dummy}, z_threshold=3.0
@@ -459,7 +459,11 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
             zscores=np.array([0.0, 0.0, 0.0, np.nan, 0.0, 0.0], dtype=np.float64),
         )
         np.testing.assert_array_equal(
-            _usable_bin_mask(inp_mixed),
+            _usable_mask_from_arrays(
+                np.asarray(inp_mixed.ratios, dtype=np.float64),
+                np.asarray(inp_mixed.weights, dtype=np.float64),
+                np.asarray(inp_mixed.zscores, dtype=np.float64),
+            ),
             [True, False, False, False, True, False],
         )
 
@@ -496,7 +500,7 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
         with patch.object(
             seg_mod,
             "_segment_and_prescore_contig",
-            side_effect=[[focal_seg], []],
+            side_effect=[([focal_seg], 2), ([], 18)],
         ):
             scored_small = segment_and_score_genome(
                 {"chr1": small_c1, "chr2": small_bg}, mode="germline"
@@ -515,7 +519,7 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
         with patch.object(
             seg_mod,
             "_segment_and_prescore_contig",
-            side_effect=[[focal_seg], []],
+            side_effect=[([focal_seg], 2), ([], 49_998)],
         ):
             scored_large = segment_and_score_genome(
                 {"chr1": small_c1, "chr2": large_bg}, mode="germline"
@@ -523,8 +527,6 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
         self.assertIsNone(scored_large[0].call)
         self.assertEqual(scored_large[0].copy_number, 2)
 
-        # Within-locus arbitration compares unpenalized integer bf (10.0) vs unpenalized m_bf (16.0):
-        # penalized m_bf (16.0 - ln(25000) = 5.87) > 2.0 discovers mosaic, and unpenalized 16.0 > 10.0 wins.
         self.assertAlmostEqual(
             mosaic_multiplicity_log_penalty(50_000, 2), math.log(25_000.0), places=9
         )
@@ -546,7 +548,7 @@ class TestMosaicQuadratureAndPhase3Segmentation(unittest.TestCase):
         with patch.object(
             seg_mod,
             "_segment_and_prescore_contig",
-            side_effect=[[arb_seg], []],
+            side_effect=[([arb_seg], 2), ([], 49_998)],
         ):
             scored_arb = segment_and_score_genome(
                 {"chr1": small_c1, "chr2": large_bg}, mode="germline"

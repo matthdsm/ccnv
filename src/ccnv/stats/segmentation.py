@@ -419,17 +419,6 @@ def _usable_mask_from_arrays(
     return u if zscores is None else (u & np.isfinite(zscores))
 
 
-def _usable_bin_mask(item: ContigSegmentationInput) -> NDArray[np.bool_]:
-    """Return usable-bin mask shared by segmentation and genome-wide multiplicity counts."""
-    return _usable_mask_from_arrays(
-        np.ravel(np.asarray(item.ratios, dtype=np.float64)),
-        np.ravel(np.asarray(item.weights, dtype=np.float64)),
-        None
-        if item.zscores is None
-        else np.ravel(np.asarray(item.zscores, dtype=np.float64)),
-    )
-
-
 def _segment_and_prescore_contig(
     contig_name: str,
     item: ContigSegmentationInput,
@@ -442,7 +431,7 @@ def _segment_and_prescore_contig(
     max_blacklist_gap: int,
     mosaic: bool = True,
     min_mosaic_fraction: float = 0.15,
-) -> list[_PreScoredSegment]:
+) -> tuple[list[_PreScoredSegment], int]:
     """Validate, segment, and evaluate prefix-sum BLUE Z + CN Bayes factors on one contig."""
     c_starts, c_ends, c_ratios, c_weights = _validate_inputs(
         contig=contig_name,
@@ -460,7 +449,7 @@ def _segment_and_prescore_contig(
     )
     n_bins = int(c_ratios.size)
     if n_bins == 0:
-        return []
+        return [], 0
 
     c_z_raw = _as_optional_1d_f64(item.zscores, n_bins, "zscores")
     c_counts = _as_optional_1d_f64(item.counts, n_bins, "counts")
@@ -468,14 +457,15 @@ def _segment_and_prescore_contig(
     c_bg = _as_optional_1d_f64(item.background_expected, n_bins, "background_expected")
 
     u = _usable_mask_from_arrays(c_ratios, c_weights, c_z_raw)
+    n_usable_contig = int(np.count_nonzero(u))
     c_z = (
         np.where(u, c_ratios * np.sqrt(np.maximum(c_weights, 0.0)), 0.0)
         if c_z_raw is None
         else np.where(u, c_z_raw, 0.0)
     )
 
-    if not np.any(u):
-        return []
+    if n_usable_contig == 0:
+        return [], 0
 
     kappa_local = float(
         estimate_dyadic_inflation(
@@ -653,7 +643,7 @@ def _segment_and_prescore_contig(
                 mosaic_ci=mos_ci,
             )
         )
-    return out
+    return out, n_usable_contig
 
 
 def segment_and_score_genome(
@@ -701,7 +691,7 @@ def segment_and_score_genome(
     if not contigs:
         return ()
 
-    def _run_one(name: str) -> list[_PreScoredSegment]:
+    def _run_one(name: str) -> tuple[list[_PreScoredSegment], int]:
         return _segment_and_prescore_contig(
             name,
             contigs[name],
@@ -716,13 +706,17 @@ def segment_and_score_genome(
         )
 
     pre_segments: list[_PreScoredSegment] = []
+    total_usable_bins = 0
     if threads > 1 and len(contigs) > 1:
         with ThreadPoolExecutor(max_workers=min(threads, len(contigs))) as executor:
-            for seg_batch in executor.map(_run_one, list(contigs.keys())):
+            for seg_batch, n_usable_c in executor.map(_run_one, list(contigs.keys())):
                 pre_segments.extend(seg_batch)
+                total_usable_bins += n_usable_c
     else:
         for contig_name in contigs:
-            pre_segments.extend(_run_one(contig_name))
+            seg_batch, n_usable_c = _run_one(contig_name)
+            pre_segments.extend(seg_batch)
+            total_usable_bins += n_usable_c
 
     n_segs = len(pre_segments)
     if n_segs == 0:
@@ -748,11 +742,8 @@ def segment_and_score_genome(
     q_vals = np.empty(n_segs, dtype=np.float64)
     q_vals[order] = cummin_bh
 
-    total_usable_bins = (
-        sum(int(np.count_nonzero(_usable_bin_mask(item))) for item in contigs.values())
-        if (mode == "germline" and mosaic and min_mosaic_fraction < 1.0)
-        else 0
-    )
+    if not (mode == "germline" and mosaic):
+        total_usable_bins = 0
     results: list[SegmentResult] = []
     for seg, q_raw in zip(pre_segments, q_vals, strict=True):
         q_val = float(q_raw)

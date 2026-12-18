@@ -714,11 +714,12 @@ def normalize_sample_branch(
         dist_full, unmasked, is_flat=model.is_flat
     )[u_idx]
     if model.is_flat:
-        phi_eff_u = phi_u
+        phi_eff_u, f_scale_u = phi_u, g_d_u
     else:
         pos_phi = phi_u[np.isfinite(phi_u) & (phi_u > 0.0)]
         phi_med = max(float(np.median(pos_phi)) if pos_phi.size > 0 else 1e-4, 1e-4)
         phi_eff_u = np.where(g_d_u > 1.0, np.maximum(phi_u, phi_med) * g_d_u, phi_u)
+        f_scale_u = np.ones(u_count, dtype=np.float64)
 
     def _project(
         fit_mask: NDArray[np.bool_] | None = None,
@@ -788,9 +789,8 @@ def normalize_sample_branch(
             f_it = compute_kish_loco_inflation(
                 c_ids_u, pids_u, pw_u, sup_u, eligible=donor_elig
             )
-            f_it_eff = f_it * g_d_u if model.is_flat else f_it
             _, r_raw_it, sig0_sq_it = _evaluate_loco_scores(
-                c_u, lam_u, b_cal, ok_iter, f_it_eff, kap_u, phi_eff_u, w_mapq_u
+                c_u, lam_u, b_cal, ok_iter, f_it * f_scale_u, kap_u, phi_eff_u, w_mapq_u
             )
             z_u = np.zeros(u_count, dtype=np.float64)
             z_u[ok_iter] = (
@@ -840,9 +840,8 @@ def normalize_sample_branch(
         return _empty_norm_result(
             counts_arr * w_mapq_full, bio_disp_full, reference_sizes
         )
-    f_final_eff = f_final * g_d_u if model.is_flat else f_final
     eff_lam_v, r_raw_v, sig0_sq_v = _evaluate_loco_scores(
-        c_u, lam_u, b_cal, valid_u, f_final_eff, kap_u, phi_eff_u, w_mapq_u
+        c_u, lam_u, b_cal, valid_u, f_final * f_scale_u, kap_u, phi_eff_u, w_mapq_u
     )
     valid_global = u_idx[valid_u]
     if anchor is not None:

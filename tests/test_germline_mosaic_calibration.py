@@ -12,7 +12,7 @@ import numpy as np
 from helpers import make_branch_model
 
 from ccnv.features.binning import compute_bin_exposure
-from ccnv.features.normalization import BranchModel, normalize_sample_branch
+from ccnv.features.normalization import normalize_sample_branch
 from ccnv.models import BRANCH_AUTOSOMAL, InvalidInputError
 from ccnv.stats.gonosome import (
     compute_prototype_distance_variance_inflation,
@@ -77,7 +77,6 @@ class TestMosaicMultiplicityAndArbitration(unittest.TestCase):
     def test_two_bin_focal_z51_mosaic_rejected_in_50k_genome_while_megabase_15pct_passes(
         self,
     ) -> None:
-        # 2-bin focal spike at r=log2(1.10) (~20% diploid mosaic) with |Z| ~ 5.1.
         n_c1 = 40
         n_bg = 49_960
         bin_size = 50_000
@@ -85,7 +84,7 @@ class TestMosaicMultiplicityAndArbitration(unittest.TestCase):
         e1 = s1 + bin_size
 
         lam_bin = 1_500.0
-        c_bin = 1_650.0  # r_obs = 1.10 -> m = 0.20; |Z| ~ 5.2
+        c_bin = 1_650.0
         w_bin = LN2_SQ * lam_bin
         r_ev = math.log2(c_bin / lam_bin)
 
@@ -96,7 +95,6 @@ class TestMosaicMultiplicityAndArbitration(unittest.TestCase):
         counts_1[20:22] = c_bin
         weights_1 = np.full(n_c1, w_bin, dtype=np.float64)
 
-        # Verify unpenalized locus m_bf > 2.0 while multiplicity-adjusted m_bf <= 2.0.
         m_bf_raw, _, _ = evaluate_germline_mosaic_nb_bf(
             c_s=2.0 * c_bin,
             lam_s=2.0 * lam_bin,
@@ -215,7 +213,6 @@ class TestMosaicMultiplicityAndArbitration(unittest.TestCase):
         )
         self.assertGreater(float(mos_hits[0].log_bf or 0.0), 12.0)
 
-        # True constitutional CN=3 on the identical 2-bin focal span stays CN=3.
         ratios_int = np.zeros(n_c1, dtype=np.float64)
         counts_int = np.full(n_c1, lam_bin, dtype=np.float64)
         ratios_int[18:20] = math.log2(1.50)
@@ -271,7 +268,6 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
         self,
     ) -> None:
         u5 = np.ones(5, dtype=np.bool_)
-        # Zero-filled, negative, non-finite, all-masked, and empty guards return ones.
         for arr, mask in (
             (np.zeros(5, dtype=np.float32), u5),
             (np.full(5, -1.0, dtype=np.float64), u5),
@@ -286,18 +282,16 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
                 self.assertEqual(out.dtype, np.float64)
                 np.testing.assert_array_equal(out, np.ones(arr.shape[0]))
 
-        # Collapsed cohort MAD (constant or >50% identical) returns ones on is_flat=False.
         const_d = np.array([0.5, 0.5, 0.5, 0.5, 5.0], dtype=np.float64)
         np.testing.assert_array_equal(
             compute_prototype_distance_variance_inflation(const_d, u5, is_flat=False),
             np.ones(5, dtype=np.float64),
         )
 
-        # Cohort empirical mode: interior stays 1.0, upper tail scales (d/d_cut)^2 capped at 25.0.
         base = np.linspace(0.8, 1.2, 41, dtype=np.float64)
         d_emp = np.concatenate([base, np.array([3.0, 50.0, np.nan, np.inf, 100.0])])
         u_emp = np.ones(d_emp.size, dtype=np.bool_)
-        u_emp[-1] = False  # Masked extreme bin stays 1.0.
+        u_emp[-1] = False
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             g_emp = compute_prototype_distance_variance_inflation(
@@ -312,13 +306,11 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
         self.assertEqual(float(g_emp[44]), 1.0)
         self.assertEqual(float(g_emp[45]), 1.0)
 
-        # Flat mode: clips max(d_safe, d_med) / d_med to [1.0, 20.0].
         d_flat = np.array([0.05, 0.1, 0.1, 0.5, 5.0, np.nan, 10.0], dtype=np.float64)
         u_flat = np.array([True, True, True, True, True, True, False], dtype=np.bool_)
         g_flat = compute_prototype_distance_variance_inflation(
             d_flat, u_flat, is_flat=True
         )
-        # pos_d = [0.05, 0.1, 0.1, 0.5, 5.0] -> d_med = 0.1.
         np.testing.assert_allclose(
             g_flat, [1.0, 1.0, 1.0, 5.0, 20.0, 1.0, 1.0], rtol=1e-12
         )
@@ -462,22 +454,15 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
         counts[12] = 260.0
         counts[22] = 260.0
 
-        pids = np.zeros((n_bins, 4), dtype=np.uint16)
-        pw = np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float16), (n_bins, 1))
-        flat_model = BranchModel(
-            branch=BRANCH_AUTOSOMAL,
+        flat_model = make_branch_model(
             contigs=contigs,
             starts=starts,
             ends=ends,
             counts=counts,
-            masked=np.zeros(n_bins, dtype=np.bool_),
-            pca_mean=np.ones(n_bins, dtype=np.float64),
-            pca_loadings=np.empty((0, n_bins), dtype=np.float32),
-            proto_ids=pids,
-            proto_weights=pw,
+            branch=BRANCH_AUTOSOMAL,
+            proto_ids=np.zeros((n_bins, 4), dtype=np.uint16),
             mean_distance=mean_dist,
-            null_mean=np.zeros(n_bins, dtype=np.float64),
-            bio_dispersion=np.zeros(n_bins, dtype=np.float64),
+            bio_dispersion=0.0,
             bin_size=bin_size,
             is_flat=True,
         )
@@ -485,7 +470,6 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
         u = res.usable
         self.assertTrue(bool(np.all(u)))
 
-        # Exact pre-zscore parity: z == (ratio - null_mean) * sqrt(weight) everywhere.
         np.testing.assert_allclose(
             res.zscores[u],
             res.ratios[u] * np.sqrt(res.weights[u]),
@@ -495,34 +479,25 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
         self.assertAlmostEqual(float(res.weights[5]) / w_base, 1.0, places=5)
         self.assertAlmostEqual(float(res.weights[10]) / w_base, 1.0 / 5.0, places=5)
         self.assertAlmostEqual(float(res.weights[20]) / w_base, 1.0 / 20.0, places=5)
-        # Pre-zscore inflation attenuates zscore on distance-inflated bins consistently.
         self.assertAlmostEqual(
             float(res.zscores[22] / res.zscores[12]),
             math.sqrt(5.0 / 20.0),
             places=3,
         )
 
-        # Anchored sex branch on a flat model preserves identical pre-zscore parity.
         self.assertIsNotNone(res.anchor)
         n_x = 12
         sx_dist = np.array([0.1] * 8 + [0.5, 0.5, 5.0, 5.0], dtype=np.float32)
         sx_counts = np.full(n_x, 200.0, dtype=np.float64)
-        sx_model = BranchModel(
-            branch="female_sex",
+        sx_model = make_branch_model(
             contigs=("chrX",) * n_x,
             starts=np.arange(n_x, dtype=np.int64) * bin_size,
             ends=(np.arange(n_x, dtype=np.int64) + 1) * bin_size,
             counts=sx_counts,
-            masked=np.zeros(n_x, dtype=np.bool_),
-            pca_mean=np.ones(n_x, dtype=np.float64),
-            pca_loadings=np.empty((0, n_x), dtype=np.float32),
+            branch="female_sex",
             proto_ids=np.zeros((n_x, 4), dtype=np.uint16),
-            proto_weights=np.tile(
-                np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float16), (n_x, 1)
-            ),
             mean_distance=sx_dist,
-            null_mean=np.zeros(n_x, dtype=np.float64),
-            bio_dispersion=np.zeros(n_x, dtype=np.float64),
+            bio_dispersion=0.0,
             bin_size=bin_size,
             is_flat=True,
         )

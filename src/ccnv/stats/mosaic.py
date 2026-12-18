@@ -291,6 +291,4 @@ def mosaic_multiplicity_log_penalty(
     the neutral-vs-mosaic discovery barrier with effective genome-wide search count
     without biasing within-locus integer-vs-mosaic state competition.
     """
-    return math.log(
-        max(float(int(total_usable_bins)) / float(max(int(n_usable), 1)), 1.0)
-    )
+    return math.log(max(float(total_usable_bins) / float(max(n_usable, 1)), 1.0))
