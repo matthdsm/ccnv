@@ -57,7 +57,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--sex-contig` | `X,Y,chrX,chrY` | Sex chromosome contig name (repeatable). Intersected with sample contigs in cohort mode; omitted in flat `--fasta` mode unless explicitly passed. |
 | `--sex-signal-contig` | `chrY` | Contig whose relative coverage separates male and female samples (falls back to `Y`). |
 | `--sex-cutoff` | inferred | Coverage fraction cutoff in `[0, 1]` on `--sex-signal-contig` above which a sample is classified as male. |
-| `--pca-components` | auto | Maximum number of principal components per branch (selected automatically from cohort size when omitted). |
+| `--pca-components` | auto | Maximum number of principal components per branch (selected automatically via Gavish-Donoho SVHT capped by cohort size when omitted). |
 | `--max-batch-memory-mb` | `256` | Memory limit in MiB before large cohort matrices spill to temporary disk files. |
 | `--min-cohort-size` | `10` | Minimum control samples required to build the autosomal reference. |
 | `--min-sex-group-size` | `5` | Minimum control samples per sex required to build a sex-specific branch. |
@@ -125,7 +125,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `--twins / --no-twins` | `--no-twins` | Declare a known twin pregnancy in `prenatal` mode. With `--no-twins` (default), singleton calling is preserved and an advisory `suspected_twin_discordance` warning is emitted if opposite-sex twins are suspected. |
 | `-o`, `--prefix` | input path without last extension | Output path prefix (keeps the input directory; see [Outputs](outputs/index.md#output-files-by-stage)). |
 | `-t`, `--threads` | CPU count | Number of worker threads for alignment reading, normalization, and output generation. |
-| `--sex` | `autosomal` | Sex branch for X/Y normalization: `autosomal` (auto-detects sex from `chrY` when sex branches exist), `female`, or `male`. In `prenatal` mode, `chrX` always uses the female branch and `chrY` is evaluated when a male fetus is detected. |
+| `--sex` | `autosomal` | Sex branch for X/Y normalization: `autosomal` (auto-detects sex from the reference sex-signal contig, default `chrY`/`Y`, when sex branches exist), `female`, or `male`. In `prenatal` mode, `chrX` always uses the female branch and `chrY` is evaluated when a male fetus is detected. |
 | `--penalty` | `1.0` | Positive (`> 0`) segmentation penalty multiplier; higher values produce fewer, longer segments. |
 | `--z-threshold` | `5.0` | Positive (`> 0`) absolute segment Z-score cutoff for calling gains and losses. |
 | `--ratio-threshold` | unset | Positive (`> 0`) absolute $\log_2$-ratio call cutoff. Replaces `--z-threshold` for discrete integer and prenatal calls; germline mosaic calls still require both `--z-threshold` and `--ratio-threshold`. |
@@ -153,5 +153,5 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Command completed without error (including `ccnv ref-qc` when the reference usability verdict is `WARN` or `FAIL`). |
-| `1` | Pipeline or runtime error, such as missing files, incompatible bin sizes or contigs, outdated schema versions, invalid tracks, or mixed single-end and paired-end cohorts. |
-| `2` | Command-line usage or option validation error (such as missing required options or passing both `--samplesheet` and `--fasta`). |
+| `1` | Pipeline or runtime error, such as missing samplesheet entries or alignment indexes, incompatible bin sizes or contigs, outdated schema versions, invalid tracks, or mixed single-end and paired-end cohorts. |
+| `2` | Command-line usage or option validation error (such as non-existent CLI input paths, missing required options, or passing both `--samplesheet` and `--fasta`). |

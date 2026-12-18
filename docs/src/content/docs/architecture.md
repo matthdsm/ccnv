@@ -11,7 +11,7 @@ Top-level aliases ([`ccnv.run_extract`](https://github.com/matthdsm/ccnv/blob/ma
 
 ## 1. Architecture & Call-Graph DAGs
 
-The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero circular imports across package layers and pipeline stages. The five diagrams below trace dependencies from package tiers down to stage-specific function call graphs.
+The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero top-level circular imports across package layers and pipeline stages (only a function-scoped `from ccnv import __version__` lookup inside [`src/ccnv/qc/sample.py`](https://github.com/matthdsm/ccnv/blob/master/src/ccnv/qc/sample.py) reads package metadata lazily). The five diagrams below trace primary package flow edges (omitting shared/transitive utility edges to `ccnv.models`, `ccnv.io`, and `ccnv._core` in Section 1.1) down to stage-specific function call graphs.
 
 ### 1.1 Package & Module Tier DAG
 
@@ -116,8 +116,9 @@ flowchart LR
     TR_MAP["tracks.load_mappability_track"] --> C_BW["_core.scan_bigwig_means"]
     TR_GC["tracks.load_gc_track"] --> C_FGC["_core.scan_fasta_gc_counts"]
     TR_GC --> PQ_RG["parquet.read_gc_track_parquet"]
-    TR_VFA["tracks.validate_uncompressed_fasta / tracks.finalize_fasta_contigs"] --> TR_UNC
+    TR_VFA["tracks.validate_uncompressed_fasta"] --> TR_UNC
     TR_FC["tracks.read_fasta_contigs"] --> TR_VFA
+    TR_FC --> TR_FIN["tracks.finalize_fasta_contigs"]
     TR_FC --> C_FC["_core.read_fasta_contigs_core"]
     R_RGC["ref_gc.run_reference_gc"] --> GC_TBL["ref_gc.build_gc_track_table"]
     R_RGC --> PQ_WG["parquet.write_gc_track_parquet"]
@@ -139,7 +140,7 @@ flowchart LR
     LC --> CH_FA["cohort.cohort_from_fasta"]
     CH_ASM --> PQ_PRUNE["parquet.read_pruned_cohort_sample"]
     CH_ASM --> REB_MOM["rebinning._coarsen_moment_channels"]
-    CH_ASM --> BF_MEM["buffers.alloc_f32_matrix / buffers.close_memmap"]
+    CH_ASM --> BF_ALLOC["buffers.alloc_f32_matrix"]
     R_REF --> B_REF["reference.build_reference_table"]
     B_REF --> TR_LOAD["tracks.load_gc_track / tracks.load_mappability_track"]
     B_REF --> R_CR["_resolve_contig_roles"]
@@ -148,28 +149,36 @@ flowchart LR
     B_REF --> R_SEX["_resolve_sexes"]
     R_SEX --> SEX_INF["sex.infer_germline_sex_2d"]
     B_REF --> PR_FIT["prenatal.fit_prenatal_models"]
-    B_REF --> CH_FW["cohort_prenatal.build_fisher_weighted_cohort / cohort_prenatal.stream_single_end_motif_blocks / cohort_prenatal.calibrate_prenatal_dm_from_samples"]
+    B_REF --> CH_FW["cohort_prenatal.build_fisher_weighted_cohort"]
+    B_REF --> CH_DM["cohort_prenatal.stream_single_end_motif_blocks / cohort_prenatal.calibrate_prenatal_dm_from_samples"]
     CH_FW --> REB_MOM
-    CH_FW --> BF_MEM
+    CH_FW --> BF_ALLOC
+    CH_FW --> BF_CLOSE["buffers.close_memmap"]
     CH_FW --> ST_BWS["stats.fragmentomics.compute_band_weighted_sums / stats.fragmentomics.estimate_dm_concentration_mom / stats.fragmentomics.fit_autosomal_motif_densities_8"]
+    CH_DM --> ST_BWS
     PR_FIT --> PR_TRN["prenatal_train._fit_chry_ffy_stage / prenatal_train._fit_auto_ffa_stage / prenatal_train._fit_frag_size_stage"]
     PR_TRN --> PR_MSY["prenatal_math.fit_msy_sex_mixture"]
     PR_TRN --> FG_FIT["features.fragmentomics.fit_cohort_fragmentomics_model"]
     PR_TRN --> PG_100["prenatal_grid.compute_100k_profiles"]
     PR_TRN --> PX_FIT["prenatal_chrx.coarsen_covariates_to_100k / prenatal_chrx.fit_100k_exogenous_expected"]
     PR_TRN --> PG_MSY["prenatal_grid.shrink_msy_bin_yield / prenatal_grid.estimate_msy_bio_dispersion"]
-    PR_TRN --> PM_FFY["prenatal_math.fit_poisson_msy_ffy / prenatal_math.fit_forward_ffx_model / prenatal_math.fit_forward_ff_calibration"]
-    FG_FIT --> PM_FFY
+    PR_TRN --> PM_FFY["prenatal_math.fit_poisson_msy_ffy / prenatal_math.fit_forward_ffx_model"]
+    PR_TRN --> PM_CAL["prenatal_math.fit_forward_ff_calibration"]
+    FG_FIT --> PM_CAL
     PR_TRN --> REG_LOG["regression.fit_logit_linear_ensemble"]
     B_REF --> FIT_BR["cnv_branches.fit_cnv_branches"]
     FIT_BR --> BR_FIT["cnv_branches._fit_branch"]
+    BR_FIT --> BF_ALLOC
+    BR_FIT --> BF_CLOSE
     BR_FIT --> SB_EST["superblocks.estimate_superblock_scales"]
     BR_FIT --> REG_POI["regression.fit_poisson_covariate_trends"]
-    REG_POI --> BF_MEM
+    REG_POI --> BF_ALLOC
+    REG_POI --> BF_CLOSE
     BR_FIT --> PCA_FIT["pca.fit_whitened_pca / pca.fit_cross_projected_pca_loadings"]
     BR_FIT --> NBR_FIT["neighbors.fit_prototype_graph / neighbors.calibrate_prototype_dispersion"]
-    BR_FIT --> GON_FIT["gonosome.assign_bins_to_prototypes / gonosome.detect_dispersion_outlier_bins / gonosome.estimate_branch_arm_sys_var"]
-    NBR_FIT --> BF_MEM
+    BR_FIT --> GON_ASN["gonosome.assign_bins_to_prototypes"]
+    NBR_FIT --> GON_DISP["gonosome.detect_dispersion_outlier_bins / gonosome.estimate_branch_arm_sys_var"]
+    NBR_FIT --> BF_CLOSE
     B_REF --> BF_ASM["buffers.assemble_reference_table"]
     R_REF --> PQ_WR["parquet.write_reference_parquet"]
     R_REF --> QC_R["qc.reference.run_reference_qc_on_table"]
@@ -189,12 +198,13 @@ flowchart LR
     L_IN --> EX_FP["extract.extract_for_predict"]
     L_IN --> REB_SB["rebinning.rebin_sample_buffers"]
     R_PRD --> PR_INF["prenatal.predict_prenatal"]
-    PR_INF --> PM_SCA["prenatal_sca.classify_sca_ray_4d / prenatal_sca.classify_twin_pregnancy / prenatal_sca.fuse_active_fetal_fraction_student_t4 / prenatal_sca.fuse_indirect_fetal_fraction / prenatal_sca.prepare_indirect_ff_channels"]
+    PR_INF --> PM_SCA["prenatal_sca.classify_sca_ray_4d / prenatal_sca.classify_twin_pregnancy / prenatal_sca.fuse_indirect_fetal_fraction / prenatal_sca.prepare_indirect_ff_channels"]
+    PR_INF --> PM_FUSE["prenatal_sca.fuse_active_fetal_fraction_student_t4"]
     PR_INF --> PM_EFF["prenatal_math.evaluate_poisson_msy_ffy"]
     PR_INF --> FG_KL["stats.fragmentomics.predict_ff_kl_deconvolution / stats.fragmentomics.predict_ff_fragmentomics"]
     PR_INF --> PG_5K["prenatal_grid.prepare_5k_msy_sample / prenatal_grid.compute_5k_msy_exposure"]
     PR_INF --> PX_INF["prenatal_chrx.coarsen_covariates_to_100k / prenatal_chrx.fit_100k_exogenous_expected / prenatal_chrx.compute_chrx_dm_log_bf"]
-    PX_INF --> PO_ANC["prenatal_origin.anchored_dm_log_bf / prenatal_origin.anchor_dm_simplex"]
+    PX_INF --> PO_ANC["prenatal_origin.anchored_dm_log_bf"]
     R_PRD --> N_ONCE["_normalize_branches_once"]
     N_ONCE --> B_BM["predict.build_branch_model"]
     B_BM --> N_BM["normalization.build_branch_model_from_tables"]
@@ -207,10 +217,11 @@ flowchart LR
     R_PRD --> PR_CHRY["prenatal.normalize_prenatal_chry"]
     PR_CHRY --> PG_5K
     PR_CHRY --> PG_ANCH["prenatal_grid.resolve_chry_anchor_ff"]
+    PG_ANCH --> PM_FUSE
     PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
     R_PRD --> S_C["predict.segment_and_call"]
     S_C --> R_PCR["_common.partition_contig_runs"]
-    R_PCR --> DOM_RUN["domain.iter_contig_runs / domain.contig_run_slices"]
+    R_PCR --> DOM_RUN["domain.iter_contig_runs"]
     S_C --> SEG_GEN["segmentation.segment_and_score_genome"]
     SEG_GEN --> SEG_PRE["_segment_and_prescore_contig"]
     SEG_GEN --> MOS_BF["mosaic.evaluate_germline_mosaic_nb_bf / mosaic.mosaic_multiplicity_log_penalty"]

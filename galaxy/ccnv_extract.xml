@@ -61,7 +61,7 @@
             <param argument="--keep-supplementary" type="boolean" truevalue="--keep-supplementary" falsevalue="" checked="false" label="Keep supplementary alignments (0x800)"/>
             <param argument="--allow-improper-pairs" type="boolean" truevalue="--allow-improper-pairs" falsevalue="" checked="false" label="Keep improper pairs" help="Retain paired reads not flagged as proper pairs."/>
         </section>
-        <param argument="--all-contigs" type="boolean" truevalue="--all-contigs" falsevalue="" checked="false" label="Bin all header contigs" help="By default only canonical chromosomes (1-22, X, Y) are binned; enable for non-human or custom assemblies."/>
+        <param argument="--all-contigs" type="boolean" truevalue="--all-contigs" falsevalue="" checked="false" label="Bin all header contigs" help="By default only canonical chromosomes (positive integers &gt;= 1 plus X and Y, with or without chr prefix) are binned; enable for non-numeric or custom assemblies."/>
         <expand macro="checksum_param"/>
         <expand macro="loglevel_param"/>
     </inputs>
