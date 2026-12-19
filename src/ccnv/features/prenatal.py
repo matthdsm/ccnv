@@ -398,6 +398,7 @@ def fit_prenatal_models(
         roles,
         seed,
         cohort_gc_q=cohort_gc_q,
+        threads=threads,
     )
     frag_stage = _fit_frag_size_stage(
         cohort_5k, chry_fit, seed, sample_tables=sample_tables

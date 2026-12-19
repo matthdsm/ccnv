@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -312,8 +313,11 @@ def rebin_counts_matrix(
     contig_lengths: Mapping[str, int],
     source_bin_size: int,
     target_bin_size: int,
+    *,
+    max_batch_memory_mb: int | None = None,
+    scratch_dir: Path | None = None,
 ) -> tuple[
-    NDArray[np.float64],
+    NDArray[np.float64] | NDArray[np.float32],
     tuple[str, ...],
     NDArray[np.int64],
     NDArray[np.int64],
@@ -321,7 +325,7 @@ def rebin_counts_matrix(
     """Rescale a 2D binned count matrix across contigs to target_bin_size."""
     if target_bin_size <= 0:
         raise InvalidInputError("target_bin_size must be a positive integer")
-    n_samples = counts.shape[1]
+    n_samples = int(counts.shape[1])
     runs_by_contig = contig_run_slices(contigs)
     contig_slices: dict[str, tuple[int, int]] = {}
     for c_name, runs in runs_by_contig.items():
@@ -338,18 +342,40 @@ def rebin_counts_matrix(
     new_c: list[str] = []
     new_s: list[NDArray[np.int64]] = []
     new_e: list[NDArray[np.int64]] = []
-    new_blocks: list[NDArray[np.float64]] = []
+    contig_targets: list[tuple[str, NDArray[np.int64], NDArray[np.int64], int]] = []
+    total_dst_bins = 0
 
     for c_name, c_len in contig_lengths.items():
         t_starts, t_ends = bin_intervals(int(c_len), target_bin_size)
-        span = contig_slices.get(c_name)
-        if span is None or t_starts.size == 0 or n_samples == 0:
-            t_counts = np.zeros((t_starts.size, n_samples), dtype=np.float64)
-        else:
+        new_c.extend([c_name] * t_starts.size)
+        new_s.append(t_starts)
+        new_e.append(t_ends)
+        contig_targets.append((c_name, t_starts, t_ends, total_dst_bins))
+        total_dst_bins += int(t_starts.size)
+
+    spill_f32 = max_batch_memory_mb is not None and counts.dtype == np.float32
+    if spill_f32:
+        from ccnv.models.buffers import alloc_f32_matrix, close_memmap
+
+        out_counts: NDArray[np.float64] | NDArray[np.float32] = alloc_f32_matrix(
+            total_dst_bins,
+            n_samples,
+            int(max_batch_memory_mb),
+            scratch_dir=scratch_dir,
+            order="F",
+            zero_init=True,
+        )
+    else:
+        out_counts = np.zeros((total_dst_bins, n_samples), dtype=np.float64)
+
+    try:
+        for c_name, t_starts, t_ends, dst_off in contig_targets:
+            span = contig_slices.get(c_name)
+            if span is None or t_starts.size == 0 or n_samples == 0:
+                continue
             lo, hi = span
             src_s = starts[lo:hi]
             src_e = ends[lo:hi]
-            block = np.asarray(counts[lo:hi, :], dtype=np.float64)
             is_part = (
                 src_s.size > 0
                 and src_s[0] == 0
@@ -357,29 +383,35 @@ def rebin_counts_matrix(
                 and np.array_equal(src_s[1:], src_e[:-1])
             )
             if not is_part:
+                c_len = contig_lengths[c_name]
                 raise InvalidInputError(
                     f"source intervals on {c_name!r} do not partition [0, {c_len}]"
                 )
-            if is_nested and ((src_s.size + k - 1) // k == t_starts.size):
-                cut = np.arange(0, src_s.size, k, dtype=np.int64)
-                t_counts = np.add.reduceat(block, cut, axis=0)
-            else:
-                t_counts = np.column_stack(
-                    [
-                        rebin_counts(src_s, src_e, block[:, j], t_starts, t_ends)
-                        for j in range(n_samples)
-                    ]
+            src_rows = max(int(src_s.size), 1)
+            col_step = max(1, (64 * 1024 * 1024) // (src_rows * 8))
+            nested_ok = is_nested and ((src_s.size + k - 1) // k == t_starts.size)
+            cut = np.arange(0, src_s.size, k, dtype=np.int64) if nested_ok else None
+            dst_end = dst_off + int(t_starts.size)
+            for j0 in range(0, n_samples, col_step):
+                j1 = min(n_samples, j0 + col_step)
+                block = np.asarray(counts[lo:hi, j0:j1], dtype=np.float64)
+                if cut is not None:
+                    t_chunk = np.add.reduceat(block, cut, axis=0)
+                else:
+                    t_chunk = np.column_stack(
+                        [
+                            rebin_counts(src_s, src_e, block[:, j], t_starts, t_ends)
+                            for j in range(block.shape[1])
+                        ]
+                    )
+                out_counts[dst_off:dst_end, j0:j1] = (
+                    t_chunk.astype(np.float32, copy=False) if spill_f32 else t_chunk
                 )
-        new_c.extend([c_name] * t_starts.size)
-        new_s.append(t_starts)
-        new_e.append(t_ends)
-        new_blocks.append(t_counts)
+    except BaseException:
+        if spill_f32:
+            close_memmap(out_counts)
+        raise
 
-    out_counts = (
-        np.vstack(new_blocks)
-        if new_blocks
-        else np.empty((0, n_samples), dtype=np.float64)
-    )
     out_starts = np.concatenate(new_s) if new_s else np.empty(0, dtype=np.int64)
     out_ends = np.concatenate(new_e) if new_e else np.empty(0, dtype=np.int64)
     return out_counts, tuple(new_c), out_starts, out_ends

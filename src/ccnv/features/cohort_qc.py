@@ -13,7 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ccnv.features.binning import compute_bin_exposure
-from ccnv.features.cohort import Cohort, subset_cohort
+from ccnv.features.cohort import Cohort
 from ccnv.features.sex import (
     SexLabel,
     _sum_counts_by_sample,
@@ -600,17 +600,6 @@ def _screen_sex_anomalies(
             return sex_flagged
         all_base = bool(np.all(base_mask))
         base_idx = np.flatnonzero(base_mask)
-        sub_cohort = (
-            cohort
-            if all_base
-            else subset_cohort(
-                cohort,
-                base_mask,
-                max_batch_memory_mb=max_batch_memory_mb,
-                scratch_dir=scratch_dir,
-                recompute_frag_covariates=False,
-            )
-        )
         sub_explicit = (
             None
             if explicit_sexes is None
@@ -621,12 +610,13 @@ def _screen_sex_anomalies(
             )
         )
         sex_inf = infer_germline_sex_2d(
-            sub_cohort,
+            cohort,
             usable,
             min_group_size=min_sex_group_size,
             signal_contig=signal_contig,
             cutoff=sex_cutoff,
             explicit_labels=sub_explicit,
+            sample_mask=None if all_base else base_mask,
         )
         if sex_inf.quarantined_mask.size == base_idx.size:
             sex_flagged[base_idx[sex_inf.quarantined_mask]] = True

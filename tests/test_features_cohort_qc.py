@@ -23,6 +23,7 @@ from ccnv.features.cohort_qc import (
     resolve_cohort_qc_thresholds,
     screen_cohort_samples,
 )
+from ccnv.features.sex import infer_germline_sex_2d
 from ccnv.models import (
     AnalysisMode,
     CohortQcAction,
@@ -343,13 +344,13 @@ class TestCohortQcScreening(unittest.TestCase):
         degenerate = np.concatenate([np.linspace(0.1, 0.2, 8), np.full(25, 0.50)])
         self.assertIsNone(_build_gc_strata(degenerate))
 
-    def test_screen_forwards_scratch_dir_when_subsetting_for_sex_check(self) -> None:
+    def test_screen_uses_sample_mask_instead_of_subset_copy_for_sex_check(self) -> None:
         cohort, usable, _ = _make_synthetic_cohort(n_female=6, n_male=6, seed=61)
-        cohort.counts[:, 0] = 0.0  # Triggers Check 1 -> sex check subsets cohort.
-        sentinel_dir = Path("/tmp/ccnv_sentinel_scratch")
+        cohort.counts[:, 0] = 0.0  # Triggers Check 1 -> sex check masks sample 0.
         with patch(
-            "ccnv.features.cohort_qc.subset_cohort", wraps=subset_cohort
-        ) as spy_subset:
+            "ccnv.features.cohort_qc.infer_germline_sex_2d",
+            wraps=infer_germline_sex_2d,
+        ) as spy_sex:
             res = screen_cohort_samples(
                 cohort,
                 usable=usable,
@@ -357,11 +358,14 @@ class TestCohortQcScreening(unittest.TestCase):
                 sex_contigs=("chrX", "chrY"),
                 signal_contig="chrY",
                 mode=AnalysisMode.germline,
-                scratch_dir=sentinel_dir,
             )
         self.assertEqual(res.flagged_count, 1)
-        self.assertEqual(spy_subset.call_count, 1)
-        self.assertEqual(spy_subset.call_args.kwargs.get("scratch_dir"), sentinel_dir)
+        self.assertEqual(spy_sex.call_count, 1)
+        s_mask = spy_sex.call_args.kwargs.get("sample_mask")
+        self.assertIsNotNone(s_mask)
+        assert s_mask is not None
+        self.assertFalse(bool(s_mask[0]))
+        self.assertTrue(bool(np.all(s_mask[1:])))
 
     def test_loco_gc_does_not_absorb_disjoint_chromosome_trisomy(self) -> None:
         # Two autosomes with disjoint constant GC: chr1=0.30, chr21=0.55 (20 bins each).

@@ -183,7 +183,10 @@ def estimate_superblock_scales(
         raise InvalidInputError("counts must be a 1D or 2D array")
 
     n_bins, n_samples = counts_2d.shape
-    chunk_rows = max(1024, (64 * 1024 * 1024) // max(n_samples, 1))
+    chunk_rows = max(
+        1024,
+        (64 * 1024 * 1024) // max(n_samples * (int(counts_2d.dtype.itemsize) + 8), 1),
+    )
     if reference is None:
         for r0 in range(0, n_bins, chunk_rows):
             if np.any(counts_2d[r0 : r0 + chunk_rows] < 0):

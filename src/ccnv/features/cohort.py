@@ -37,6 +37,7 @@ from ccnv.models import (
     SamplesheetEntry,
     SchemaError,
     alloc_f32_matrix,
+    close_memmap,
     decode_metadata,
     reconstruct_sample_grid,
 )
@@ -534,16 +535,20 @@ def load_and_assemble_cohort(
         max_batch_memory_mb,
         scratch_dir=scratch_dir,
     )
-    acc = _CohortAccumulator(
-        first,
-        counts,
-        require_same_native_bin=target_bin_size is None,
-    )
-    for sample in _iter_streamed_samples(
-        paths, target_bin_size, start_idx=1, threads=threads
-    ):
-        acc.record(sample)
-    return acc.finalize(paths)
+    try:
+        acc = _CohortAccumulator(
+            first,
+            counts,
+            require_same_native_bin=target_bin_size is None,
+        )
+        for sample in _iter_streamed_samples(
+            paths, target_bin_size, start_idx=1, threads=threads
+        ):
+            acc.record(sample)
+        return acc.finalize(paths)
+    except BaseException:
+        close_memmap(counts)
+        raise
 
 
 def validate_cohort(
@@ -594,7 +599,13 @@ def validate_cohort(
     return acc.finalize(resolved, in_memory_tables=retained)
 
 
-def rebin_cohort(cohort: Cohort, target_bin_size: int) -> Cohort:
+def rebin_cohort(
+    cohort: Cohort,
+    target_bin_size: int,
+    *,
+    max_batch_memory_mb: int | None = None,
+    scratch_dir: Path | None = None,
+) -> Cohort:
     """Rescale 2D cohort count matrix to target_bin_size."""
     if target_bin_size <= 0:
         raise InvalidInputError("target_bin_size must be a positive integer")
@@ -608,6 +619,8 @@ def rebin_cohort(cohort: Cohort, target_bin_size: int) -> Cohort:
         cohort.contig_lengths,
         cohort.bin_size,
         target_bin_size,
+        max_batch_memory_mb=max_batch_memory_mb,
+        scratch_dir=scratch_dir,
     )
     return Cohort(
         *rebinned,
@@ -700,57 +713,63 @@ def subset_cohort(
         max_batch_memory_mb,
         scratch_dir=scratch_dir,
     )
-    for r0 in range(0, n_bins, 32_768):
-        r1 = min(n_bins, r0 + 32_768)
-        sub_counts[r0:r1] = np.asarray(cohort.counts[r0:r1, keep_idx], dtype=np.float32)
+    try:
+        for r0 in range(0, n_bins, 32_768):
+            r1 = min(n_bins, r0 + 32_768)
+            sub_counts[r0:r1] = np.asarray(
+                cohort.counts[r0:r1, keep_idx], dtype=np.float32
+            )
 
-    sub_paths = tuple(cohort.paths[int(i)] for i in keep_idx)
-    sub_meta = (
-        tuple(cohort.sample_metadata[int(i)] for i in keep_idx)
-        if len(cohort.sample_metadata) == n_samples
-        else cohort.sample_metadata
-    )
-    sub_tables = (
-        tuple(cohort.in_memory_tables[int(i)] for i in keep_idx)
-        if len(cohort.in_memory_tables) == n_samples
-        else cohort.in_memory_tables
-    )
-
-    ref_frag_len: NDArray[np.float32] | None = cohort.ref_frag_len
-    ref_ep_rate: NDArray[np.float32] | None = cohort.ref_ep_rate
-    ref_mean_mapq: NDArray[np.float32] | None = cohort.ref_mean_mapq
-    if recompute_frag_covariates:
-        need_recompute = (
-            cohort.ref_frag_len is not None
-            or cohort.ref_ep_rate is not None
-            or cohort.ref_mean_mapq is not None
+        sub_paths = tuple(cohort.paths[int(i)] for i in keep_idx)
+        sub_meta = (
+            tuple(cohort.sample_metadata[int(i)] for i in keep_idx)
+            if len(cohort.sample_metadata) == n_samples
+            else cohort.sample_metadata
         )
-        ref_frag_len, ref_ep_rate, ref_mean_mapq = None, None, None
-        if need_recompute:
-            if len(sub_tables) == keep_idx.size:
-                ref_frag_len, ref_ep_rate, ref_mean_mapq = _pool_frag_covariate_samples(
-                    sub_tables, n_bins
-                )
-            elif len(sub_paths) == keep_idx.size and all(
-                p.is_file() for p in sub_paths
-            ):
-                ref_frag_len, ref_ep_rate, ref_mean_mapq = (
-                    _recompute_frag_covariates_from_paths(
-                        sub_paths, n_bins, cohort.bin_size, threads=threads
-                    )
-                )
+        sub_tables = (
+            tuple(cohort.in_memory_tables[int(i)] for i in keep_idx)
+            if len(cohort.in_memory_tables) == n_samples
+            else cohort.in_memory_tables
+        )
 
-    return replace(
-        cohort,
-        counts=sub_counts,
-        paths=sub_paths,
-        sample_metadata=sub_meta,
-        in_memory_tables=sub_tables,
-        ref_frag_len=ref_frag_len,
-        ref_ep_rate=ref_ep_rate,
-        ref_kappa_frag=None,
-        ref_mean_mapq=ref_mean_mapq,
-    )
+        ref_frag_len: NDArray[np.float32] | None = cohort.ref_frag_len
+        ref_ep_rate: NDArray[np.float32] | None = cohort.ref_ep_rate
+        ref_mean_mapq: NDArray[np.float32] | None = cohort.ref_mean_mapq
+        if recompute_frag_covariates:
+            need_recompute = (
+                cohort.ref_frag_len is not None
+                or cohort.ref_ep_rate is not None
+                or cohort.ref_mean_mapq is not None
+            )
+            ref_frag_len, ref_ep_rate, ref_mean_mapq = None, None, None
+            if need_recompute:
+                if len(sub_tables) == keep_idx.size:
+                    ref_frag_len, ref_ep_rate, ref_mean_mapq = (
+                        _pool_frag_covariate_samples(sub_tables, n_bins)
+                    )
+                elif len(sub_paths) == keep_idx.size and all(
+                    p.is_file() for p in sub_paths
+                ):
+                    ref_frag_len, ref_ep_rate, ref_mean_mapq = (
+                        _recompute_frag_covariates_from_paths(
+                            sub_paths, n_bins, cohort.bin_size, threads=threads
+                        )
+                    )
+
+        return replace(
+            cohort,
+            counts=sub_counts,
+            paths=sub_paths,
+            sample_metadata=sub_meta,
+            in_memory_tables=sub_tables,
+            ref_frag_len=ref_frag_len,
+            ref_ep_rate=ref_ep_rate,
+            ref_kappa_frag=None,
+            ref_mean_mapq=ref_mean_mapq,
+        )
+    except BaseException:
+        close_memmap(sub_counts)
+        raise
 
 
 def cohort_from_fasta(

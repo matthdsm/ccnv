@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
-import tempfile
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Final, Literal, overload
 
@@ -20,7 +18,7 @@ from sklearn.cluster import MiniBatchKMeans
 from sklearn.exceptions import ConvergenceWarning
 from threadpoolctl import threadpool_limits
 
-from ccnv.models.buffers import close_memmap
+from ccnv.models.buffers import alloc_f32_matrix, close_memmap
 from ccnv.models.exceptions import InvalidInputError
 from ccnv.stats.gonosome import (
     _build_loco_group_layout,
@@ -691,125 +689,116 @@ def calibrate_prototype_dispersion(
     )
     sys_var_log2 = 0.0
 
-    with ExitStack() as stack:
-        r_store: NDArray[np.float32] | None = None
-        lam_store: NDArray[np.float32] | None = None
-        try:
-            if u_count * n_samples * 2 * 4 <= max(0, max_batch_memory_mb) * 1024 * 1024:
-                r_store = np.empty((u_count, n_samples), dtype=np.float32, order="F")
-                lam_store = np.empty((u_count, n_samples), dtype=np.float32, order="F")
-            else:
-                if scratch_dir is not None:
-                    scratch_dir.mkdir(parents=True, exist_ok=True)
-                tmp_dir = stack.enter_context(
-                    tempfile.TemporaryDirectory(prefix=".ccnv_disp_", dir=scratch_dir)
-                )
-                r_store = np.memmap(
-                    Path(tmp_dir) / "loco_ratios.f32",
-                    dtype=np.float32,
-                    mode="w+",
-                    shape=(u_count, n_samples),
-                    order="F",
-                )
-                lam_store = np.memmap(
-                    Path(tmp_dir) / "loco_lams.f32",
-                    dtype=np.float32,
-                    mode="w+",
-                    shape=(u_count, n_samples),
-                    order="F",
-                )
-            last_sup, shot_sum, lam_sum, shot_cnt = _populate_ratios(r_store, lam_store)
-            if isinstance(r_store, np.memmap):
-                r_store.flush()
-            if isinstance(lam_store, np.memmap):
-                lam_store.flush()
+    r_store: NDArray[np.float32] | None = None
+    lam_store: NDArray[np.float32] | None = None
+    try:
+        half_budget_mb = max(0, max_batch_memory_mb) // 2
+        r_store = alloc_f32_matrix(
+            u_count,
+            n_samples,
+            half_budget_mb,
+            scratch_dir=scratch_dir,
+            order="F",
+        )
+        lam_store = alloc_f32_matrix(
+            u_count,
+            n_samples,
+            half_budget_mb,
+            scratch_dir=scratch_dir,
+            order="F",
+        )
+        last_sup, shot_sum, lam_sum, shot_cnt = _populate_ratios(r_store, lam_store)
+        if isinstance(r_store, np.memmap):
+            r_store.flush()
+        if isinstance(lam_store, np.memmap):
+            lam_store.flush()
 
-            has_support = (shot_cnt > 0) & (last_sup > 0)
-            v_shot = np.where(shot_cnt > 0, shot_sum / np.maximum(shot_cnt, 1), 0.0)
-            if ext_cnt is not None:
-                cnt_ref = (
-                    np.rint(np.mean(ext_cnt, axis=1)).astype(np.int64)
-                    if ext_cnt.ndim == 2
-                    else ext_cnt
-                )
-                f_loco = compute_external_kish_loco_inflation(cnt_ref, pids_u, pw_u)
-            else:
-                f_loco = compute_kish_loco_inflation(c_ids_u, pids_u, pw_u, last_sup)
-
-            # Step 1: pre-EB 1%-trimmed excess-variance outlier auto-masking.
-            disp_mask_u = (
-                detect_dispersion_outlier_bins(r_store, f_loco, v_shot, has_support)
-                if n_samples >= 3 and bool(np.any(has_support))
-                else np.zeros(u_count, dtype=np.bool_)
+        has_support = (shot_cnt > 0) & (last_sup > 0)
+        v_shot = np.where(shot_cnt > 0, shot_sum / np.maximum(shot_cnt, 1), 0.0)
+        if ext_cnt is not None:
+            cnt_ref = (
+                np.rint(np.mean(ext_cnt, axis=1)).astype(np.int64)
+                if ext_cnt.ndim == 2
+                else ext_cnt
             )
-            dispersion_mask[u_idx] = disp_mask_u
-            surviving = has_support & (~disp_mask_u)
+            f_loco = compute_external_kish_loco_inflation(cnt_ref, pids_u, pw_u)
+        else:
+            f_loco = compute_kish_loco_inflation(c_ids_u, pids_u, pw_u, last_sup)
 
-            # Step 2: Anscombe winsorized mean/variance + Smyth EB squeeze_var on surviving bins.
-            mean_lam_u = np.where(shot_cnt > 0, lam_sum / np.maximum(shot_cnt, 1), 1.0)
-            for c0 in range(0, u_count, row_chunk):
-                c1 = min(u_count, c0 + row_chunk)
-                lam_chunk = np.asarray(lam_store[c0:c1], dtype=np.float64)
-                lam_chunk = np.where(
-                    np.isfinite(lam_chunk), lam_chunk, mean_lam_u[c0:c1, np.newaxis]
-                )
-                m_c, v_c = _winsorized_anscombe_mean_and_var(
-                    np.asarray(r_store[c0:c1], dtype=np.float64),
-                    lam_chunk,
-                    ddof=ddof,
-                    kappa=kap_u[c0:c1],
-                )
-                mean_u[c0:c1] = m_c
-                obs_var_u[c0:c1] = v_c
+        # Step 1: pre-EB 1%-trimmed excess-variance outlier auto-masking.
+        disp_mask_u = (
+            detect_dispersion_outlier_bins(r_store, f_loco, v_shot, has_support)
+            if n_samples >= 3 and bool(np.any(has_support))
+            else np.zeros(u_count, dtype=np.bool_)
+        )
+        dispersion_mask[u_idx] = disp_mask_u
+        surviving = has_support & (~disp_mask_u)
 
-            null_mean[u_idx] = np.where(surviving, mean_u, 0.0).astype(np.float32)
-            disp_u = np.zeros(u_count, dtype=np.float64)
-            if n_samples > 1 and bool(np.any(surviving)):
-                v_tot = obs_var_u / f_loco
-                phi_0 = max(
-                    0.0,
-                    float(np.median(LN2_SQ * (v_tot[surviving] - v_shot[surviving]))),
-                )
-                s0_sq = np.maximum(v_shot[surviving] + phi_0 / LN2_SQ, 1e-12)
-                if int(np.count_nonzero(surviving)) >= 2:
-                    w_post, _, _ = squeeze_var(v_tot[surviving] / s0_sq, df=d_eb)
-                    disp_u[surviving] = LN2_SQ * np.maximum(
-                        0.0, s0_sq * w_post - v_shot[surviving]
-                    )
-                else:
-                    disp_u[surviving] = LN2_SQ * np.maximum(
-                        0.0, v_tot[surviving] - v_shot[surviving]
-                    )
-                disp_u[~np.isfinite(disp_u) | (disp_u <= 1e-16)] = 0.0
-                bio_disp[u_idx] = disp_u.astype(np.float32)
+        # Step 2: Anscombe winsorized mean/variance + Smyth EB squeeze_var on surviving bins.
+        mean_lam_u = np.where(shot_cnt > 0, lam_sum / np.maximum(shot_cnt, 1), 1.0)
+        for c0 in range(0, u_count, row_chunk):
+            c1 = min(u_count, c0 + row_chunk)
+            lam_chunk = np.asarray(lam_store[c0:c1], dtype=np.float64)
+            lam_chunk = np.where(
+                np.isfinite(lam_chunk), lam_chunk, mean_lam_u[c0:c1, np.newaxis]
+            )
+            m_c, v_c = _winsorized_anscombe_mean_and_var(
+                np.asarray(r_store[c0:c1], dtype=np.float64),
+                lam_chunk,
+                ddof=ddof,
+                kappa=kap_u[c0:c1],
+            )
+            mean_u[c0:c1] = m_c
+            obs_var_u[c0:c1] = v_c
 
-            # Step 3: per-branch arm-scale systematic variance using moderated shot+bio weights.
-            if (
-                starts_arr is not None
-                and ends_arr is not None
-                and n_samples >= 3
-                and bool(np.any(surviving))
-            ):
-                sys_var_log2 = _compute_moderated_arm_sys_var(
-                    r_store,
-                    lam_store,
-                    mean_u,
-                    disp_u,
-                    kap_u,
-                    f_loco,
-                    c_ids_u,
-                    starts_arr[u_idx],
-                    ends_arr[u_idx],
-                    surviving,
-                    pca_rank=pca_rank,
-                    max_blacklist_gap=max_blacklist_gap,
-                    row_chunk=row_chunk,
-                    ln2_sq=LN2_SQ,
-                    shot_var_fn=exact_poisson_log_variance,
+        null_mean[u_idx] = np.where(surviving, mean_u, 0.0).astype(np.float32)
+        disp_u = np.zeros(u_count, dtype=np.float64)
+        if n_samples > 1 and bool(np.any(surviving)):
+            v_tot = obs_var_u / f_loco
+            phi_0 = max(
+                0.0,
+                float(np.median(LN2_SQ * (v_tot[surviving] - v_shot[surviving]))),
+            )
+            s0_sq = np.maximum(v_shot[surviving] + phi_0 / LN2_SQ, 1e-12)
+            if int(np.count_nonzero(surviving)) >= 2:
+                w_post, _, _ = squeeze_var(v_tot[surviving] / s0_sq, df=d_eb)
+                disp_u[surviving] = LN2_SQ * np.maximum(
+                    0.0, s0_sq * w_post - v_shot[surviving]
                 )
-        finally:
-            close_memmap(r_store)
-            close_memmap(lam_store)
+            else:
+                disp_u[surviving] = LN2_SQ * np.maximum(
+                    0.0, v_tot[surviving] - v_shot[surviving]
+                )
+            disp_u[~np.isfinite(disp_u) | (disp_u <= 1e-16)] = 0.0
+            bio_disp[u_idx] = disp_u.astype(np.float32)
+
+        # Step 3: per-branch arm-scale systematic variance using moderated shot+bio weights.
+        if (
+            starts_arr is not None
+            and ends_arr is not None
+            and n_samples >= 3
+            and bool(np.any(surviving))
+        ):
+            sys_var_log2 = _compute_moderated_arm_sys_var(
+                r_store,
+                lam_store,
+                mean_u,
+                disp_u,
+                kap_u,
+                f_loco,
+                c_ids_u,
+                starts_arr[u_idx],
+                ends_arr[u_idx],
+                surviving,
+                pca_rank=pca_rank,
+                max_blacklist_gap=max_blacklist_gap,
+                row_chunk=row_chunk,
+                ln2_sq=LN2_SQ,
+                shot_var_fn=exact_poisson_log_variance,
+            )
+    finally:
+        close_memmap(r_store)
+        close_memmap(lam_store)
 
     logger.debug(
         "null models computed for %d/%d usable bins (%d dispersion-masked, sys_var=%.3e) across %d samples",
