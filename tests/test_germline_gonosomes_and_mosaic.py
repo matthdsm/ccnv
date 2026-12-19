@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pysam
@@ -207,6 +208,8 @@ class TestGermlineGonosomePloidyInvariance(unittest.TestCase):
         self,
     ) -> None:
         rng = np.random.default_rng(42)
+        self.enterContext(patch("ccnv.features.sex._HUMAN_CHRX_LENGTHS", (20_000_000,)))
+        self.enterContext(patch("ccnv.features.sex._HUMAN_CHRY_LENGTHS", (15_000_000,)))
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             ref_path, contigs, starts, ends, prof = _build_cohort(
@@ -271,22 +274,13 @@ class TestGermlineGonosomePloidyInvariance(unittest.TestCase):
                         self.fail("expected predict QC JSON")
                     qc = json.loads(out.qc_json_path.read_text(encoding="utf-8"))
                     self.assertEqual(qc["sex"], exp_sex)
-                    self.assertEqual(
-                        [
-                            s
-                            for s in out.segments
-                            if s.contig in _AUTO_LENGTHS and s.call is not None
-                        ],
-                        [],
-                    )
-                    self.assertEqual(
-                        [
-                            s
-                            for s in out.segments
-                            if s.contig == quiet_c and s.call is not None
-                        ],
-                        [],
-                    )
+                    auto_calls = [
+                        s for s in out.segments if s.contig in _AUTO_LENGTHS and s.call
+                    ]
+                    quiet_calls = [
+                        s for s in out.segments if s.contig == quiet_c and s.call
+                    ]
+                    self.assertEqual((auto_calls, quiet_calls), ([], []))
                     tgt_calls = [
                         s
                         for s in out.segments
@@ -308,6 +302,8 @@ class TestGermlineGonosomePloidyInvariance(unittest.TestCase):
             "chrX": 12_000_000,
             "chrY": 12_000_000,
         }
+        self.enterContext(patch("ccnv.features.sex._HUMAN_CHRX_LENGTHS", (12_000_000,)))
+        self.enterContext(patch("ccnv.features.sex._HUMAN_CHRY_LENGTHS", (12_000_000,)))
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             fasta_path = root / "flat_xy.fa"

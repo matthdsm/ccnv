@@ -31,17 +31,22 @@ from ccnv.models import (
     normalize_chr,
 )
 from ccnv.stats import (
+    LN2_SQ,
     WhitenedPCAResult,
     assign_bins_to_prototypes,
     build_exogenous_covariate_basis,
     build_whitened_subspace_features,
     calibrate_prototype_dispersion,
+    exact_compound_poisson_log2_jensen_bias,
+    exact_poisson_log_variance,
     fit_cross_projected_pca_loadings,
     fit_poisson_covariate_trends,
     fit_prototype_graph,
     fit_whitened_pca,
+    mad_scale,
     partition_contiguous_superblocks,
     reconstruct_whitened_pca_expected,
+    trimmed_row_variances,
 )
 from ccnv.stats.gonosome import summarize_prototype_donors
 from ccnv.stats.regression import ExogenousBasisParams
@@ -51,6 +56,81 @@ logger = logging.getLogger(__name__)
 _ARM_SYS_VAR_BLOCK_BP: int = 16_000_000
 _ARM_SYS_VAR_MAX_GAP_BP: int = 2_000_000
 _ARM_SYS_VAR_MIN_BINS: int = 20
+_PRE_PCA_ROW_CHUNK: int = 16_384
+_PRE_PCA_CHUNK_BYTES: int = 32 * 1024 * 1024
+
+
+def _pre_pca_repeat_outlier_mask(
+    counts: NDArray[np.floating],
+    expected: NDArray[np.floating],
+    usable: NDArray[np.bool_],
+    *,
+    kappa_frag: NDArray[np.floating] | None = None,
+    trim_frac: float = 0.01,
+    mad_mult: float = 8.0,
+    phi_floor: float = 0.05,
+) -> NDArray[np.bool_]:
+    """Flag extreme hyper-variable repeat bins before whitened PCA."""
+    n_bins, n_samples = counts.shape
+    u_idx = np.flatnonzero(usable)
+    u_count = int(u_idx.size)
+    out = np.zeros(n_bins, dtype=np.bool_)
+    if n_samples < 5 or u_count < 20:
+        return out
+    if kappa_frag is not None:
+        kap_arr = np.asarray(kappa_frag, dtype=np.float64)
+        kap_full = np.where(np.isfinite(kap_arr) & (kap_arr > 0.0), kap_arr, 1.0)
+    else:
+        kap_full = np.ones(n_bins, dtype=np.float64)
+    row_chunk = max(
+        256, min(_PRE_PCA_ROW_CHUNK, _PRE_PCA_CHUNK_BYTES // max(n_samples * 32, 1))
+    )
+    var_trim = np.zeros(u_count, dtype=np.float64)
+    v_shot = np.zeros(u_count, dtype=np.float64)
+    has_var = np.zeros(u_count, dtype=np.bool_)
+
+    for c0 in range(0, u_count, row_chunk):
+        c1 = min(u_count, c0 + row_chunk)
+        rows = u_idx[c0:c1]
+        c_sub = np.asarray(counts[rows], dtype=np.float64)
+        e_sub = np.asarray(expected[rows], dtype=np.float64)
+        kap_sub = kap_full[rows, np.newaxis]
+        valid = np.isfinite(c_sub) & (c_sub >= 0.0) & np.isfinite(e_sub) & (e_sub > 0.0)
+        e_safe = np.where(valid, e_sub, 1.0)
+        c_safe = np.where(valid, c_sub, 0.0)
+        j_mat = exact_compound_poisson_log2_jensen_bias(
+            e_safe.ravel(), np.broadcast_to(kap_sub, e_safe.shape).ravel()
+        ).reshape(e_safe.shape)
+        r_mat = np.where(
+            valid, np.log2((c_safe + 0.5) / (e_safe + 0.5)) - j_mat, np.nan
+        )
+        sv_mat = (
+            kap_sub
+            * exact_poisson_log_variance(e_safe.ravel()).reshape(e_safe.shape)
+            / LN2_SQ
+        )
+        var_trim[c0:c1], has_var[c0:c1] = trimmed_row_variances(r_mat, valid, trim_frac)
+        cnt_v = np.sum(valid, axis=1)
+        v_shot[c0:c1] = np.divide(
+            np.sum(np.where(valid, sv_mat, 0.0), axis=1),
+            cnt_v,
+            out=np.zeros(c1 - c0, dtype=np.float64),
+            where=cnt_v > 0,
+        )
+
+    if not np.any(has_var):
+        return out
+    v_diff = var_trim[has_var] - v_shot[has_var]
+    v_ex = np.maximum(0.0, v_diff)
+    thresh = max(float(np.median(v_ex)) + mad_mult * mad_scale(v_diff), phi_floor)
+    flagged_u = np.zeros(u_count, dtype=np.bool_)
+    flagged_u[has_var] = v_ex > thresh
+    n_flag = int(np.count_nonzero(flagged_u))
+    if n_flag == 0 or (u_count - n_flag) < max(20, u_count // 2):
+        return out
+    out[u_idx[flagged_u]] = True
+    return out
+
 
 __all__ = [
     "CnvBranchFitResult",
@@ -506,6 +586,22 @@ def _fit_branch(
                     return_coefs=True,
                 )
                 expected *= sf[np.newaxis, :].astype(np.float32)
+                pre_mask = _pre_pca_repeat_outlier_mask(
+                    counts, expected, usable, kappa_frag=b_kap
+                )
+                if np.any(pre_mask):
+                    usable = usable & ~pre_mask
+                    u_idx = np.flatnonzero(usable)
+                    u_count = int(u_idx.size)
+                    cov_mat = _branch_covariate_matrix(
+                        usable, b_gc, b_map, b_flen, b_ep, anchor
+                    )
+                    logger.debug(
+                        "branch %s: pre-PCA repeat mask excluded %d bins (%d remain)",
+                        branch,
+                        int(np.count_nonzero(pre_mask)),
+                        u_count,
+                    )
                 pca_res = fit_whitened_pca(
                     counts,
                     expected,

@@ -118,11 +118,14 @@ def compute_helical_periodicity(hist: ArrayLike) -> tuple[float, float]:
     sub_p = p[idx_start : idx_end + 1]
 
     detrended = signal.detrend(sub_p)
+    window = np.hanning(len(sub_p))
     lengths = np.arange(80, 156, dtype=np.float64)
     f_helix = 1.0 / 10.4
 
-    fourier_comp = np.sum(detrended * np.exp(-2.0j * np.pi * f_helix * lengths))
-    amp = float(np.abs(fourier_comp) * (2.0 / len(sub_p)))
+    fourier_comp = np.sum(
+        detrended * window * np.exp(-2.0j * np.pi * f_helix * lengths)
+    )
+    amp = float(np.abs(fourier_comp) * (2.0 / max(float(np.sum(window)), 1e-12)))
     phase = float(np.angle(fourier_comp))
     return amp, phase
 
@@ -334,11 +337,11 @@ def deconvolve_fetal_maternal_densities(
         0.05,
     )
     upd_idx = np.flatnonzero((~eligible_males) & (n_reads > 0.0))
+    prior_f = (float(np.sum(h_y_fetal)) * p_y_anchor) if has_y_anchor else h_y_fetal
 
     for _ in range(max(1, em_steps)):
-        p_f_ff = 0.5 * (p_f + p_y_anchor) if has_y_anchor else p_f
         if upd_idx.size > 0:
-            dp = p_f_ff - p_m
+            dp = p_f - p_m
             ratio_lo = dp / np.maximum(p_m + 0.002 * dp, 1e-12)
             ratio_hi = dp / np.maximum(p_m + 0.55 * dp, 1e-12)
             for b0 in range(0, upd_idx.size, _EM_E_STEP_BATCH):
@@ -386,12 +389,7 @@ def deconvolve_fetal_maternal_densities(
         gamma_f = (f_curr[:, np.newaxis] * p_f[np.newaxis, :]) / np.maximum(
             all_mix, 1e-12
         )
-        if has_y_anchor:
-            auto_f_acc = np.sum(auto[eligible_males] * gamma_f[eligible_males], axis=0)
-            anchor_mass = max(float(np.sum(h_y_fetal)), float(np.sum(auto_f_acc)))
-            h_f_acc = auto_f_acc + anchor_mass * p_y_anchor
-        else:
-            h_f_acc = np.sum(auto * gamma_f, axis=0) + h_y_fetal
+        h_f_acc = np.sum(auto * gamma_f, axis=0) + prior_f
         h_m_acc = np.sum(auto * (1.0 - gamma_f), axis=0)
 
         sum_f_acc = float(np.sum(h_f_acc))

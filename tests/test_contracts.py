@@ -667,12 +667,14 @@ class TestStatsPackageExports(unittest.TestCase):
             "estimate_dm_concentration_mom",
             "estimate_dyadic_inflation",
             "estimate_sample_landmarks",
+            "estimate_shrunk_corr_4x4",
             "estimate_superblock_scales",
             "evaluate_band_weighted_counts",
             "evaluate_external_prototype_baseline",
             "evaluate_germline_mosaic_nb_bf",
             "evaluate_loco_prototype_baseline",
             "evaluate_poisson_msy_ffy",
+            "exact_compound_poisson_log2_jensen_bias",
             "exact_poisson_log2_jensen_bias",
             "exact_poisson_log_variance",
             "fit_autosomal_motif_densities_8",
@@ -704,6 +706,7 @@ class TestStatsPackageExports(unittest.TestCase):
             "segment_and_score_genome",
             "squeeze_var",
             "standardize_column",
+            "trimmed_row_variances",
         ]
         self.assertEqual(stats.__all__, expected_symbols)
         for symbol in expected_symbols:

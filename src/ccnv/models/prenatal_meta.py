@@ -127,6 +127,53 @@ def _validate_motif_simplex_8(vec: object, name: str) -> None:
         raise ValueError(f"{name} probabilities must sum to 1.0, got {total:.6f}")
 
 
+def _validate_corr_matrix_4x4(mat: object, name: str) -> list[list[float]]:
+    if not isinstance(mat, (list, tuple)) or len(mat) != 4:
+        raise ValueError(f"{name} must be a 4x4 sequence of floats")
+    rows: list[list[float]] = []
+    for row in mat:
+        if not isinstance(row, (list, tuple)) or len(row) != 4:
+            raise ValueError(f"{name} must be a 4x4 sequence of floats")
+        rows.append([_as_float(item, name, finite=True) for item in row])
+    for i in range(4):
+        if abs(rows[i][i] - 1.0) > 1e-6:
+            raise ValueError(f"{name} diagonal entries must be 1.0")
+        for j in range(i + 1, 4):
+            if abs(rows[i][j] - rows[j][i]) > 1e-6:
+                raise ValueError(f"{name} must be symmetric")
+            if abs(rows[i][j]) > 0.99:
+                raise ValueError(
+                    f"{name} off-diagonal entries must lie in [-0.99, 0.99]"
+                )
+    chol = [[0.0] * 4 for _ in range(4)]
+    for i in range(4):
+        for j in range(i + 1):
+            acc = rows[i][j] - sum(chol[i][k] * chol[j][k] for k in range(j))
+            if i == j:
+                if acc <= 1e-9:
+                    raise ValueError(f"{name} must be strictly positive definite")
+                chol[i][j] = math.sqrt(acc)
+            else:
+                chol[i][j] = acc / chol[j][j]
+    return rows
+
+
+def _opt_corr_matrix_4x4(
+    data: Mapping[str, object], key: str
+) -> list[list[float]] | None:
+    raw = data.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)):
+        raise TypeError(f"{key} must be a 4x4 sequence of floats")
+    out: list[list[float]] = []
+    for row in raw:
+        if not isinstance(row, (list, tuple)):
+            raise TypeError(f"{key} must be a 4x4 sequence of floats")
+        out.append([_as_float(item, key, finite=True) for item in row])
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class PrenatalModelMetadata:
     """Scalar parameters for prenatal models serialized under ccnv.prenatal."""
@@ -166,6 +213,7 @@ class PrenatalModelMetadata:
     ff_size_cal_intercept: float = 0.0
     ff_size_cal_slope: float = 1.0
     ff_size_cal_sigma: float = 0.018
+    sca_corr_4x4: list[list[float]] | None = None
 
     def __post_init__(self) -> None:
         """Validate prenatal model metadata invariants and forward-model parameters."""
@@ -225,6 +273,12 @@ class PrenatalModelMetadata:
             abs(w) > 1e-12 for w in self.ff_frag_weights
         ):
             object.__setattr__(self, "ff_size_cal_slope", 0.0)
+        if self.sca_corr_4x4 is not None:
+            object.__setattr__(
+                self,
+                "sca_corr_4x4",
+                _validate_corr_matrix_4x4(self.sca_corr_4x4, "sca_corr_4x4"),
+            )
 
     def to_dict(self) -> dict[str, object]:
         """Convert metadata container to a JSON-serializable dictionary."""
@@ -239,6 +293,8 @@ class PrenatalModelMetadata:
                 val, (list, tuple)
             ):
                 out[f.name] = [int(x) for x in val]
+            elif f.name == "sca_corr_4x4" and isinstance(val, (list, tuple)):
+                out[f.name] = [[float(x) for x in row] for row in val]
             elif isinstance(val, (list, tuple)):
                 out[f.name] = [float(x) for x in val]
             else:
@@ -318,6 +374,7 @@ class PrenatalModelMetadata:
             ff_size_cal_sigma=_req_float(
                 data, "ff_size_cal_sigma", default_size_sigma, finite=True
             ),
+            sca_corr_4x4=_opt_corr_matrix_4x4(data, "sca_corr_4x4"),
         )
 
     def encode(self) -> bytes:

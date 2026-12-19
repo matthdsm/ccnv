@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 import warnings
 from collections.abc import Callable
@@ -11,6 +12,7 @@ from typing import Final, Literal, overload
 import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial import KDTree
+from scipy.stats import binom, norm
 
 from ccnv.models.exceptions import InvalidInputError
 from ccnv.stats.regression import mad_scale
@@ -18,6 +20,32 @@ from ccnv.stats.superblocks import partition_contiguous_superblocks
 
 _TRIM_ROW_CHUNK_MAX: Final[int] = 32_768
 _TRIM_CHUNK_BYTES: Final[int] = 32 * 1024 * 1024
+_TRIM_Z_PTS, _TRIM_Z_W = np.polynomial.legendre.leggauss(128)
+_TRIM_Z_PTS = 8.0 * _TRIM_Z_PTS
+_TRIM_Z_W = 8.0 * _TRIM_Z_W
+_TRIM_PHI_Z = norm.pdf(_TRIM_Z_PTS)
+_TRIM_CDF_Z = norm.cdf(_TRIM_Z_PTS)
+
+
+@functools.lru_cache(maxsize=512)
+def _trimmed_normal_var_factor(m: int, k_trim: int) -> float:
+    """Exact consistency factor E[Var_ddof1(X_(k+1:m-k))] for i.i.d. N(0, 1) order statistics."""
+    if k_trim <= 0 or m < 5 or (m - 2 * k_trim) < 2:
+        return 1.0
+    mt = m - 2 * k_trim
+    p_mid = binom.cdf(m - 1 - k_trim, m - 1, _TRIM_CDF_Z) - binom.cdf(
+        k_trim - 1, m - 1, _TRIM_CDF_Z
+    )
+    e_x2_avg = (m / mt) * float(
+        np.sum(_TRIM_Z_W * np.square(_TRIM_Z_PTS) * _TRIM_PHI_Z * p_mid)
+    )
+    alpha = k_trim / float(m)
+    z_a = float(norm.ppf(1.0 - alpha))
+    v_trunc = 1.0 - 2.0 * z_a * float(norm.pdf(z_a)) / (1.0 - 2.0 * alpha)
+    v_wins = (1.0 - 2.0 * alpha) * v_trunc + 2.0 * alpha * (z_a * z_a)
+    var_bar = v_wins / (m * (1.0 - 2.0 * alpha) ** 2)
+    return max((mt / (mt - 1.0)) * (e_x2_avg - var_bar), 1e-6)
+
 
 __all__ = [
     "assign_bins_to_prototypes",
@@ -27,7 +55,56 @@ __all__ = [
     "estimate_branch_arm_sys_var",
     "evaluate_external_prototype_baseline",
     "summarize_prototype_donors",
+    "trimmed_row_variances",
 ]
+
+
+def trimmed_row_variances(
+    r_chunk: NDArray[np.floating],
+    fin_mask: NDArray[np.bool_],
+    trim_frac: float = 0.01,
+    *,
+    active_mask: NDArray[np.bool_] | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Compute consistency-debiased symmetric trimmed variance per row."""
+    n_rows, n_cols = r_chunk.shape
+    out_var = np.zeros(n_rows, dtype=np.float64)
+    has_var = np.zeros(n_rows, dtype=np.bool_)
+    if n_rows == 0 or n_cols < 2:
+        return out_var, has_var
+    m_mask = np.ones(n_rows, dtype=np.bool_) if active_mask is None else active_mask
+    if not bool(np.any(m_mask)):
+        return out_var, has_var
+    k_trim = (
+        min(max(1, int(trim_frac * n_cols)), (n_cols - 3) // 2)
+        if (n_cols >= 5 and trim_frac > 0.0)
+        else 0
+    )
+    all_fin = np.all(fin_mask, axis=1) & m_mask
+    if bool(np.any(all_fin)):
+        s_full = np.sort(r_chunk[all_fin], axis=1)
+        trimmed = s_full[:, k_trim : n_cols - k_trim] if k_trim > 0 else s_full
+        out_var[all_fin] = np.var(trimmed, axis=1, ddof=1) / _trimmed_normal_var_factor(
+            n_cols, k_trim
+        )
+        has_var[all_fin] = True
+    for local_i in np.flatnonzero(m_mask & (~all_fin)):
+        fin = r_chunk[local_i, fin_mask[local_i]]
+        m_cnt = int(fin.size)
+        if m_cnt < 2:
+            continue
+        kt = (
+            min(max(1, int(trim_frac * m_cnt)), (m_cnt - 3) // 2)
+            if (m_cnt >= 5 and trim_frac > 0.0)
+            else 0
+        )
+        fin_s = np.sort(fin)
+        seg = fin_s[kt : m_cnt - kt] if kt > 0 else fin_s
+        out_var[local_i] = float(np.var(seg, ddof=1)) / _trimmed_normal_var_factor(
+            m_cnt, kt
+        )
+        has_var[local_i] = True
+    return out_var, has_var
 
 
 def _resolve_prototype_weights(
@@ -455,11 +532,6 @@ def detect_dispersion_outlier_bins(
     if u_count == 0 or n_samples < 3 or not bool(np.any(u_mask)):
         return np.zeros(u_count, dtype=np.bool_)
 
-    k_trim = (
-        min(max(1, int(trim_frac * n_samples)), (n_samples - 3) // 2)
-        if (n_samples >= 5 and trim_frac > 0.0)
-        else 0
-    )
     row_chunk = max(
         256, min(_TRIM_ROW_CHUNK_MAX, _TRIM_CHUNK_BYTES // max(n_samples * 8, 1))
     )
@@ -472,29 +544,9 @@ def detect_dispersion_outlier_bins(
         if not bool(np.any(m_chunk)):
             continue
         r_chunk = np.asarray(r_store[c0:c1], dtype=np.float64)
-        fin_mask = np.isfinite(r_chunk)
-        all_fin_rows = np.all(fin_mask, axis=1) & m_chunk
-        if bool(np.any(all_fin_rows)):
-            s_full = np.sort(r_chunk[all_fin_rows], axis=1)
-            trimmed = s_full[:, k_trim : n_samples - k_trim] if k_trim > 0 else s_full
-            var_trim[c0:c1][all_fin_rows] = np.var(trimmed, axis=1, ddof=1)
-            has_var[c0:c1][all_fin_rows] = True
-        partial_rows = m_chunk & (~all_fin_rows)
-        if bool(np.any(partial_rows)):
-            for local_i in np.flatnonzero(partial_rows):
-                fin = r_chunk[local_i, fin_mask[local_i]]
-                m_cnt = int(fin.size)
-                if m_cnt < 2:
-                    continue
-                fin_s = np.sort(fin)
-                kt = (
-                    min(max(1, int(trim_frac * m_cnt)), (m_cnt - 3) // 2)
-                    if (m_cnt >= 5 and trim_frac > 0.0)
-                    else 0
-                )
-                seg = fin_s[kt : m_cnt - kt] if kt > 0 else fin_s
-                var_trim[c0 + int(local_i)] = float(np.var(seg, ddof=1))
-                has_var[c0 + int(local_i)] = True
+        var_trim[c0:c1], has_var[c0:c1] = trimmed_row_variances(
+            r_chunk, np.isfinite(r_chunk), trim_frac, active_mask=m_chunk
+        )
 
     eval_mask = u_mask & has_var
     if not bool(np.any(eval_mask)):
@@ -611,7 +663,7 @@ def estimate_branch_arm_sys_var(
             continue
         num_s = np.sum(w_clean * np.where(valid, r_blk, 0.0), axis=0)
         block_means = num_s[s_ok] / omega_s[s_ok]
-        df_factor = float(n_ok) / float(max(1, n_ok - 1 - pca_rank))
+        df_factor = min(float(n_ok) / float(max(1, n_ok - 1 - pca_rank)), 2.0)
         obs_var = (mad_scale(block_means) ** 2) * df_factor
         mean_inv_omega = float(np.mean(1.0 / omega_s[s_ok]))
         block_excess.append(max(0.0, obs_var - mean_inv_omega))

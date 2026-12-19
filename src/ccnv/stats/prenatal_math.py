@@ -7,6 +7,7 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+import scipy.optimize
 import scipy.special
 from numpy.typing import ArrayLike, NDArray
 from sklearn.exceptions import ConvergenceWarning
@@ -33,6 +34,7 @@ __all__ = [
     "classify_sca_ray_4d",
     "classify_twin_pregnancy",
     "compute_autosomal_density",
+    "estimate_shrunk_corr_4x4",
     "evaluate_poisson_msy_ffy",
     "fit_forward_ff_calibration",
     "fit_forward_ffx_model",
@@ -132,6 +134,26 @@ def _poisson_logpmf(
     return term1 - mu_safe - scipy.special.gammaln(c_safe + 1.0)
 
 
+def _negbin_logpmf(
+    c: NDArray[np.float64],
+    mu: NDArray[np.float64],
+    alpha: float,
+) -> NDArray[np.float64]:
+    """Evaluate Negative-Binomial log-PMF with Var = mu + alpha * mu^2."""
+    if alpha <= 1e-9:
+        return _poisson_logpmf(c, mu)
+    mu_safe = np.maximum(mu, 1e-12)
+    c_safe = np.maximum(c, 0.0)
+    r = 1.0 / alpha
+    return (
+        scipy.special.gammaln(c_safe + r)
+        - scipy.special.gammaln(r)
+        - scipy.special.gammaln(c_safe + 1.0)
+        + r * np.log(r / (r + mu_safe))
+        + np.where(c_safe > 0.0, c_safe * np.log(mu_safe / (r + mu_safe)), 0.0)
+    )
+
+
 def compute_autosomal_density(
     counts: ArrayLike,
     contigs: ArrayLike,
@@ -185,13 +207,61 @@ def compute_autosomal_density(
     return med if med > 0.0 else 0.001
 
 
+def estimate_shrunk_corr_4x4(
+    resid_matrix: NDArray[np.float64],
+    *,
+    clean_mask: NDArray[np.bool_] | None = None,
+    min_pairs: int = 30,
+) -> list[list[float]] | None:
+    """Estimate PD shrunk 4x4 pairwise residual correlation matrix."""
+    arr = np.asarray(resid_matrix, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 4:
+        raise InvalidInputError("resid_matrix must have shape (n_samples, 4)")
+    n_samples = int(arr.shape[0])
+    if n_samples < min_pairs:
+        return None
+    clean = (
+        np.ones(n_samples, dtype=np.bool_)
+        if clean_mask is None
+        else np.asarray(clean_mask, dtype=np.bool_).ravel()
+    )
+    if clean.size != n_samples:
+        raise InvalidInputError("clean_mask length must match resid_matrix rows")
+    corr = np.eye(4, dtype=np.float64)
+    for a in range(4):
+        for b in range(a + 1, 4):
+            ok = clean & np.isfinite(arr[:, a]) & np.isfinite(arr[:, b])
+            n_ab = int(np.count_nonzero(ok))
+            if n_ab < min_pairs:
+                continue
+            ra, rb = arr[ok, a], arr[ok, b]
+            if float(np.std(ra)) <= 1e-9 or float(np.std(rb)) <= 1e-9:
+                continue
+            r_ab = float(np.clip(np.corrcoef(ra, rb)[0, 1], -0.95, 0.95))
+            if not math.isfinite(r_ab):
+                continue
+            lam_shrink = min(0.5, 10.0 / float(n_ab))
+            r_shrunk = (1.0 - lam_shrink) * r_ab
+            corr[a, b] = corr[b, a] = r_shrunk
+    if np.allclose(corr, np.eye(4), atol=1e-6):
+        return None
+    evals, evecs = np.linalg.eigh(corr)
+    if float(np.min(evals)) < 0.05:
+        evals = np.maximum(evals, 0.05)
+        corr = (evecs * evals[np.newaxis, :]) @ evecs.T
+        d = np.sqrt(np.maximum(np.diag(corr), 1e-12))
+        corr = corr / np.outer(d, d)
+        np.fill_diagonal(corr, 1.0)
+    return [[float(x) for x in row] for row in corr]
+
+
 def fit_msy_sex_mixture(
     msy_counts: ArrayLike,
     msy_exposure: ArrayLike,
     *,
     bic_delta_min: float = 6.0,
 ) -> MSYSexModel:
-    """Fit 2-component Poisson EM sex mixture model on cohort MSY read densities."""
+    """Fit NB female + continuous-FF male mixture model on cohort MSY read densities."""
     c = np.asarray(msy_counts, dtype=np.float64).ravel()
     e_raw = np.asarray(msy_exposure, dtype=np.float64).ravel()
     if c.size != e_raw.size:
@@ -211,7 +281,17 @@ def fit_msy_sex_mixture(
 
     lambda_bg_1 = float(np.sum(c) / np.sum(e))
     mu_1 = lambda_bg_1 * e
-    l1 = float(np.sum(_poisson_logpmf(c, mu_1)))
+    res0 = scipy.optimize.minimize_scalar(
+        lambda log_a: -float(np.sum(_negbin_logpmf(c, mu_1, math.exp(log_a)))),
+        bounds=(math.log(0.01), math.log(0.25)),
+        method="bounded",
+    )
+    l1 = -float(res0.fun)
+
+    delta_grid = np.geomspace(0.005, 0.30, 25)
+    log_grid = np.log(delta_grid)
+    log_lo = math.log(0.005)
+    log_hi = math.log(0.30)
 
     r = c / e
     med_r = float(np.median(r))
@@ -219,64 +299,93 @@ def fit_msy_sex_mixture(
     lambda_bg = float(max(1e-6, np.median(lower_r) if lower_r.size > 0 else med_r))
     upper_r = r[r > med_r]
     male_target = float(np.median(upper_r) if upper_r.size > 0 else med_r + 0.02)
-    delta_male = float(max(0.01, male_target - lambda_bg))
+    mu_ld = float(np.clip(math.log(max(0.01, male_target - lambda_bg)), log_lo, log_hi))
+    sig_ld = 0.45
+    alpha_f = 0.02
     pi_male = 0.5
-    pi_female = 0.5
 
     p_male = np.zeros(s_size, dtype=np.float64)
+    c_col = c[:, np.newaxis]
+    e_col = e[:, np.newaxis]
+    grid_row = delta_grid[np.newaxis, :]
+    log_grid_row = log_grid[np.newaxis, :]
 
-    for _ in range(50):
-        mu_fem = lambda_bg * e
-        mu_male = (lambda_bg + delta_male) * e
+    def _estep(
+        pi_m: float, lam_b: float, af: float, mu: float, sig: float
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
+        lq = -0.5 * np.square((log_grid - mu) / sig)
+        lq = lq - float(scipy.special.logsumexp(lq))
+        ll_f = _negbin_logpmf(c, lam_b * e, af)
+        ll_m_mat = (
+            _negbin_logpmf(c_col, (lam_b + grid_row) * e_col, af) + lq[np.newaxis, :]
+        )
+        ll_m = scipy.special.logsumexp(ll_m_mat, axis=1)
+        ls = np.logaddexp(
+            math.log(max(1.0 - pi_m, 1e-12)) + ll_f,
+            math.log(max(pi_m, 1e-12)) + ll_m,
+        )
+        pm = np.exp(math.log(max(pi_m, 1e-12)) + ll_m - ls)
+        rg = pm[:, np.newaxis] * np.exp(ll_m_mat - ll_m[:, np.newaxis])
+        return pm, rg, lq, ls, ll_m
 
-        ll_fem = _poisson_logpmf(c, mu_fem)
-        ll_male = _poisson_logpmf(c, mu_male)
-
-        t_fem = math.log(max(pi_female, 1e-12)) + ll_fem
-        t_male = math.log(max(pi_male, 1e-12)) + ll_male
-
-        max_t = np.maximum(t_fem, t_male)
-        log_sum = max_t + np.log(np.exp(t_fem - max_t) + np.exp(t_male - max_t))
-
-        p_male = np.exp(t_male - log_sum)
+    for _ in range(60):
+        p_male, resp_g, _, _, _ = _estep(pi_male, lambda_bg, alpha_f, mu_ld, sig_ld)
         p_fem = 1.0 - p_male
 
         new_pi_male = float(np.clip(np.mean(p_male), 0.01, 0.99))
-        new_pi_fem = 1.0 - new_pi_male
-
         w_fem = float(np.sum(p_fem * e))
-        w_male = float(np.sum(p_male * e))
-
         new_lambda_bg = float(max(1e-6, np.sum(p_fem * c) / max(w_fem, 1e-9)))
-        new_lambda_male = float(np.sum(p_male * c) / max(w_male, 1e-9))
-        new_delta_male = float(max(1e-4, new_lambda_male - new_lambda_bg))
+        mu_f_new = new_lambda_bg * e
+        num_a = float(np.sum(p_fem * (np.square(c - mu_f_new) - mu_f_new)))
+        den_a = max(float(np.sum(p_fem * np.square(mu_f_new))), 1e-9)
+        new_alpha_f = float(np.clip(num_a / den_a, 0.01, 0.25))
+
+        sum_m = max(float(np.sum(p_male)), 1e-9)
+        new_mu_ld = float(
+            np.clip(float(np.sum(resp_g * log_grid_row)) / sum_m, log_lo, log_hi)
+        )
+        new_sig_ld = float(
+            np.clip(
+                math.sqrt(
+                    max(
+                        float(np.sum(resp_g * np.square(log_grid_row - new_mu_ld)))
+                        / sum_m,
+                        1e-9,
+                    )
+                ),
+                0.15,
+                1.0,
+            )
+        )
 
         diff = (
             abs(new_pi_male - pi_male)
             + abs(new_lambda_bg - lambda_bg)
-            + abs(new_delta_male - delta_male)
+            + abs(new_alpha_f - alpha_f)
+            + abs(new_mu_ld - mu_ld)
+            + abs(new_sig_ld - sig_ld)
         )
         pi_male = new_pi_male
-        pi_female = new_pi_fem
         lambda_bg = new_lambda_bg
-        delta_male = new_delta_male
+        alpha_f = new_alpha_f
+        mu_ld = new_mu_ld
+        sig_ld = new_sig_ld
         if diff < 1e-6:
             break
 
-    mu_fem = lambda_bg * e
-    mu_male = (lambda_bg + delta_male) * e
-    ll_fem = _poisson_logpmf(c, mu_fem)
-    ll_male = _poisson_logpmf(c, mu_male)
-    t_fem = math.log(max(pi_female, 1e-12)) + ll_fem
-    t_male = math.log(max(pi_male, 1e-12)) + ll_male
-    max_t = np.maximum(t_fem, t_male)
-    log_sum = max_t + np.log(np.exp(t_fem - max_t) + np.exp(t_male - max_t))
-    p_male = np.exp(t_male - log_sum)
+    p_male, _, log_q, log_sum, _ = _estep(pi_male, lambda_bg, alpha_f, mu_ld, sig_ld)
     l2 = float(np.sum(log_sum))
 
-    delta_bic = 2.0 * (l2 - l1) - 2.0 * math.log(float(s_size))
+    delta_mean = float(np.sum(np.exp(log_q) * delta_grid))
+    delta_bic = 2.0 * (l2 - l1) - 3.0 * math.log(float(s_size))
     bimodal = (
-        delta_bic > bic_delta_min and delta_male > 0.01 and (0.05 <= pi_male <= 0.95)
+        delta_bic > bic_delta_min and delta_mean > 0.01 and (0.05 <= pi_male <= 0.95)
     )
 
     if bimodal:

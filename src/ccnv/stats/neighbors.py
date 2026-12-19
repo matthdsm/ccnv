@@ -47,6 +47,7 @@ __all__ = [
     "compute_kish_loco_inflation",
     "compute_loco_prototype_support",
     "evaluate_loco_prototype_baseline",
+    "exact_compound_poisson_log2_jensen_bias",
     "exact_poisson_log2_jensen_bias",
     "exact_poisson_log_variance",
     "fit_prototype_graph",
@@ -86,6 +87,19 @@ def exact_poisson_log2_jensen_bias(lam: NDArray[np.floating]) -> NDArray[np.floa
         lh = l_clamped[hi] + 0.5
         out[hi] = -l_clamped[hi] / (2.0 * float(np.log(2.0)) * np.square(lh))
     return out
+
+
+def exact_compound_poisson_log2_jensen_bias(
+    lam: NDArray[np.floating],
+    kappa: NDArray[np.floating] | float = 1.0,
+) -> NDArray[np.float64]:
+    """Evaluate compound-Poisson Jensen bias kappa * J_2(lam) clamped to the C >= 0 floor."""
+    l_arr = np.maximum(np.asarray(lam, dtype=np.float64), 1e-3)
+    j_pois = exact_poisson_log2_jensen_bias(l_arr)
+    kap_arr = np.broadcast_to(np.asarray(kappa, dtype=np.float64), l_arr.shape)
+    kap_safe = np.where(np.isfinite(kap_arr) & (kap_arr > 0.0), kap_arr, 1.0)
+    floor = np.log2(0.5 / (l_arr + 0.5))
+    return np.where(kap_safe == 1.0, j_pois, np.maximum(kap_safe * j_pois, floor))
 
 
 def exact_poisson_log_variance(lam: NDArray[np.floating]) -> NDArray[np.float64]:
@@ -407,7 +421,6 @@ def _winsorized_anscombe_mean_and_var(
     lam_mat = np.maximum(
         mean_lam[:, np.newaxis] if mean_lam.ndim == 1 else mean_lam, 1e-6
     )
-    j_mat = exact_poisson_log2_jensen_bias(lam_mat.ravel()).reshape(lam_mat.shape)
     root_lam = np.sqrt(lam_mat + 0.375)
     kap_col = (
         np.ones((n_rows, 1), dtype=np.float64)
@@ -416,6 +429,10 @@ def _winsorized_anscombe_mean_and_var(
             :, np.newaxis
         ]
     )
+    kap_mat = np.broadcast_to(kap_col, lam_mat.shape)
+    j_mat = exact_compound_poisson_log2_jensen_bias(
+        lam_mat.ravel(), kap_mat.ravel()
+    ).reshape(lam_mat.shape)
     finite_mask = np.isfinite(r_chunk)
     all_finite = bool(np.all(finite_mask))
     exp_arg = np.clip(np.where(finite_mask, r_chunk + j_mat, 0.0), -20.0, 20.0)
@@ -627,7 +644,7 @@ def calibrate_prototype_dispersion(
                 r_col = np.full(u_count, np.nan, dtype=np.float32)
                 r_unbiased = np.log2(
                     (c_s[ok] + 0.5) / (eff_lam[ok] + 0.5)
-                ) - exact_poisson_log2_jensen_bias(eff_lam[ok])
+                ) - exact_compound_poisson_log2_jensen_bias(eff_lam[ok], kap_u[ok])
                 r_col[ok] = r_unbiased.astype(np.float32)
                 r_store[:, s_idx] = r_col
                 lam_col = np.full(u_count, np.nan, dtype=np.float32)

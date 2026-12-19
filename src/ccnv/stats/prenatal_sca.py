@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
+import scipy.linalg
 import scipy.special
 import scipy.stats
 from numpy.typing import NDArray
@@ -419,6 +420,38 @@ def _ray_log_marginal_1d(
     return float(log_lik), float(d2_bounded)
 
 
+def _build_sca_whitener(
+    sig: NDArray[np.float64],
+    indices: list[int],
+    corr_4x4: Sequence[Sequence[float]] | NDArray[np.floating] | None,
+) -> tuple[Callable[[NDArray[np.float64]], NDArray[np.float64]], float]:
+    """Return a vector whitening transform and log|Sigma| for active SCA channels."""
+    if corr_4x4 is None or len(indices) < 2:
+        return (
+            lambda v: v / sig,
+            float(np.sum(np.log(np.square(sig)))),
+        )
+    c_mat = np.asarray(corr_4x4, dtype=np.float64)
+    if c_mat.shape != (4, 4) or not np.all(np.isfinite(c_mat)):
+        raise ValueError("corr_4x4 must be a finite 4x4 correlation matrix")
+    c_sym = 0.5 * (c_mat + c_mat.T)
+    np.fill_diagonal(c_sym, 1.0)
+    try:
+        np.linalg.cholesky(c_sym)
+    except np.linalg.LinAlgError as err:
+        raise ValueError("corr_4x4 must be strictly positive definite") from err
+    r_act = c_sym[np.ix_(indices, indices)]
+    sigma_mat = np.outer(sig, sig) * r_act
+    chol = np.linalg.cholesky(sigma_mat)
+    log_det = 2.0 * float(np.sum(np.log(np.diag(chol))))
+    return (
+        lambda v: np.asarray(
+            scipy.linalg.solve_triangular(chol, v, lower=True), dtype=np.float64
+        ),
+        log_det,
+    )
+
+
 def classify_sca_ray_4d(
     delta_x: float,
     sigma_x: float,
@@ -435,6 +468,7 @@ def classify_sca_ray_4d(
     size_raw_se: float | None = None,
     chrx_dm_log_bf: float | None = None,
     clinical_priors: Mapping[str, float] | None = None,
+    corr_4x4: Sequence[Sequence[float]] | NDArray[np.floating] | None = None,
 ) -> SCARayClassification:
     """Classify Sex Chromosome Aneuploidies via affine 4D erfc ray marginalization."""
     a_ffa, b_ffa = float(ffa_cal[0]), float(ffa_cal[1])
@@ -488,15 +522,16 @@ def classify_sca_ray_4d(
     slopes_act = np.array([a[4] for a in active], dtype=np.float64)
     dim = len(indices)
 
-    inv_var = 1.0 / np.square(sig)
-    log_det_sigma = float(np.sum(np.log(np.square(sig))))
+    whiten, log_det_sigma = _build_sca_whitener(sig, indices, corr_4x4)
+    y_white = whiten(y_tilde)
+    ones_dim = np.ones(dim, dtype=np.float64)
 
     log_joints: dict[SCACall, float] = {}
     d2_dict: dict[SCACall, float] = {}
     for k, direction in _SCA_RAY_DIRECTIONS.items():
         d_k = np.array([direction[i] for i in indices], dtype=np.float64) * slopes_act
         log_lik, d2_bounded = _ray_log_marginal_1d(
-            y_tilde, inv_var, log_det_sigma, d_k, f_max=0.60
+            y_white, ones_dim, log_det_sigma, whiten(d_k), f_max=0.60
         )
         d2_dict[k] = d2_bounded
         prior_val = (

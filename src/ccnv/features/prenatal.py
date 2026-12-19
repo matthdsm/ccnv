@@ -66,7 +66,7 @@ from ccnv.models import (
 from ccnv.stats.fragmentomics import predict_ff_fragmentomics
 from ccnv.stats.neighbors import (
     LN2_SQ,
-    exact_poisson_log2_jensen_bias,
+    exact_compound_poisson_log2_jensen_bias,
     exact_poisson_log_variance,
 )
 from ccnv.stats.prenatal_math import (
@@ -158,6 +158,7 @@ def _evaluate_sca_and_active_ff(
         size_raw_se=max(float(meta.ff_size_std), sigma_size),
         chrx_dm_log_bf=chrx_dm_log_bf,
         clinical_priors=sca_priors,
+        corr_4x4=meta.sca_corr_4x4,
     )
     mu_xf = float(meta.female_chrx_ratio_mean)
     std_xf = max(float(meta.female_chrx_ratio_std), 1e-4)
@@ -415,7 +416,7 @@ def fit_prenatal_models(
         else PrenatalDmCalibration()
     )
     prenatal_meta = _assemble_prenatal_metadata(
-        chry_fit, auto_fit, frag_stage, dm, prenatal_bin_size
+        chry_fit, auto_fit, frag_stage, dm, prenatal_bin_size, labeled_ff=labeled_ff
     )
     sex_labels: tuple[SexLabel, ...] = tuple(
         "male" if m else "female" for m in chry_fit.is_male_arr.tolist()
@@ -753,18 +754,17 @@ def normalize_prenatal_chry(
         )
         baseline_log2_var = (sigma_f / (max(f_anchor, 0.02) * math.log(2.0))) ** 2
 
-        bg_counts_u = e_u * raw_bg_u
-        lam_u = bg_counts_u + e_u * eta_u * (0.5 * f_anchor / kappa_cal)
-        r_u = np.log2((c_u + 0.5) / (lam_u + 0.5)) - exact_poisson_log2_jensen_bias(
-            lam_u
-        )
-
         kap_sub = (
             np.asarray(bufs_5k.kappa_frag, dtype=np.float64)[u_sample_idx]
             if bufs_5k.kappa_frag is not None
             else None
         )
         kap_u = shrink_kish_kappa(c_u, kap_sub)
+        bg_counts_u = e_u * raw_bg_u
+        lam_u = bg_counts_u + e_u * eta_u * (0.5 * f_anchor / kappa_cal)
+        r_u = np.log2(
+            (c_u + 0.5) / (lam_u + 0.5)
+        ) - exact_compound_poisson_log2_jensen_bias(lam_u, kap_u)
         shot_var_u = kap_u * exact_poisson_log_variance(lam_u) / LN2_SQ
         bd = (
             col_f64(ffy_ref, "bio_dispersion")[u_idx]

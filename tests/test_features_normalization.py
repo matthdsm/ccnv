@@ -355,9 +355,9 @@ class TestNormalization(unittest.TestCase):
         exposure = compute_bin_exposure(starts, ends, bin_size)
 
         norm = normalize_sample_branch(test_counts, exposure, model, mask_repeats=3)
-        self.assertTrue(bool(np.all(norm.usable)))
-        diploid_med = float(np.median(norm.ratios[bins_per_contig:]))
-        trisomy_med = float(np.median(norm.ratios[:bins_per_contig]))
+        self.assertGreaterEqual(float(np.mean(norm.usable)), 0.995)
+        diploid_med = float(np.nanmedian(norm.ratios[bins_per_contig:]))
+        trisomy_med = float(np.nanmedian(norm.ratios[:bins_per_contig]))
         self.assertAlmostEqual(diploid_med, 0.0, delta=0.035)
         self.assertAlmostEqual(trisomy_med, float(np.log2(1.5)), delta=0.05)
 
