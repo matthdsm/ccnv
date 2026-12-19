@@ -380,9 +380,9 @@ class TestPrenatalFragmentomics(unittest.TestCase):
         contigs = ["chr1", "chr2", "chrX", "chrY"]
         tables: list[pa.Table] = []
         entries: list[SamplesheetEntry] = []
-        for i in range(6):
-            is_male = i >= 3
-            ff_val = 0.10 if is_male else 0.08
+        for i in range(30):
+            is_male = i >= 15
+            ff_val = 0.08 + 0.008 * (i % 10) if is_male else 0.06 + 0.008 * (i % 10)
             frag_meta = _make_mock_fragmentomics_metadata(
                 fetal_fraction=ff_val, is_male=is_male, seed=42 + i
             )
@@ -420,7 +420,7 @@ class TestPrenatalFragmentomics(unittest.TestCase):
 
         ref_table = assemble_reference_table([auto_fit, ffy_fit])
         res_male = predict_prenatal(
-            SampleBuffers.from_table(tables[4]), ref_table, meta
+            SampleBuffers.from_table(tables[20]), ref_table, meta
         )
         self.assertEqual(res_male.fetal_sex, "M")
         self.assertIsNotNone(res_male.ff_size)
@@ -619,16 +619,19 @@ class TestPrenatalFragmentomics(unittest.TestCase):
 
     def test_unlabeled_ff_size_sizing_shift_parity_and_sca_posteriors(self) -> None:
         cl = {"chr1": 200_000, "chr2": 200_000, "chrX": 200_000, "chrY": 300_000}
-        m_ffs = (0.05, 0.07, 0.09, 0.12, 0.15, 0.18)
+        m_ffs = np.linspace(0.05, 0.22, 30)
         tables = [
             _make_unlabeled_prenatal_sample(
-                cl, i >= 4, m_ffs[i - 4] if i >= 4 else 0.06 + 0.03 * i, 300 + i
+                cl,
+                i >= 10,
+                float(m_ffs[i - 10]) if i >= 10 else 0.06 + 0.01 * i,
+                300 + i,
             )
-            for i in range(10)
+            for i in range(40)
         ]
         entries = [
-            SamplesheetEntry(Path(f"u_{i}.ccnv"), sex="M" if i >= 4 else "F", ff=None)
-            for i in range(10)
+            SamplesheetEntry(Path(f"u_{i}.ccnv"), sex="M" if i >= 10 else "F", ff=None)
+            for i in range(40)
         ]
         meta, _, _ = fit_prenatal_models(tables, entries, prenatal_bin_size=100_000)
         if meta.ff_frag_weights is None:

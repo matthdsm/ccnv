@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 from ccnv._core import FRAG_BAND_EDGES
 from ccnv.features.binning import build_coordinate_grid
 from ccnv.features.covariates import table_col_np
+from ccnv.features.normalization import shrink_kish_kappa
 from ccnv.features.rebinning import _coarsen_moment_channels, _nested_reduceat_indices
 from ccnv.models import (
     NUM_FRAG_BANDS,
@@ -648,11 +649,13 @@ def build_fisher_weighted_cohort(
             sum_count, sum_paired, sum_flen, sum_ep, is_paired=has_frag_covs
         )
         has_paired = (sum_w_tot > 0.0) & (sum_paired > 0.0)
-        ref_kappa = np.ones(n_bins, dtype=np.float32)
-        ref_kappa[has_paired] = np.maximum(
+        raw_kappa = np.ones(n_bins, dtype=np.float64)
+        raw_kappa[has_paired] = np.maximum(
             sum_w_sq[has_paired] / np.maximum(sum_w_tot[has_paired], 1e-12),
             1e-6,
-        ).astype(np.float32)
+        )
+        shrunk_kappa = shrink_kish_kappa(sum_w_tot, raw_kappa, eligible_mask=has_paired)
+        ref_kappa = np.where(has_paired, shrunk_kappa, 1.0).astype(np.float32)
         out_cohort = replace(
             cohort,
             counts=weighted,

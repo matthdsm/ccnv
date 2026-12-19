@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Final
 
 import numpy as np
 import pyarrow as pa
@@ -37,6 +38,8 @@ from ccnv.stats.prenatal_math import (
 )
 from ccnv.stats.regression import fit_logit_linear_ensemble
 
+_MIN_ENSEMBLE_SAMPLES: Final[int] = 30
+
 __all__ = [
     "CohortFragmentomicsFit",
     "apply_prenatal_fisher_weighting",
@@ -62,6 +65,7 @@ class CohortFragmentomicsFit:
     ff_size_cal_intercept: float = 0.0
     ff_size_cal_slope: float = 1.0
     ff_size_cal_sigma: float = 0.08
+    oof_residuals: NDArray[np.float64] | None = None
 
 
 def extract_sample_fragmentomics(
@@ -164,7 +168,7 @@ def fit_cohort_fragmentomics_model(
     v_idx = np.flatnonzero(np.isfinite(targets_clean))
     p_fet_list = [float(x) for x in p_fetal]
     p_mat_list = [float(x) for x in p_maternal]
-    if v_idx.size < 5:
+    if v_idx.size < _MIN_ENSEMBLE_SAMPLES:
         return CohortFragmentomicsFit(
             p_fetal_density=p_fet_list,
             p_maternal_density=p_mat_list,
@@ -234,12 +238,16 @@ def fit_cohort_fragmentomics_model(
 
     ff_size_std = max(float(np.sqrt(np.mean(np.square(oof_pred - y_cv)))), 0.015)
     cal = fit_forward_ff_calibration(oof_pred, y_cv, min_sigma=0.005)
+    oof_resid_full: NDArray[np.float64] | None = None
     if not np.any(np.abs(ens.weights) > 1e-12):
         cal = ForwardFFCalibration(
             float(np.clip(scipy.special.expit(ens.intercept), 0.005, 0.50)),
             0.0,
             cal.sigma,
         )
+    elif cal.slope > 0.0:
+        oof_resid_full = np.full(n_samples, np.nan, dtype=np.float64)
+        oof_resid_full[clean_idx[v_idx]] = oof_pred - (cal.intercept + cal.slope * y_cv)
     return CohortFragmentomicsFit(
         p_fetal_density=p_fet_list,
         p_maternal_density=p_mat_list,
@@ -251,6 +259,7 @@ def fit_cohort_fragmentomics_model(
         ff_size_cal_intercept=cal.intercept,
         ff_size_cal_slope=cal.slope,
         ff_size_cal_sigma=cal.sigma,
+        oof_residuals=oof_resid_full,
     )
 
 

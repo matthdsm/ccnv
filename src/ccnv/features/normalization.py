@@ -43,7 +43,7 @@ from ccnv.stats import (
     estimate_superblock_scales,
     evaluate_external_prototype_baseline,
     evaluate_loco_prototype_baseline,
-    exact_poisson_log2_jensen_bias,
+    exact_compound_poisson_log2_jensen_bias,
     exact_poisson_log_variance,
     fit_poisson_covariate_trends,
     half_sample_mode,
@@ -603,7 +603,7 @@ def _evaluate_loco_scores(
     eff_lam_v = lam_u[ok_u] * b_cal[ok_u]
     r_raw_v = np.log2(
         (c_u[ok_u] + 0.5) / (eff_lam_v + 0.5)
-    ) - exact_poisson_log2_jensen_bias(eff_lam_v)
+    ) - exact_compound_poisson_log2_jensen_bias(eff_lam_v, kap_u[ok_u])
     shot_var_v = (
         kap_u[ok_u] * exact_poisson_log_variance(eff_lam_v) / LN2_SQ
     ) / w_mapq_u[ok_u]
@@ -680,6 +680,7 @@ def normalize_sample_branch(
 
     unmasked = ~np.asarray(model.masked, dtype=np.bool_)
     null_mean_full = np.asarray(model.null_mean, dtype=np.float64)
+    nm_safe_full = np.where(np.isfinite(null_mean_full), null_mean_full, 0.0)
     dist_full = np.asarray(model.mean_distance, dtype=np.float64)
     bio_disp_full = np.maximum(np.asarray(model.bio_dispersion, dtype=np.float64), 0.0)
     contig_str = np.asarray(model.contigs, dtype=str)
@@ -708,7 +709,7 @@ def normalize_sample_branch(
     c_ids_u = contig_ids_full[u_idx]
     pids_u, pw_u = model.proto_ids[u_idx], model.proto_weights[u_idx]
     c_u, phi_u = counts_arr[u_idx], bio_disp_full[u_idx]
-    kap_u, mu0_u = kappa_full[u_idx], null_mean_full[u_idx]
+    kap_u, mu0_u = kappa_full[u_idx], nm_safe_full[u_idx]
     w_mapq_u = w_mapq_full[u_idx]
     g_d_u = compute_prototype_distance_variance_inflation(
         dist_full, unmasked, is_flat=model.is_flat
@@ -793,9 +794,8 @@ def normalize_sample_branch(
                 c_u, lam_u, b_cal, ok_iter, f_it * f_scale_u, kap_u, phi_eff_u, w_mapq_u
             )
             z_u = np.zeros(u_count, dtype=np.float64)
-            z_u[ok_iter] = (
-                r_raw_it - half_sample_mode(r_raw_it) - mu0_u[ok_iter]
-            ) / np.sqrt(sig0_sq_it)
+            r_adj_it = r_raw_it - mu0_u[ok_iter]
+            z_u[ok_iter] = (r_adj_it - half_sample_mode(r_adj_it)) / np.sqrt(sig0_sq_it)
             new_elig = pre_u.copy()
             n_blk = np.add.reduceat(ok_iter.astype(np.int64), coarse_starts)
             sum_z_blk = np.add.reduceat(z_u, coarse_starts)
@@ -844,12 +844,14 @@ def normalize_sample_branch(
         c_u, lam_u, b_cal, valid_u, f_final * f_scale_u, kap_u, phi_eff_u, w_mapq_u
     )
     valid_global = u_idx[valid_u]
+    nm_v = nm_safe_full[valid_global]
+    r_adj_v = r_raw_v - nm_v
     if anchor is not None:
         hsm_shift, tau_sample = anchor.hsm_shift_auto, anchor.tau_sample_auto
     else:
         r_raw_u = np.zeros(u_count, dtype=np.float64)
         w0_u = np.zeros(u_count, dtype=np.float64)
-        r_raw_u[valid_u], w0_u[valid_u] = r_raw_v, 1.0 / sig0_sq_v
+        r_raw_u[valid_u], w0_u[valid_u] = r_adj_v, 1.0 / sig0_sq_v
         hsm_block_len = min(50, max(12, u_count // 48)) if u_count >= 24 else 1
         hsm_starts, _ = partition_contiguous_superblocks(
             c_ids_u, block_bins=hsm_block_len
@@ -865,7 +867,7 @@ def normalize_sample_branch(
         tau_sample = estimate_adjacent_dispersion_tau(
             valid_global,
             contig_str[valid_global],
-            r_raw_v - hsm_shift - null_mean_full[valid_global],
+            r_adj_v - hsm_shift,
             sig0_sq_v,
             tau_min=_TAU_MIN,
             tau_max=_TAU_MAX,
@@ -886,18 +888,19 @@ def normalize_sample_branch(
             float(tau_sample),
         )
 
-    r_tilde_v = r_raw_v - hsm_shift
+    r_tilde_v = r_adj_v - hsm_shift
     expected_out = np.zeros(n_bins, dtype=np.float64)
     ratios = np.full(n_bins, np.nan, dtype=np.float64)
     zscores = np.full(n_bins, np.nan, dtype=np.float64)
     weights = np.zeros(n_bins, dtype=np.float64)
     usable_final = np.zeros(n_bins, dtype=np.bool_)
     usable_final[valid_global] = True
-    expected_out[valid_global] = eff_lam_v * float(2.0**hsm_shift)
+    exp_arg = np.clip(nm_v + hsm_shift, -20.0, 20.0)
+    expected_out[valid_global] = eff_lam_v * np.exp2(exp_arg)
     ratios[valid_global] = r_tilde_v
 
     sig_v = tau_sample * np.sqrt(sig0_sq_v)
-    zscores[valid_global] = (r_tilde_v - null_mean_full[valid_global]) / sig_v
+    zscores[valid_global] = r_tilde_v / sig_v
     weights[valid_global] = 1.0 / np.square(sig_v)
     logger.debug(
         "branch %s: %d usable bins, median shift=%.4f (tau=%.3f)",

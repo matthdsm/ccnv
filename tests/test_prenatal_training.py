@@ -98,7 +98,7 @@ class TestPrenatalTraining(unittest.TestCase):
         clean_samples: list[SampleBuffers] = []
         clean_entries: list[SamplesheetEntry] = []
 
-        for idx in range(6):
+        for idx in range(8):
             clean_samples.append(
                 _make_prenatal_sample(
                     contig_lengths, is_male=False, ff=0.0, seed=100 + idx
@@ -107,7 +107,7 @@ class TestPrenatalTraining(unittest.TestCase):
             clean_entries.append(
                 SamplesheetEntry(filepath=Path(f"f_{idx}.ccnv"), sex="F")
             )
-        male_ffs = (0.13, 0.15, 0.17, 0.19, 0.21)
+        male_ffs = (0.12, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24)
         for idx, ff_val in enumerate(male_ffs):
             clean_samples.append(
                 _make_prenatal_sample(
@@ -126,9 +126,7 @@ class TestPrenatalTraining(unittest.TestCase):
             auto_outlier_scale=6.0,
             seed=999,
         )
-        quarantined_entry = SamplesheetEntry(
-            filepath=Path("q_0.ccnv"), sex="F", ff=0.15
-        )
+        quarantined_entry = SamplesheetEntry(filepath=Path("q_0.ccnv"))
 
         samples_12 = [quarantined_outlier, *clean_samples]
         entries_12 = [quarantined_entry, *clean_entries]
@@ -224,11 +222,11 @@ class TestPrenatalTraining(unittest.TestCase):
 
         # Paired-end cohort fits 35-feature ensemble inside nested 5-fold outer CV
         pe_metas: list[FragmentomicsMetadata] = []
-        ff_vals = rng.permutation(np.linspace(0.05, 0.25, 15))
+        ff_vals = rng.permutation(np.linspace(0.05, 0.25, 35))
         for i, ff in enumerate(ff_vals):
             mix = ff * p_f + (1.0 - ff) * p_m
             h_auto = rng.multinomial(60_000, mix).tolist()
-            h_y = rng.multinomial(500, p_f).tolist() if i >= 3 else [0] * FRAG_NUM_BINS
+            h_y = rng.multinomial(500, p_f).tolist() if i >= 5 else [0] * FRAG_NUM_BINS
             pe_metas.append(
                 FragmentomicsMetadata(
                     paired_end=True,
@@ -248,7 +246,7 @@ class TestPrenatalTraining(unittest.TestCase):
                     end_motif_counts=[100] * 256,
                 )
             )
-        is_male = np.array([i >= 3 for i in range(15)], dtype=bool)
+        is_male = np.array([i >= 5 for i in range(35)], dtype=bool)
         fit = fit_cohort_fragmentomics_model(pe_metas, is_male, ff_vals)
         if fit is None or fit.ff_frag_weights is None:
             self.fail("expected fitted paired-end CohortFragmentomicsFit")

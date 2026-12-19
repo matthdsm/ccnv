@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 import pyarrow as pa
@@ -49,11 +52,12 @@ from ccnv.models import (
     normalize_chr,
 )
 from ccnv.stats.fragmentomics import compute_band_fisher_weights
-from ccnv.stats.pca import pca_irlba_numpy
+from ccnv.stats.pca import pca_irlba_numpy, project_huber_pca_wave
 from ccnv.stats.prenatal_math import (
     ForwardFFCalibration,
     PoissonFFYModel,
     compute_autosomal_density,
+    estimate_shrunk_corr_4x4,
     evaluate_poisson_msy_ffy,
     fit_forward_ff_calibration,
     fit_forward_ffx_model,
@@ -61,6 +65,10 @@ from ccnv.stats.prenatal_math import (
     fit_poisson_msy_ffy,
 )
 from ccnv.stats.regression import fit_logit_linear_ensemble
+
+logger = logging.getLogger(__name__)
+_MIN_FFA_OOF_R2: Final[float] = 0.25
+_MIN_FFA_CAL_SLOPE: Final[float] = 0.25
 
 __all__ = [
     "_AutoFfaFit",
@@ -86,6 +94,7 @@ class _ChryFfyFit:
     yfrac_threshold: float
     poisson_model: PoissonFFYModel
     ffy_branch_fit: BranchFitArrays
+    final_ffy: NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +112,8 @@ class _AutoFfaFit:
     ffa_cal_intercept: float = 0.0
     ffa_cal_slope: float = 1.0
     ffa_cal_sigma: float = 0.02
+    rx_100k: NDArray[np.float64] | None = None
+    ffa_oof_resid: NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,11 +257,23 @@ def _fit_chry_ffy_stage(
         is_male_arr = np.where(
             sex_codes >= 0, sex_codes == 1, sex_mix.bimodal & (sex_mix.p_male > 0.5)
         )
+        unlabeled_sex = sex_codes < 0
         quarantined = (
-            (sex_mix.p_male > 0.02) & (sex_mix.p_male < 0.98)
+            unlabeled_sex & (sex_mix.p_male > 0.02) & (sex_mix.p_male < 0.98)
             if sex_mix.bimodal
             else np.zeros(n_samples, dtype=np.bool_)
         )
+        if sex_mix.bimodal:
+            discordant = ((sex_codes == 0) & (sex_mix.p_male > 0.99)) | (
+                (sex_codes == 1) & (sex_mix.p_male < 0.01)
+            )
+            if np.any(discordant):
+                disc_idx = [int(i) for i in np.flatnonzero(discordant)]
+                logger.warning(
+                    "explicit samplesheet sex disagrees strongly with MSY mixture for %d sample(s) (indices=%s); honoring explicit labels",
+                    len(disc_idx),
+                    disc_idx[:10],
+                )
         clean_f = (~is_male_arr) & (~quarantined)
         clean_m = is_male_arr & (~quarantined)
         clean_f = clean_f if np.any(clean_f) else ~is_male_arr
@@ -363,7 +386,9 @@ def _fit_chry_ffy_stage(
 
     unlabeled_m = np.where(is_male_arr, np.maximum(0.0, final_ffy), np.nan)
     ff_targets = np.where(
-        quarantined, np.nan, np.where(np.isfinite(labeled_ff), labeled_ff, unlabeled_m)
+        np.isfinite(labeled_ff),
+        labeled_ff,
+        np.where(quarantined, np.nan, unlabeled_m),
     )
     chry_idx = np.flatnonzero(chry_mask_5k)
     ffy_branch_fit = BranchFitArrays(
@@ -390,7 +415,94 @@ def _fit_chry_ffy_stage(
         yfrac_threshold=yfrac_threshold,
         poisson_model=poisson_model,
         ffy_branch_fit=ffy_branch_fit,
+        final_ffy=final_ffy,
     )
+
+
+def _select_ffa_pca_components(
+    x_pca: NDArray[np.float64],
+    sub_center: NDArray[np.float64],
+    scores_pca: NDArray[np.float64],
+    max_k: int = 50,
+) -> int:
+    """Prune autosomal PCA components via SVHT bulk-noise or Gavish-Donoho threshold."""
+    n_rows, n_cols = x_pca.shape
+    k_avail = int(scores_pca.shape[1])
+    if k_avail == 0 or n_rows < 2 or n_cols < 1:
+        return 0
+    sv = np.linalg.norm(scores_pca, axis=0)
+    total_ss = float(np.sum(np.square(x_pca - sub_center)))
+    r_rem = max(0, min(n_rows - 1, n_cols) - k_avail)
+    if r_rem > 0:
+        rem_ss = max(0.0, total_ss - float(np.sum(np.square(sv))))
+        dof_rem = max(n_rows * n_cols - k_avail * (n_rows + n_cols - k_avail), 1)
+        sigma_hat = math.sqrt(rem_ss / dof_rem)
+        sv_thresh = sigma_hat * (math.sqrt(n_rows) + math.sqrt(n_cols))
+    elif k_avail >= 3:
+        beta = min(n_rows, n_cols) / max(n_rows, n_cols)
+        omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
+        sv_thresh = omega * float(np.median(sv))
+    else:
+        return min(max_k, k_avail)
+    n_sig = int(np.count_nonzero(sv > max(sv_thresh, 1e-12)))
+    return min(max_k, k_avail, max(n_sig, min(5, k_avail)))
+
+
+def _project_scores_huber(
+    x_rows: NDArray[np.float64],
+    center: NDArray[np.float64],
+    rot: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Project centered 100 kb autosomal log2 profiles onto PCA axes using Huber regression."""
+    centered = x_rows - center
+    n_rows = int(x_rows.shape[0])
+    k = int(rot.shape[1])
+    if k == 0 or n_rows == 0:
+        return np.zeros((n_rows, k), dtype=np.float64)
+    if x_rows.shape[1] > k:
+        rot_t = rot.T
+        out = np.empty((n_rows, k), dtype=np.float64)
+        for i in range(n_rows):
+            out[i], _ = project_huber_pca_wave(
+                centered[i], rot_t, alpha=1e-4, clip=None
+            )
+        return out
+    return centered @ rot
+
+
+def _fit_ffa_pca_subspace(
+    x_fit: NDArray[np.float64],
+    n_feat: int,
+    seed: int,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Fit and SVHT-prune autosomal PCA subspace returning (center, rotation)."""
+    scores_fit, center, rot = pca_irlba_numpy(x_fit, n_components=n_feat, seed=seed)
+    k_keep = _select_ffa_pca_components(x_fit, center, scores_fit, max_k=n_feat)
+    return center, rot[:, :k_keep]
+
+
+def _fit_scaled_pca_ensemble(
+    s_train: NDArray[np.float64],
+    y_train: NDArray[np.float64],
+    *,
+    seed: int,
+    compute_oof: bool,
+) -> tuple[NDArray[np.float64], float, float]:
+    """Fit logit ensemble on globally scaled PC scores, preserving singular-value hierarchy."""
+    s_mean = np.mean(s_train, axis=0)
+    s_centered = s_train - s_mean
+    s_global = max(float(np.sqrt(np.mean(np.var(s_centered, axis=0)))), 1e-12)
+    ens_fit = fit_logit_linear_ensemble(
+        s_centered / s_global,
+        y_train,
+        standardize=False,
+        l1_ratios=(0.1, 0.5),
+        seed=seed,
+        compute_oof=compute_oof,
+    )
+    w_out = ens_fit.weights / s_global
+    b_out = float(ens_fit.intercept - float(np.dot(s_mean / s_global, ens_fit.weights)))
+    return w_out, b_out, float(ens_fit.oof_rmse)
 
 
 def _fit_auto_ffa_stage(
@@ -509,38 +621,36 @@ def _fit_auto_ffa_stage(
     n_feat = min(50, max(1, int(np.count_nonzero(pca_rows)) - 1), max(1, n_unmasked))
     has_pca_var = n_unmasked > 0 and float(np.var(x_pca)) >= 1e-12
     pca_center = np.zeros(n_auto_100k, dtype=np.float64)
-    scores = np.zeros((n_samples, n_feat), dtype=np.float64)
+    sub_center: NDArray[np.float64] | None = None
+    sub_rot = np.zeros((n_unmasked, n_feat), dtype=np.float64)
     pca_rotation = np.zeros((n_auto_100k, n_feat), dtype=np.float64)
     if has_pca_var:
-        _, sub_center, sub_rot = pca_irlba_numpy(x_pca, n_components=n_feat, seed=seed)
-        scores = (x_sub - sub_center) @ sub_rot
+        sub_center, sub_rot = _fit_ffa_pca_subspace(x_pca, n_feat, seed)
         pca_center[unmasked_cols] = sub_center
         pca_rotation = np.zeros((n_auto_100k, sub_rot.shape[1]), dtype=np.float64)
         pca_rotation[unmasked_cols, :] = sub_rot
     elif n_unmasked > 0:
-        pca_center[unmasked_cols] = np.mean(x_pca, axis=0)
+        sub_center = np.mean(x_pca, axis=0)
+        pca_center[unmasked_cols] = sub_center
 
     ffa_valid = (~quarantined) & np.isfinite(ff_targets)
     ffa_oof_r2: float = 0.0
+    ffa_oof_resid: NDArray[np.float64] | None = None
     if int(np.count_nonzero(ffa_valid)) >= 3:
         v_idx = np.flatnonzero(ffa_valid)
         y_cv = np.clip(ff_targets[v_idx], 0.005, 0.85)
         run_outer_cv = has_pca_var and float(np.ptp(y_cv)) >= 1e-4
-        ens_fit = fit_logit_linear_ensemble(
-            scores[v_idx],
+        s_valid = (
+            _project_scores_huber(x_sub[v_idx], sub_center, sub_rot)
+            if (has_pca_var and sub_center is not None)
+            else np.zeros((v_idx.size, sub_rot.shape[1]), dtype=np.float64)
+        )
+        w_ens, b_ens, sigma_ffa = _fit_scaled_pca_ensemble(
+            s_valid,
             ff_targets[v_idx],
-            standardize=True,
-            l1_ratios=(0.1, 0.5),
             seed=seed,
             compute_oof=not run_outer_cv,
         )
-        safe_std = np.where(ens_fit.feat_std > 1e-12, ens_fit.feat_std, 1.0)
-        w_ens = ens_fit.weights / safe_std
-        b_ens = float(
-            ens_fit.intercept
-            - float(np.dot(ens_fit.feat_mean / safe_std, ens_fit.weights))
-        )
-        sigma_ffa = ens_fit.oof_rmse
         if run_outer_cv:
             oof_p = np.empty(v_idx.size, dtype=np.float64)
             kf = KFold(n_splits=min(5, v_idx.size), shuffle=True, random_state=seed)
@@ -551,34 +661,42 @@ def _fit_auto_ffa_stage(
                 if not np.any(p_m):
                     p_m[tr_a] = True
                 f_k = min(n_feat, max(1, int(np.count_nonzero(p_m)) - 1), n_unmasked)
-                _, fc, fr = pca_irlba_numpy(x_sub[p_m], n_components=f_k, seed=seed)
-                s_tr, s_va = (x_sub[tr_a] - fc) @ fr, (x_sub[va_a] - fc) @ fr
-                ffit = fit_logit_linear_ensemble(
+                fc, fr = _fit_ffa_pca_subspace(x_sub[p_m], f_k, seed)
+                s_tr = _project_scores_huber(x_sub[tr_a], fc, fr)
+                s_va = _project_scores_huber(x_sub[va_a], fc, fr)
+                fw, fb, _ = _fit_scaled_pca_ensemble(
                     s_tr,
                     ff_targets[tr_a],
-                    standardize=True,
-                    l1_ratios=(0.1, 0.5),
                     seed=seed,
                     compute_oof=False,
                 )
-                f_std = np.where(ffit.feat_std > 1e-12, ffit.feat_std, 1.0)
-                z_va = (s_va - ffit.feat_mean) / f_std
-                oof_p[va_r] = scipy.special.expit(z_va @ ffit.weights + ffit.intercept)
+                oof_p[va_r] = scipy.special.expit(s_va @ fw + fb)
             ss_res = float(np.sum(np.square(oof_p - y_cv)))
             ss_tot = float(np.sum(np.square(y_cv - float(np.mean(y_cv)))))
             sigma_ffa = max(float(np.sqrt(ss_res / max(int(v_idx.size), 1))), 0.005)
             ffa_oof_r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 1e-12 else 0.0
             ffa_cal = fit_forward_ff_calibration(oof_p, y_cv, min_sigma=0.005)
-            if not np.any(np.abs(w_ens) > 1e-12):
+            if (
+                not np.any(np.abs(w_ens) > 1e-12)
+                or ffa_oof_r2 < _MIN_FFA_OOF_R2
+                or ffa_cal.slope < _MIN_FFA_CAL_SLOPE
+            ):
                 ffa_cal = ForwardFFCalibration(
-                    float(scipy.special.expit(b_ens)), 0.0, ffa_cal.sigma
+                    float(scipy.special.expit(b_ens)),
+                    0.0,
+                    max(ffa_cal.sigma, float(sigma_ffa)),
+                )
+            else:
+                ffa_oof_resid = np.full(n_samples, np.nan, dtype=np.float64)
+                ffa_oof_resid[v_idx] = oof_p - (
+                    ffa_cal.intercept + ffa_cal.slope * y_cv
                 )
         else:
             ffa_cal = ForwardFFCalibration(
                 float(scipy.special.expit(b_ens)), 0.0, max(float(sigma_ffa), 0.005)
             )
     else:
-        w_ens = np.zeros(scores.shape[1], dtype=np.float64)
+        w_ens = np.zeros(sub_rot.shape[1], dtype=np.float64)
         mean_ff = float(np.mean(ff_targets[ffa_valid])) if np.any(ffa_valid) else 0.05
         b_ens = float(scipy.special.logit(float(np.clip(mean_ff, 0.005, 0.5))))
         sigma_ffa = 0.25
@@ -614,6 +732,8 @@ def _fit_auto_ffa_stage(
         ffa_cal_intercept=ffa_cal.intercept,
         ffa_cal_slope=ffa_cal.slope,
         ffa_cal_sigma=ffa_cal.sigma,
+        rx_100k=np.asarray(rx_100k, dtype=np.float64),
+        ffa_oof_resid=ffa_oof_resid,
     )
 
 
@@ -707,16 +827,60 @@ def _calibrate_standalone_dm(
     return PrenatalDmCalibration()
 
 
+def _estimate_sca_residual_corr_4x4(
+    chry_fit: _ChryFfyFit,
+    auto_fit: _AutoFfaFit,
+    frag_stage: _FragSizeFit,
+    labeled_ff: NDArray[np.float64] | None,
+    *,
+    min_pairs: int = 30,
+) -> list[list[float]] | None:
+    """Assemble (delta_x, ffy, ffa, ff_size) residuals and estimate shrunk 4x4 correlation."""
+    n_samples = int(chry_fit.is_male_arr.size)
+    if n_samples < min_pairs:
+        return None
+    clean = ~chry_fit.quarantined
+    resid = np.full((n_samples, 4), np.nan, dtype=np.float64)
+    if auto_fit.rx_100k is not None and auto_fit.rx_100k.size == n_samples:
+        abs_a1 = max(abs(float(auto_fit.alpha_1)), 1e-6)
+        dx = 0.5 * (auto_fit.rx_100k - float(auto_fit.alpha_0)) / abs_a1
+        exp_dx = np.where(chry_fit.is_male_arr, -0.5 * chry_fit.ff_targets, 0.0)
+        ok_dx = clean & np.isfinite(dx) & np.isfinite(exp_dx)
+        resid[ok_dx, 0] = dx[ok_dx] - exp_dx[ok_dx]
+    if (
+        labeled_ff is not None
+        and labeled_ff.size == n_samples
+        and chry_fit.final_ffy is not None
+        and chry_fit.final_ffy.size == n_samples
+    ):
+        ok_y = clean & chry_fit.is_male_arr & np.isfinite(labeled_ff)
+        resid[ok_y, 1] = chry_fit.final_ffy[ok_y] - labeled_ff[ok_y]
+    if auto_fit.ffa_oof_resid is not None and auto_fit.ffa_oof_resid.size == n_samples:
+        resid[:, 2] = auto_fit.ffa_oof_resid
+    if (
+        frag_stage.frag_fit is not None
+        and frag_stage.frag_fit.oof_residuals is not None
+        and frag_stage.frag_fit.oof_residuals.size == n_samples
+    ):
+        resid[:, 3] = frag_stage.frag_fit.oof_residuals
+    return estimate_shrunk_corr_4x4(resid, clean_mask=clean, min_pairs=min_pairs)
+
+
 def _assemble_prenatal_metadata(
     chry_fit: _ChryFfyFit,
     auto_fit: _AutoFfaFit,
     frag_stage: _FragSizeFit,
     dm: PrenatalDmCalibration,
     prenatal_bin_size: int,
+    *,
+    labeled_ff: NDArray[np.float64] | None = None,
 ) -> PrenatalModelMetadata:
     """Assemble ``PrenatalModelMetadata`` from the fitted training stages."""
     frag_fit = frag_stage.frag_fit
     q_list = [int(x) for x in np.flatnonzero(chry_fit.quarantined)] or None
+    sca_corr = _estimate_sca_residual_corr_4x4(
+        chry_fit, auto_fit, frag_stage, labeled_ff
+    )
     return PrenatalModelMetadata(
         prenatal_bin_size=prenatal_bin_size,
         yfrac_threshold=float(chry_fit.yfrac_threshold),
@@ -757,4 +921,5 @@ def _assemble_prenatal_metadata(
         ),
         ff_size_cal_slope=(float(frag_fit.ff_size_cal_slope) if frag_fit else 0.0),
         ff_size_cal_sigma=(float(frag_fit.ff_size_cal_sigma) if frag_fit else 0.08),
+        sca_corr_4x4=sca_corr,
     )

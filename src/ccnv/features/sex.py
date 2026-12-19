@@ -35,12 +35,13 @@ SexLabel = Literal["female", "male"]
 _SEPARATION_SIGMA_MULTIPLIER: Final[float] = 4.0 / 1.4826
 _QUARANTINE_SIGMA_MULTIPLIER: Final[float] = 4.5
 _DEFAULT_FLAT_SEX_CUTOFF: Final[float] = 1e-3
-_HUMAN_PAR_MIN_CONTIG_BP: Final[int] = 10_000_000
+_HUMAN_CHRX_LENGTHS: Final[tuple[int, ...]] = (155_270_560, 156_040_895, 154_259_566)
+_HUMAN_CHRY_LENGTHS: Final[tuple[int, ...]] = (59_373_566, 57_227_415, 62_460_029)
+_HUMAN_CONTIG_LEN_TOL_BP: Final[int] = 1_000_000
 _HUMAN_PAR1_END_BP: Final[int] = 3_000_000
 _HUMAN_PAR2_TAIL_BP: Final[int] = 1_000_000
 _HUMAN_Y_XTR_START_BP: Final[int] = 2_900_000
 _HUMAN_Y_XTR_END_BP: Final[int] = 6_600_000
-_HUMAN_X_XTR_MIN_CONTIG_BP: Final[int] = 100_000_000
 _HUMAN_X_XTR_START_BP: Final[int] = 88_400_000
 _HUMAN_X_XTR_END_BP: Final[int] = 93_300_000
 
@@ -69,6 +70,13 @@ class SexInference:
     )
 
 
+def _matches_human_length(contig_length: int, canonical: tuple[int, ...]) -> bool:
+    return any(
+        abs(contig_length - ref_len) <= _HUMAN_CONTIG_LEN_TOL_BP
+        for ref_len in canonical
+    )
+
+
 def par_xtr_mask(
     on_contig: NDArray[np.bool_],
     starts: NDArray[np.integer],
@@ -77,23 +85,28 @@ def par_xtr_mask(
     *,
     contig_name: str | None = None,
 ) -> NDArray[np.bool_]:
-    """Exclude human-scale PAR1, PAR2, and X/Y XTR homology intervals while preserving short contigs."""
-    if contig_length >= _HUMAN_PAR_MIN_CONTIG_BP:
+    """Exclude canonical human PAR1, PAR2, and X/Y XTR homology intervals when length matches."""
+    norm = normalize_chr(contig_name) if contig_name is not None else None
+    is_human_x = (norm == "X" or norm is None) and _matches_human_length(
+        contig_length, _HUMAN_CHRX_LENGTHS
+    )
+    is_human_y = (norm == "Y" or norm is None) and _matches_human_length(
+        contig_length, _HUMAN_CHRY_LENGTHS
+    )
+    if is_human_x or is_human_y:
         interior = (
             on_contig
             & (starts >= _HUMAN_PAR1_END_BP)
             & (ends <= contig_length - _HUMAN_PAR2_TAIL_BP)
         )
-        if contig_name is not None:
-            norm = normalize_chr(contig_name)
-            if norm == "Y":
-                interior = interior & ~(
-                    (starts < _HUMAN_Y_XTR_END_BP) & (ends > _HUMAN_Y_XTR_START_BP)
-                )
-            elif norm == "X" and contig_length >= _HUMAN_X_XTR_MIN_CONTIG_BP:
-                interior = interior & ~(
-                    (starts < _HUMAN_X_XTR_END_BP) & (ends > _HUMAN_X_XTR_START_BP)
-                )
+        if is_human_y:
+            interior = interior & ~(
+                (starts < _HUMAN_Y_XTR_END_BP) & (ends > _HUMAN_Y_XTR_START_BP)
+            )
+        elif is_human_x:
+            interior = interior & ~(
+                (starts < _HUMAN_X_XTR_END_BP) & (ends > _HUMAN_X_XTR_START_BP)
+            )
         if np.any(interior):
             return interior
     return on_contig

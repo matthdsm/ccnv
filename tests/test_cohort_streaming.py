@@ -307,7 +307,16 @@ class TestCohortStreaming(unittest.TestCase):
             fw.counts[:, 0], w_counts.astype(np.float32), rtol=1e-6
         )
         if fw.ref_kappa_frag is not None:
-            np.testing.assert_allclose(fw.ref_kappa_frag, eval_kappa, rtol=1e-6)
+            from ccnv.features.normalization import shrink_kish_kappa
+
+            has_paired = (w_counts > 0.0) & (w_paired > 0.0)
+            shrunk_kappa = shrink_kish_kappa(
+                np.where(has_paired, w_counts, 0.0),
+                eval_kappa.astype(np.float64),
+                eligible_mask=has_paired,
+            )
+            expected_kappa = np.where(has_paired, shrunk_kappa, 1.0).astype(np.float32)
+            np.testing.assert_allclose(fw.ref_kappa_frag, expected_kappa, rtol=1e-6)
 
 
 if __name__ == "__main__":
