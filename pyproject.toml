@@ -54,6 +54,7 @@ module-name = "ccnv._core"
 python-source = "src"
 features = ["extension-module", "pyo3/abi3-py312"]
 exclude = [
+    ".agents/**",
     ".dockerignore",
     ".github/**",
     ".gitignore",

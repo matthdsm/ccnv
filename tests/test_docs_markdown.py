@@ -774,3 +774,55 @@ class TestDocsMarkdown(unittest.TestCase):
             "CHANGELOG.md bullets must stay concise (1-2 short sentences):\n"
             + "\n".join(failures),
         )
+
+    def test_workspace_skills_frontmatter_and_links(self) -> None:
+        """Verify every workspace skill has valid frontmatter and resolving relative links."""
+        skills_dir = self.repo_root / ".agents" / "skills"
+        skill_files = sorted(skills_dir.glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(skill_files), 1)
+        errors: list[str] = []
+        name_re = re.compile(r"^[a-z0-9-]+$")
+        for skill_file in skill_files:
+            rel = skill_file.relative_to(self.repo_root)
+            raw = skill_file.read_text(encoding="utf-8")
+            fm_match = re.match(r"\A---\n(.*?)\n---\n", raw, flags=re.DOTALL)
+            if fm_match is None:
+                errors.append(f"{rel}: missing valid YAML frontmatter")
+                continue
+            if len(fm_match.group(0)) > 1024:
+                errors.append(
+                    f"{rel}: frontmatter is {len(fm_match.group(0))} chars (max 1024)"
+                )
+            loaded = yaml.safe_load(fm_match.group(1))
+            if not isinstance(loaded, dict):
+                errors.append(f"{rel}: frontmatter must be a YAML mapping")
+                continue
+            name = loaded.get("name")
+            if not isinstance(name, str) or not name_re.match(name):
+                errors.append(f"{rel}: invalid skill name {name!r}")
+            elif name != skill_file.parent.name:
+                errors.append(
+                    f"{rel}: skill name {name!r} does not match directory {skill_file.parent.name!r}"
+                )
+            desc = loaded.get("description")
+            if not isinstance(desc, str) or not desc.strip().startswith("Use when"):
+                errors.append(
+                    f"{rel}: description must be a non-empty string starting with 'Use when'"
+                )
+            body = self._mask_fenced_code(raw[fm_match.end() :])
+            for lineno, raw_line in enumerate(body.splitlines(), 1):
+                masked_line = re.sub(
+                    r"(?<!\[)`[^`\n]*`(?!\](?:\(|:))",
+                    lambda m: " " * len(m.group(0)),
+                    raw_line,
+                )
+                for link in _extract_inline_link_targets(masked_line):
+                    dest = _extract_link_destination(link)
+                    if dest.startswith(("#", "http://", "https://", "mailto:")):
+                        continue
+                    target = dest.split("#", 1)[0].split("?", 1)[0]
+                    if target and not (skill_file.parent / target).resolve().exists():
+                        errors.append(f"{rel}:{lineno}: broken relative link '{link}'")
+        self.assertEqual(
+            errors, [], "Workspace skill validation errors:\n" + "\n".join(errors)
+        )

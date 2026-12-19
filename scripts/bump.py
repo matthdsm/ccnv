@@ -582,7 +582,7 @@ def bump_schema(
         repo_root / "docs" / ".astro",
     }
     scan_paths: list[Path] = []
-    for sub in ("src", "tests", "docs"):
+    for sub in ("src", "tests", "docs", ".agents/skills"):
         base = repo_root / sub
         if base.is_dir():
             for root_dir, dirnames, filenames in os.walk(base):

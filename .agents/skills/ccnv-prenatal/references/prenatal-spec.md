@@ -1,0 +1,37 @@
+# ccnv Prenatal Mode Specification
+
+Complete reference for `--mode prenatal` across `reference`, `ref-qc`, `predict`, and persisted metadata.
+
+## 1. Reference Training (`--mode prenatal`)
+
+- **Branches persisted**: `autosomal` + `female_sex` (`male_sex` omitted), plus `prenatal_autosomal` (100 kb; `--prenatal-binsize`, default `100000` bp) and `prenatal_ffy` (5 kb `chrY`).
+- **`FFY` (5 kb)**: fit closed-form Poisson MSY MLE on 5 kb `chrY`.
+- **Unified 100 kb GLM**: coarsen 5 kb counts in memory to 100 kb (`--prenatal-binsize`, default `100000` bp) for a unified exogenous GLM (`chr13/18/21`-excluded; autosomal-domain covariate check when `female_sex` is absent).
+- **`FFA` and `FFX`**: GLM feeds orthonormal-PCA weight-folded `FFA` (`ffa_oof_r2` + OOF linear Gaussian forward calibration `ffa_cal_*`) and calibrated `FFX` (`female_chrx_ratio_mean`, `alpha_1`, `female_chrx_ratio_std`).
+- **Fragment length deconvolution**: deconvolve 571-bin `[30, 600] bp` fetal/maternal fragment length densities ($`\hat{p}_F(L)`$, $`\hat{p}_M(L)`$) via cohort EM; retain `[85, 220] bp` `predict_ff_kl_deconvolution` strictly as small-cohort fallback (`sigma = 0.08`).
+- **Fisher weighting & Dirichlet-Multinomial (DM) calibration**: apply reference-side 24-band Fisher read weighting $`w^{\ast}_{0.08}`$ while calibrating within-sample 10 Mb control DM concentrations (`alpha_dm_frag`, `alpha_dm_motif`) and autosomal 8-motif densities (`p_fetal_motif_8`, `p_maternal_motif_8`) across paired-end and single-end cohorts.
+- **`FF_size`**: fit `f_ens`-primary 35-feature shift-invariant nested-CV ensemble with OOF forward calibration (`ff_size_cal_*`).
+- **Sex anchoring**: anchor `female_sex` branch to `autosomal`; omit `male_sex`.
+- **`ccnv.prenatal` metadata scalars**: `ffa_oof_r2`, `ffa_cal_*`, `ff_size_cal_*`, `alpha_dm_frag`, `alpha_dm_motif`, `p_fetal_motif_8`, `p_maternal_motif_8`, and 35-feature `ff_frag_*`.
+
+## 2. `ref-qc` Prenatal Checks
+
+- Serialize `ff_size_std`, `ffa_oof_r2`, `ffa_cal_*`, `ff_size_cal_*`, `alpha_dm_frag`, and `alpha_dm_motif` (in addition to `branch_sys_var_log2` and `repeat_mask_summary`).
+- Warn when prenatal `sex_contigs` includes `chrX` without `female_sex`.
+- Warn when both indirect FF calibration slopes are zero.
+
+## 3. Prediction (`--mode prenatal`)
+
+- **Mode & sample setup**: enforce strict symmetric `mode == ref_meta.mode`; collect fragment length bands and 5' cleavage motifs during alignment streaming; normalize `chrX` against the diploid `XX` (`female_sex`) branch.
+- **Estimator evaluation**: evaluate `FFY`, unified 100 kb `FFX` + `FFA`, and `f_ens`-primary 35-feature `FF_size` (`f_kl` fallback `sigma = 0.08`) under OOF linear Gaussian forward calibrations `(a, b, sigma_eps)`.
+- **SCA classification**: classify `XX`, `XY`, `XO`, `XXX`, `XXY`, `XYY`, `DISCORDANT_MIXED` via sign-oriented affine diagonal 4D Gaussian rays with vote-safe post-selection autosomal-anchored DM `chrX` `45,X` split (`compute_chrx_dm_log_bf`).
+- **Twins (`--twins` / `--no-twins`)**: opt-in `--twins` evaluates affine 16-node Gauss-Legendre (GL) twin stoichiometry (`FF`, `FM`, `MM`); when `--no-twins`, emits advisory `"suspected_twin_discordance"` without mutating singleton state.
+- **Fetal fraction fusion (`active_ff`)**: fuse via sign-oriented affine Student-$`t_4`$ IRLS (`5/4` curvature) with smooth diffuse precision floor ($`I_{\text{floor}} = 1 / 0.08^2`$, `fuse_indirect_fetal_fraction`) on indirect-only samples.
+- **Male `chrY` normalization**: normalize male-fetus (`fetal_sex == "M"`) 5 kb clean MSY `chrY` from `prenatal_ffy` against unweighted FF-calibrated MSY Poisson baseline (`normalize_prenatal_chry`).
+- **Segment annotations**:
+  - Sample-adaptive 99%-power `LoD_FF` (`35 Mb`/`3 Mb` autosomal precision windows + dyadic kappas + `branch_sys_var_log2`).
+  - Authoritative `SegmentResult.baseline_ploidy`.
+- **5-state origin classification**: coupled Student-$`t_4`$ depth + multiplicatively autosomal-anchored dual 24-band/8-motif DM origin (`anchor_dm_simplex`, `anchored_dm_log_bf`, anchored `frag_llr_size`) using span-conditioned priors and GL16 quadrature.
+  - States: `FETAL_CONSTITUTIONAL`, `PLACENTAL_MOSAIC`, `MATERNAL_UNINHERITED`, `MATERNAL_AND_FETAL_INHERITED`, `MATERNAL_MOSAIC`, plus `INDETERMINATE`.
+- **Malignancy guard**: emit `WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY` on chaotic genomes.
+- **Mosaic output formatting**: 4-decimal `mosaic_fraction`/`mosaic_ci_low`/`mosaic_ci_high` in BED across germline and prenatal; `INFO/MOSAIC_FRAC` and `INFO/MOSAIC_CI` in VCFv4.2.

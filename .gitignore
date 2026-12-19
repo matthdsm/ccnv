@@ -18,7 +18,8 @@ dist/
 docs/superpowers
 docs/designs
 RESEARCH.md
-.agents
+.agents/*
+!.agents/skills/
 # Astro Starlight docs
 docs/node_modules/
 docs/dist/

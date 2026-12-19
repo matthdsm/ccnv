@@ -142,8 +142,10 @@ def _snapshot_repo_text_tree(repo_root: Path, dest_root: Path) -> None:
         "dist",
         ".astro",
     }
-    for folder in ("src", "docs", "tests"):
+    for folder in ("src", "docs", "tests", ".agents/skills"):
         base = repo_root / folder
+        if not base.is_dir():
+            continue
         for root_dir, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in skipped_dirs)
             root_p = Path(root_dir)
@@ -468,6 +470,8 @@ class TestReleaseAndSchemaPixiTasks(unittest.TestCase):
 
             for check_rel in (
                 "AGENTS.md",
+                ".agents/skills/ccnv-architecture/SKILL.md",
+                ".agents/skills/ccnv-architecture/references/storage-and-modules.md",
                 "docs/src/content/docs/outputs/index.md",
                 "docs/src/content/docs/methodology.md",
                 "docs/src/content/docs/pipeline.md",
