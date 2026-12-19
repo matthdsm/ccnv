@@ -598,11 +598,13 @@ def _metric_int(
     *,
     fallback_key: str | None = None,
 ) -> int:
-    val = mapping.get(key) if key in mapping else None
+    val = mapping.get(key)
     if val is None and fallback_key is not None:
         val = mapping.get(fallback_key)
-    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
-        val, bool
+    if (
+        isinstance(val, (int, float, np.integer, np.floating))
+        and not isinstance(val, bool)
+        and math.isfinite(float(val))
     ):
         return int(val)
     return default
