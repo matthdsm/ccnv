@@ -745,6 +745,40 @@ class TestRustCoreTracksAndBgzf(unittest.TestCase):
                     threads=1,
                 )
 
+    def test_bgzf_csi_multithreaded_and_tabix_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            bed_tbi = root / "exact_tbi.bed.gz"
+            idx_tbi = write_bgzf_indexed(
+                str(bed_tbi),
+                "bed",
+                ["chr1"],
+                536_870_912,
+                [b"#contig\tstart\tend\nchr1\t1000\t2000\n"],
+                threads=2,
+            )
+            self.assertTrue(idx_tbi.endswith(".tbi"))
+            with pysam.TabixFile(str(bed_tbi), index=idx_tbi) as tbx:
+                self.assertEqual(
+                    list(tbx.fetch("chr1", 1000, 2000)), ["chr1\t1000\t2000"]
+                )
+
+            bed_csi = root / "exact_csi.bed.gz"
+            idx_csi = write_bgzf_indexed(
+                str(bed_csi),
+                "bed",
+                ["chr1"],
+                536_870_913,
+                [b"#contig\tstart\tend\nchr1\t536870000\t536870500\n"],
+                threads=2,
+            )
+            self.assertTrue(idx_csi.endswith(".csi"))
+            with pysam.TabixFile(str(bed_csi), index=idx_csi) as tbx_csi:
+                self.assertEqual(
+                    list(tbx_csi.fetch("chr1", 536_870_000, 536_870_500)),
+                    ["chr1\t536870000\t536870500"],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

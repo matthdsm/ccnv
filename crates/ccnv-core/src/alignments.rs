@@ -204,7 +204,7 @@ trait AlignmentBackend: Sync {
     ) -> Result<(), String>;
 
     fn prepare_tiles(&self, _tiles: &[TileSpec], _targets: &[TargetContig]) {}
-    fn load_index(&self, path: &Path, threads: usize) -> Result<Self::Index, String>;
+    fn load_index(&self, path: &Path, threads: usize) -> Result<Option<Self::Index>, String>;
     fn open_tile_state(&self, path: &Path) -> Result<Self::TileState, String>;
     fn for_each_in_tile(
         &self,
@@ -252,15 +252,15 @@ impl AlignmentBackend for BamBackend {
         Ok(())
     }
 
-    fn load_index(&self, path: &Path, threads: usize) -> Result<Self::Index, String> {
+    fn load_index(&self, path: &Path, threads: usize) -> Result<Option<Self::Index>, String> {
         if let Some(cand) = find_index_candidate(path, "bai") {
             return bam::bai::fs::read(&cand)
-                .map(BamIndexData::Bai)
+                .map(|idx| Some(BamIndexData::Bai(idx)))
                 .map_err(|e| format!("failed to read BAM index {}: {e}", cand.display()));
         }
         if let Some(cand) = find_index_candidate(path, "csi") {
             return csi::fs::read(&cand)
-                .map(BamIndexData::Csi)
+                .map(|idx| Some(BamIndexData::Csi(idx)))
                 .map_err(|e| format!("failed to read CSI index {}: {e}", cand.display()));
         }
         Err(missing_index_err("BAM", ".bai or .csi", threads, path))
@@ -419,11 +419,26 @@ impl AlignmentBackend for CramBackend<'_> {
         self.fasta.prepare_contig_tile_counts(&counts);
     }
 
-    fn load_index(&self, path: &Path, threads: usize) -> Result<Self::Index, String> {
+    fn load_index(&self, path: &Path, threads: usize) -> Result<Option<Self::Index>, String> {
         if let Some(cand) = find_index_candidate(path, "crai") {
-            let crai = cram::crai::fs::read(&cand)
-                .map_err(|e| format!("failed to read CRAM index {}: {e}", cand.display()))?;
-            return Ok(CramIndexData::from_crai(&crai));
+            match cram::crai::fs::read(&cand) {
+                Ok(crai) => return Ok(Some(CramIndexData::from_crai(&crai))),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::InvalidData
+                        && e.get_ref()
+                            .is_some_and(|inner| inner.is::<std::num::TryFromIntError>()) =>
+                {
+                    // Multi-reference CRAM slices use ref_id = -2 in .crai; fall back
+                    // to sequential container streaming because noodles-cram rejects < -1.
+                    return Ok(None);
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "failed to read CRAM index {}: {e}",
+                        cand.display()
+                    ));
+                }
+            }
         }
         Err(missing_index_err("CRAM", ".crai", threads, path))
     }
@@ -480,29 +495,39 @@ struct ScanPlan<'a> {
     filters: FilterSpec,
 }
 
+fn run_sequential<B: AlignmentBackend>(
+    backend: &B,
+    seq_reader: B::SeqReader,
+    p: &ScanPlan<'_>,
+) -> Result<GlobalScanOutput, String> {
+    let mut acc = TileAccumulator::new(
+        0,
+        0,
+        p.total_bins,
+        p.filters.collect_bands,
+        p.filters.collect_motifs,
+    )?;
+    backend.for_each_sequential(seq_reader, p.path, |rid, rec| {
+        if let Some(&Some(ti)) = p.ref_to_target.get(rid) {
+            process_record(rec, &p.targets[ti], p.bin_size, p.filters, None, &mut acc)?;
+        }
+        Ok(())
+    })?;
+    Ok(acc.into_global_output(p.filters.collect_bands, p.filters.collect_motifs))
+}
+
 fn run_backend<B: AlignmentBackend>(
     backend: &B,
     seq_reader: B::SeqReader,
     p: &ScanPlan<'_>,
 ) -> Result<GlobalScanOutput, String> {
     if p.threads == 1 {
-        let mut acc = TileAccumulator::new(
-            0,
-            0,
-            p.total_bins,
-            p.filters.collect_bands,
-            p.filters.collect_motifs,
-        )?;
-        backend.for_each_sequential(seq_reader, p.path, |rid, rec| {
-            if let Some(&Some(ti)) = p.ref_to_target.get(rid) {
-                process_record(rec, &p.targets[ti], p.bin_size, p.filters, None, &mut acc)?;
-            }
-            Ok(())
-        })?;
-        return Ok(acc.into_global_output(p.filters.collect_bands, p.filters.collect_motifs));
+        return run_sequential(backend, seq_reader, p);
     }
+    let Some(index) = backend.load_index(p.path, p.threads)? else {
+        return run_sequential(backend, seq_reader, p);
+    };
     drop(seq_reader);
-    let index = backend.load_index(p.path, p.threads)?;
     let tiles = build_lpt_tiles(p.targets, p.bin_size);
     backend.prepare_tiles(&tiles, p.targets);
     let pool = rayon::ThreadPoolBuilder::new()
