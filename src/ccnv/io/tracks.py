@@ -62,6 +62,18 @@ _FASTA_SUFFIXES: Final[frozenset[str]] = frozenset({".fa", ".fasta", ".fna"})
 _BIGWIG_SUFFIXES: Final[frozenset[str]] = frozenset({".bw", ".bigwig"})
 _BED_SUFFIXES: Final[frozenset[str]] = frozenset({".bed", ".bedgraph", ".tsv", ".txt"})
 _GZ_SUFFIXES: Final[frozenset[str]] = frozenset({".gz", ".bgz", ".bgzf"})
+_INT64_MIN: Final[int] = -(1 << 63)
+_INT64_MAX: Final[int] = (1 << 63) - 1
+
+
+def _is_ucsc_header_line(line: str) -> bool:
+    """Return True if a stripped line is blank, a comment, or a UCSC track/browser directive."""
+    return (
+        not line
+        or line[0] == "#"
+        or line in ("track", "browser")
+        or line.startswith(("track ", "track\t", "browser ", "browser\t"))
+    )
 
 
 def _has_gzip_magic(path: Path) -> bool:
@@ -548,33 +560,36 @@ def _load_bed_gc(
     starts: NDArray[np.int64],
     ends: NDArray[np.int64],
 ) -> NDArray[np.float64]:
-    """Load per-bin GC fraction from a 0-based half-open BED/bedGraph/TSV file."""
+    """Stream overlap-weighted per-bin GC fractions from a 0-based half-open BED/bedGraph/TSV file."""
     resolved = path.expanduser()
     if not resolved.is_file():
         raise CovariateError(f"GC track file not found: {resolved}")
 
-    _extract_contig_grid(contigs, starts, ends)
+    specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
     if starts.size == 0:
         return np.empty(0, dtype=np.float64)
 
-    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    total_core = placements[-1][1].stop
+    weighted_sum = np.zeros(total_core, dtype=np.float64)
+    covered_len = np.zeros(total_core, dtype=np.float64)
+    target_info = {
+        cname: (src_slice.start, contig_len)
+        for (cname, contig_len), (_, src_slice, _) in zip(
+            specs, placements, strict=True
+        )
+    }
+    lookup = ContigLookup.from_names(target_info.keys())
+    chrom_cache: dict[str, tuple[int, int] | None] = {}
+    matched_any = False
     checked_header = False
-    raw_by_contig: dict[str, tuple[list[int], list[int], list[float]]] = {}
+    bin_len_f = float(bin_size)
+    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    open_fn = gzip.open if is_gz else open
     try:
-        with (
-            gzip.open(resolved, "rt", encoding="utf-8")
-            if is_gz
-            else resolved.open("rt", encoding="utf-8")
-        ) as fh:
+        with open_fn(resolved, "rt", encoding="utf-8") as fh:
             for raw_line in fh:
                 line = raw_line.strip()
-                if (
-                    not line
-                    or line in ("track", "browser")
-                    or line.startswith(
-                        ("#", "track ", "track\t", "browser ", "browser\t")
-                    )
-                ):
+                if _is_ucsc_header_line(line):
                     continue
                 parts = line.split()
                 if len(parts) < 4:
@@ -591,52 +606,69 @@ def _load_bed_gc(
                     raise CovariateError(
                         f"{resolved}: invalid numeric coordinate or GC value"
                     ) from error
-                s_list, e_list, v_list = raw_by_contig.setdefault(
-                    parts[0], ([], [], [])
-                )
-                s_list.append(s_val)
-                e_list.append(e_val)
-                v_list.append(gc_val)
+                if not (
+                    _INT64_MIN <= s_val <= _INT64_MAX
+                    and _INT64_MIN <= e_val <= _INT64_MAX
+                ):
+                    raise CovariateError(
+                        f"{resolved}: invalid numeric coordinate or GC value"
+                    )
+                raw_chrom = parts[0]
+                if raw_chrom in chrom_cache:
+                    info = chrom_cache[raw_chrom]
+                else:
+                    resolved_cname = lookup.resolve(raw_chrom)
+                    info = (
+                        target_info[resolved_cname]
+                        if resolved_cname is not None
+                        else None
+                    )
+                    chrom_cache[raw_chrom] = info
+                if info is None:
+                    continue
+                matched_any = True
+                if not math.isfinite(gc_val) or e_val <= s_val:
+                    continue
+                core_start, contig_len = info
+                clamped_s = max(s_val, 0)
+                clamped_e = min(e_val, contig_len)
+                if clamped_e <= clamped_s:
+                    continue
+                b0 = clamped_s // bin_size
+                b1 = (clamped_e - 1) // bin_size
+                if b0 == b1:
+                    ov = float(clamped_e - clamped_s)
+                    idx = core_start + b0
+                    weighted_sum[idx] += ov * gc_val
+                    covered_len[idx] += ov
+                else:
+                    ov0 = float((b0 + 1) * bin_size - clamped_s)
+                    i0 = core_start + b0
+                    weighted_sum[i0] += ov0 * gc_val
+                    covered_len[i0] += ov0
+                    if b1 - b0 > 1:
+                        mid = slice(i0 + 1, core_start + b1)
+                        weighted_sum[mid] += bin_len_f * gc_val
+                        covered_len[mid] += bin_len_f
+                    ov1 = float(clamped_e - b1 * bin_size)
+                    i1 = core_start + b1
+                    weighted_sum[i1] += ov1 * gc_val
+                    covered_len[i1] += ov1
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as error:
         raise CovariateError(f"failed to read GC track {resolved}: {error}") from error
 
-    by_contig: dict[
-        str, tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]
-    ] = {}
-    try:
-        for contig_key, (s_list, e_list, v_list) in raw_by_contig.items():
-            by_contig[contig_key] = (
-                np.asarray(s_list, dtype=np.int64),
-                np.asarray(e_list, dtype=np.int64),
-                np.asarray(v_list, dtype=np.float64),
-            )
-    except OverflowError as error:
-        raise CovariateError(
-            f"{resolved}: invalid numeric coordinate or GC value"
-        ) from error
-
-    lookup = ContigLookup.from_names(by_contig.keys())
-    contig_arr = np.asarray(contigs, dtype=object)
-    out = np.full(starts.size, np.nan, dtype=np.float64)
-    matched_any = False
-
-    for contig in dict.fromkeys(contigs):
-        bed_contig = lookup.resolve(str(contig))
-        if bed_contig is None:
-            continue
-        matched_any = True
-        mask = contig_arr == contig
-        iv_starts, iv_ends, iv_vals = by_contig[bed_contig]
-        out[mask] = _bin_weighted_mean(
-            starts[mask],
-            ends[mask],
-            iv_starts,
-            iv_ends,
-            iv_vals,
-        )
-
     if not matched_any:
         raise CovariateError(f"GC track {resolved} contains none of the target contigs")
+
+    core_vals = np.full(total_core, np.nan, dtype=np.float64)
+    has_cov = covered_len > 0.0
+    core_vals[has_cov] = weighted_sum[has_cov] / covered_len[has_cov]
+    if len(placements) == 1 and placements[0][2] is None:
+        return core_vals
+    out = np.empty(starts.size, dtype=np.float64)
+    for dst_slice, src_slice, bin_idx in placements:
+        chunk = core_vals[src_slice]
+        out[dst_slice] = chunk if bin_idx is None else chunk[bin_idx]
     return out
 
 
@@ -721,7 +753,8 @@ def load_gc_track(
     finite = np.isfinite(gc)
     if np.any(finite):
         fv = gc[finite]
-        if 1.0 < float(np.median(fv)) and float(np.max(fv)) <= 100.0 + 1e-5:
+        med = float(np.median(fv))
+        if 1.0 < med <= 100.0 + 1e-5 and float(np.percentile(fv, 99)) <= 100.0 + 1e-5:
             fv = fv / 100.0
         fv = np.where((fv >= -1e-5) & (fv <= 1.0 + 1e-5), np.clip(fv, 0.0, 1.0), fv)
         gc[finite] = fv
@@ -753,7 +786,7 @@ def _parse_cytoband_lines(
     bands: list[Cytoband] = []
     for raw_line in lines:
         line = raw_line.strip()
-        if not line or line.startswith(("#", "track", "browser")):
+        if _is_ucsc_header_line(line):
             continue
         fields = line.split("\t") if "\t" in line else line.split()
         if len(fields) < 4:
@@ -801,7 +834,8 @@ def load_cytobands_track(
     if not resolved.is_file():
         raise CovariateError(f"cytobands file not found: {resolved}")
 
-    open_fn = gzip.open if resolved.suffix.lower() == ".gz" else open
+    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    open_fn = gzip.open if is_gz else open
     try:
         with open_fn(resolved, "rt", encoding="utf-8") as handle:
             return _parse_cytoband_lines(handle, contig_lengths)

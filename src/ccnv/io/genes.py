@@ -18,6 +18,7 @@ from typing import Final, Literal
 from ccnv.io.tracks import (
     _GZ_SUFFIXES,
     _has_gzip_magic,
+    _is_ucsc_header_line,
     _load_bundled_hg38_cytobands,
     _matches_bundled_hg38_layout,
 )
@@ -43,7 +44,9 @@ _GENE_FEATURES: Final[frozenset[str]] = frozenset(
 _SUBGENE_FEATURES: Final[frozenset[str]] = frozenset(
     {"transcript", "mrna", "exon", "cds"}
 )
-_GTF_ATTR_RE: Final[re.Pattern[str]] = re.compile(r'([A-Za-z0-9_]+)\s+"([^"]*)"')
+_GTF_ATTR_RE: Final[re.Pattern[str]] = re.compile(
+    r'(?:^|;)\s*([A-Za-z0-9_]+)\s+"([^"]*)"'
+)
 _WS_CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\t\r\n]+")
 
 Strand = Literal["+", "-", "."]
@@ -72,7 +75,7 @@ def _extract_gtf_gff_gene_name(
     gtf_kv: dict[str, str] = {}
     for m in _GTF_ATTR_RE.finditer(attrs_raw):
         gtf_kv.setdefault(m.group(1), m.group(2))
-    if not gtf_kv or "=" in attrs_raw:
+    if not gtf_kv:
         for chunk in attrs_raw.split(";"):
             part = chunk.strip()
             if "=" not in part:
@@ -155,7 +158,7 @@ def _parse_bed_gene_lines(
     candidates: list[tuple[str, int, int, str, Strand]] = []
     for raw_line in lines:
         line = raw_line.strip()
-        if not line or line.startswith(("#", "track", "browser")):
+        if _is_ucsc_header_line(line):
             continue
         fields = line.split("\t") if "\t" in line else line.split()
         if len(fields) < 4:
@@ -327,7 +330,7 @@ def load_genes_track(
             for line in handle:
                 buffered.append(line)
                 stripped = line.strip()
-                if not stripped or stripped.startswith(("#", "track", "browser")):
+                if _is_ucsc_header_line(stripped):
                     if stripped.startswith("##gff-version"):
                         sniff_gtf = True
                         break

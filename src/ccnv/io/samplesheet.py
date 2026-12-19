@@ -14,6 +14,16 @@ from ccnv.models import ReferenceError, SamplesheetEntry
 __all__ = ["load_samplesheet"]
 
 _ALLOWED_KEYS: Final[frozenset[str]] = frozenset({"filepath", "sex", "ff"})
+_MAX_SAMPLESHEET_BYTES: Final[int] = 32 * 1024 * 1024
+
+
+def _load_yaml_no_aliases(content: str) -> object:
+    """Parse YAML using C-accelerated loader when available while rejecting alias events."""
+    loader_cls = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    for event in yaml.parse(content, Loader=loader_cls):
+        if isinstance(event, yaml.AliasEvent):
+            raise yaml.YAMLError("YAML aliases are not allowed in samplesheets")
+    return yaml.load(content, Loader=loader_cls)
 
 
 def _validate_entry_dict(
@@ -84,8 +94,14 @@ def load_samplesheet(path: Path | str) -> tuple[SamplesheetEntry, ...]:
         raise ReferenceError(f"samplesheet not found: {samplesheet_path}")
 
     try:
+        file_size = samplesheet_path.stat().st_size
+        if file_size > _MAX_SAMPLESHEET_BYTES:
+            raise ReferenceError(
+                f"{samplesheet_path}: samplesheet exceeds maximum size of "
+                f"{_MAX_SAMPLESHEET_BYTES} bytes ({file_size} bytes)"
+            )
         content = samplesheet_path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise ReferenceError(
             f"{samplesheet_path}: cannot read samplesheet ({error})"
         ) from error
@@ -94,8 +110,7 @@ def load_samplesheet(path: Path | str) -> tuple[SamplesheetEntry, ...]:
         if samplesheet_path.suffix.lower() == ".json":
             raw_data = json.loads(content)
         else:
-            loader_cls = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-            raw_data = yaml.load(content, Loader=loader_cls)
+            raw_data = _load_yaml_no_aliases(content)
     except (json.JSONDecodeError, yaml.YAMLError) as error:
         raise ReferenceError(
             f"{samplesheet_path}: failed to parse YAML/JSON ({error})"

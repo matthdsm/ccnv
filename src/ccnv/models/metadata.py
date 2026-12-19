@@ -168,7 +168,10 @@ def decode_metadata(metadata: Mapping[bytes, bytes] | None) -> dict[str, object]
     for raw_key, raw_value in metadata.items():
         if not raw_key.startswith(prefix):
             continue
-        key = raw_key[len(prefix) :].decode()
+        try:
+            key = raw_key[len(prefix) :].decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise SchemaError(f"invalid metadata key {raw_key!r}") from error
         try:
             decoded[key] = json.loads(raw_value, parse_constant=_reject_json_constant)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:

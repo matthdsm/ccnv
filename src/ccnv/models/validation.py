@@ -250,6 +250,12 @@ def validate_sample_table(table: pa.Table) -> SampleMetadata:
             f"sample row count {table.num_rows} is outside expected grid size "
             f"{expected_rows} for bin_size={sample_meta.bin_size}"
         )
+    if table.num_rows > 0:
+        frag_gc = (
+            table.column("frag_gc_sum").combine_chunks().to_numpy(zero_copy_only=False)
+        )
+        if not bool(np.all(np.isfinite(frag_gc))):
+            raise SchemaError("sample contains non-finite values in 'frag_gc_sum'")
     motif_col = table.column("motif_groups")
     if table.num_rows > 0 and motif_col.null_count < table.num_rows:
         motif_arr = fixed_size_list_to_numpy(motif_col, NUM_MOTIF_GROUPS, np.uint32)
@@ -450,10 +456,13 @@ def _validate_anchored_sex_proto_ids(
         return
     auto_max_pid = int(np.max(pids[auto_unmasked][auto_active]))
     sex_pids = pids[sex_unmasked]
-    bad_rows = np.any(sex_pids > auto_max_pid, axis=1)
+    sex_active = pweights[sex_unmasked] > np.float16(0.0)
+    bad_slots = sex_active & (sex_pids > auto_max_pid)
+    bad_rows = np.any(bad_slots, axis=1)
     if bool(np.any(bad_rows)):
-        row_idx = int(np.flatnonzero(sex_unmasked)[int(np.flatnonzero(bad_rows)[0])])
-        bad_pid = int(np.max(pids[row_idx]))
+        bad_pos = int(np.flatnonzero(bad_rows)[0])
+        row_idx = int(np.flatnonzero(sex_unmasked)[bad_pos])
+        bad_pid = int(np.max(sex_pids[bad_pos][bad_slots[bad_pos]]))
         b_name = b_vocab[int(b_codes[row_idx])]
         raise SchemaError(
             f"row {row_idx} ({b_name!r}) proto_id {bad_pid} exceeds autosomal "
