@@ -19,28 +19,12 @@ from ccnv.models import (
     SampleBuffers,
     SegmentResult,
 )
-from ccnv.qc.sample import summarize_fragmentomics_qc, write_qc_json
+from ccnv.qc.sample import _metric_int, summarize_fragmentomics_qc, write_qc_json
 
 __all__ = [
     "build_predict_qc_payload",
     "write_predict_qc_json",
 ]
-
-
-def _int_metric(
-    mapping: Mapping[str, object],
-    key: str,
-    *,
-    fallback_key: str | None = None,
-) -> int:
-    val = mapping.get(key) if key in mapping else None
-    if val is None and fallback_key is not None:
-        val = mapping.get(fallback_key)
-    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
-        val, bool
-    ):
-        return int(val)
-    return 0
 
 
 def build_predict_qc_payload(
@@ -98,23 +82,23 @@ def build_predict_qc_payload(
     mean_bin_count = float(np.mean(counts)) if counts.size > 0 else 0.0
     median_bin_count = float(np.median(counts)) if counts.size > 0 else 0.0
 
-    effective_reads_examined = _int_metric(
+    effective_reads_examined = _metric_int(
         qc_meta, "effective_reads_examined", fallback_key="reads_seen"
     )
-    effective_reads_kept = _int_metric(
+    effective_reads_kept = _metric_int(
         qc_meta, "effective_reads_kept", fallback_key="reads_kept"
     )
-    autosomal_reads_kept = _int_metric(qc_meta, "autosomal_reads_kept")
-    sex_reads_kept = _int_metric(qc_meta, "sex_reads_kept")
+    autosomal_reads_kept = _metric_int(qc_meta, "autosomal_reads_kept")
+    sex_reads_kept = _metric_int(qc_meta, "sex_reads_kept")
 
     filter_drops = {
-        "unmapped": _int_metric(qc_meta, "filter_unmapped"),
-        "mapq": _int_metric(qc_meta, "filter_mapq"),
-        "duplicate": _int_metric(qc_meta, "filter_duplicate"),
-        "secondary": _int_metric(qc_meta, "filter_secondary"),
-        "supplementary": _int_metric(qc_meta, "filter_supplementary"),
-        "improper_pair": _int_metric(qc_meta, "filter_improper_pair"),
-        "no_start": _int_metric(qc_meta, "filter_no_start"),
+        "unmapped": _metric_int(qc_meta, "filter_unmapped"),
+        "mapq": _metric_int(qc_meta, "filter_mapq"),
+        "duplicate": _metric_int(qc_meta, "filter_duplicate"),
+        "secondary": _metric_int(qc_meta, "filter_secondary"),
+        "supplementary": _metric_int(qc_meta, "filter_supplementary"),
+        "improper_pair": _metric_int(qc_meta, "filter_improper_pair"),
+        "no_start": _metric_int(qc_meta, "filter_no_start"),
     }
 
     read_metrics: dict[str, object] = {

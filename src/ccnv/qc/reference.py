@@ -31,7 +31,7 @@ from ccnv.models import (
     normalize_chr,
     qc_json_path,
 )
-from ccnv.qc.sample import write_qc_json
+from ccnv.qc.sample import _metric_float, _metric_int, write_qc_json
 from ccnv.stats.neighbors import compute_loco_prototype_support
 
 DEFAULT_MIN_REF_BINS: Final[int] = 150
@@ -86,24 +86,6 @@ __all__ = [
     "run_reference_qc_on_table",
     "write_reference_qc_json",
 ]
-
-
-def _metric_int(m: Mapping[str, object], key: str, default: int = 0) -> int:
-    val = m.get(key, default)
-    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
-        val, bool
-    ):
-        return int(val)
-    return default
-
-
-def _metric_float(m: Mapping[str, object], key: str, default: float = 0.0) -> float:
-    val = m.get(key, default)
-    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
-        val, bool
-    ):
-        return float(val)
-    return default
 
 
 def _escalate(current: tuple[str, str], candidate: tuple[str, str]) -> tuple[str, str]:

@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import math
-import os
 import re
-import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from operator import attrgetter
@@ -127,34 +125,14 @@ def write_bgzf_atomic(
     threads: int,
 ) -> Path:
     """Atomically write BGZF archive and its Tabix/CSI index via sibling temp files."""
-    gz_path.parent.mkdir(parents=True, exist_ok=True)
-    token = f".{gz_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    tmp_gz = gz_path.parent / token
-    tmp_idx: Path | None = None
-    try:
-        tmp_idx_str = write_bgzf_indexed(
-            str(tmp_gz),
-            preset,
-            list(contig_names),
-            int(max_contig_len),
-            chunks,
-            threads,
-        )
-        tmp_idx = Path(tmp_idx_str)
-        idx_ext = ".csi" if tmp_idx_str.endswith(".csi") else ".tbi"
-        stale_ext = ".tbi" if idx_ext == ".csi" else ".csi"
-        final_idx = Path(f"{gz_path}{idx_ext}")
-        os.replace(tmp_gz, gz_path)
-        os.replace(tmp_idx, final_idx)
-        Path(f"{gz_path}{stale_ext}").unlink(missing_ok=True)
-    except BaseException:
-        tmp_gz.unlink(missing_ok=True)
-        if tmp_idx is not None:
-            tmp_idx.unlink(missing_ok=True)
-        else:
-            Path(f"{tmp_gz}.tbi").unlink(missing_ok=True)
-            Path(f"{tmp_gz}.csi").unlink(missing_ok=True)
-        raise
+    write_bgzf_indexed(
+        str(gz_path),
+        preset,
+        list(contig_names),
+        int(max_contig_len),
+        chunks,
+        threads,
+    )
     return gz_path
 
 
@@ -533,3 +511,104 @@ def resolve_segments_table(
     )
     items = [s for s in ordered if not calls_only or s.call is not None]
     return segments_to_table(items, is_prenatal=is_prenatal)
+
+
+@dataclass(frozen=True, slots=True)
+class _SegmentBatchCols:
+    """Unpacked Python-list columns for a batch of segment or call records."""
+
+    contigs: list[object]
+    starts: list[object]
+    ends: list[object]
+    ratios: list[object]
+    zscores: list[object]
+    weights: list[object]
+    bin_counts: list[object]
+    calls: list[object]
+    iscns: list[object]
+    mosaic_fracs: list[object]
+    mosaic_ci_lows: list[object]
+    mosaic_ci_highs: list[object]
+    exp_ratios: list[object]
+    imp_ffs: list[object]
+    discs: list[object]
+    disc_reasons: list[object]
+    frag_srs: list[object]
+    frag_llrs: list[object]
+    origins: list[object]
+
+
+def _validate_segment_contigs(
+    segments: Sequence[SegmentResult],
+    segments_table: pa.Table | None,
+) -> None:
+    """Validate contig names across SegmentResult objects and optional Arrow table."""
+    for seg in segments:
+        validate_contig_name(seg.contig)
+    if segments_table is not None and "contig" in segments_table.column_names:
+        for raw_c in dict.fromkeys(segments_table.column("contig").to_pylist()):
+            validate_contig_name(raw_c if isinstance(raw_c, str) else "")
+
+
+def _unpack_segment_batch(
+    batch: pa.Table,
+    *,
+    include_weights: bool,
+    include_iscn: bool,
+    is_prenatal: bool,
+) -> _SegmentBatchCols:
+    """Unpack a segment Arrow Table batch into aligned Python lists once."""
+    n = batch.num_rows
+    col_names = set(batch.column_names)
+    none_col: list[object] = [None] * n
+    if is_prenatal:
+        exp_ratios = batch.column("expected_ratio").to_pylist()
+        imp_ffs = batch.column("implied_ff").to_pylist()
+        discs = batch.column("discordant").to_pylist()
+        disc_reasons = batch.column("discordance_reason").to_pylist()
+        frag_srs = batch.column("frag_short_ratio").to_pylist()
+        frag_llrs = batch.column("frag_llr_size").to_pylist()
+        origins = batch.column("origin_call").to_pylist()
+    else:
+        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = (
+            none_col
+        )
+    return _SegmentBatchCols(
+        contigs=batch.column("contig").to_pylist(),
+        starts=batch.column("start").to_pylist(),
+        ends=batch.column("end").to_pylist(),
+        ratios=batch.column("ratio").to_pylist(),
+        zscores=batch.column("zscore").to_pylist(),
+        weights=batch.column("weight").to_pylist() if include_weights else none_col,
+        bin_counts=(
+            batch.column("bin_count").to_pylist() if include_weights else none_col
+        ),
+        calls=batch.column("call").to_pylist(),
+        iscns=(
+            batch.column("iscn").to_pylist()
+            if include_iscn and "iscn" in col_names
+            else none_col
+        ),
+        mosaic_fracs=(
+            batch.column("mosaic_fraction").to_pylist()
+            if "mosaic_fraction" in col_names
+            else none_col
+        ),
+        mosaic_ci_lows=(
+            batch.column("mosaic_ci_low").to_pylist()
+            if "mosaic_ci_low" in col_names
+            else none_col
+        ),
+        mosaic_ci_highs=(
+            batch.column("mosaic_ci_high").to_pylist()
+            if "mosaic_ci_high" in col_names
+            else none_col
+        ),
+        exp_ratios=exp_ratios,
+        imp_ffs=imp_ffs,
+        discs=discs,
+        disc_reasons=disc_reasons,
+        frag_srs=frag_srs,
+        frag_llrs=frag_llrs,
+        origins=origins,
+    )

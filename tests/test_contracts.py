@@ -655,7 +655,6 @@ class TestStatsPackageExports(unittest.TestCase):
             "compute_band_fisher_weights",
             "compute_band_weighted_sums",
             "compute_external_kish_loco_inflation",
-            "compute_fragment_length_llr",
             "compute_helical_periodicity",
             "compute_kish_loco_inflation",
             "compute_loco_prototype_support",

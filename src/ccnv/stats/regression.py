@@ -130,6 +130,28 @@ def mad_scale(values: ArrayLike) -> float:
     return 1.4826 * float(np.median(np.abs(finite - med)))
 
 
+def _flag_excess_variance_outliers(
+    var_trim: NDArray[np.float64],
+    v_shot: NDArray[np.float64],
+    eval_mask: NDArray[np.bool_],
+    *,
+    f_loco: NDArray[np.float64] | None = None,
+    mad_mult: float,
+    phi_floor: float,
+) -> NDArray[np.bool_]:
+    """Flag bins whose trimmed excess variance exceeds median + mad_mult * MAD and phi_floor."""
+    if not bool(np.any(eval_mask)):
+        return np.zeros(var_trim.shape[0], dtype=np.bool_)
+    scaled = var_trim / np.maximum(f_loco, 1e-12) if f_loco is not None else var_trim
+    v_diff = np.where(eval_mask, scaled - v_shot, 0.0)
+    v_ex = np.maximum(0.0, v_diff)
+    thresh = max(
+        float(np.median(v_ex[eval_mask])) + mad_mult * mad_scale(v_diff[eval_mask]),
+        phi_floor,
+    )
+    return eval_mask & (v_ex > thresh)
+
+
 def half_sample_mode(values: ArrayLike) -> float:
     """Compute Robertson-Cryer O(N log N) iterative Half-Sample Mode."""
     arr = np.asarray(values, dtype=np.float64)

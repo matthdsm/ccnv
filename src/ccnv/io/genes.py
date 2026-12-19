@@ -19,8 +19,7 @@ from ccnv.io.tracks import (
     _GZ_SUFFIXES,
     _has_gzip_magic,
     _is_ucsc_header_line,
-    _load_bundled_hg38_cytobands,
-    _matches_bundled_hg38_layout,
+    _resolve_bundled_hg38_contigs,
 )
 from ccnv.models import (
     ContigLookup,
@@ -381,29 +380,13 @@ def load_default_genes_track(
     target_contigs: Iterable[str] | None = None,
 ) -> tuple[GeneInterval, ...] | None:
     """Return bundled GRCh38 clinical genes when canonical contigs match hg38 lengths."""
-    if isinstance(target_contigs, (str, bytes)):
-        raise TypeError("target_contigs must be an iterable of contig names, not str")
-    if not contig_lengths:
-        return None
-
-    _, hg38_lengths, hg38_lookup = _load_bundled_hg38_cytobands()
-    if not _matches_bundled_hg38_layout(contig_lengths, hg38_lengths, hg38_lookup):
+    pairs = _resolve_bundled_hg38_contigs(contig_lengths, target_contigs)
+    if pairs is None:
         return None
 
     by_contig = _load_bundled_hg38_genes()
-    emit_names = (
-        tuple(dict.fromkeys(target_contigs))
-        if target_contigs is not None
-        else tuple(contig_lengths.keys())
-    )
     genes: list[GeneInterval] = []
-    for sample_contig in emit_names:
-        sample_len = contig_lengths.get(sample_contig, 0)
-        if sample_len <= 0:
-            continue
-        resolved = hg38_lookup.resolve(sample_contig)
-        if resolved is None or hg38_lengths.get(resolved) != sample_len:
-            continue
+    for sample_contig, resolved in pairs:
         for gene in by_contig.get(resolved, ()):
             genes.append(
                 gene

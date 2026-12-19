@@ -26,7 +26,6 @@ __all__ = [
     "build_fragmentomic_feature_vector",
     "compute_band_fisher_weights",
     "compute_band_weighted_sums",
-    "compute_fragment_length_llr",
     "compute_helical_periodicity",
     "compute_motif_diversity_score",
     "deconvolve_fetal_maternal_densities",
@@ -450,72 +449,6 @@ def predict_ff_kl_deconvolution(
 
     sigma_kl = float(1.0 / math.sqrt(obs_info)) if obs_info > 1e-9 else 0.05
     return hat_f, sigma_kl
-
-
-def compute_fragment_length_llr(
-    hist: ArrayLike,
-    p_fetal: ArrayLike,
-    p_maternal: ArrayLike,
-    *,
-    sizing_shift_bp: float = 0.0,
-    baseline_ff: float | None = None,
-    is_gain: bool = False,
-) -> float:
-    """Compute fragment length log-likelihood ratio over [50, 350] bp in nats.
-
-    When ``baseline_ff`` is provided, evaluates the exact Kass-Raftery log-Bayes-factor
-    between fetal-origin CNV mixture ``q_fetal`` and maternal-origin CNV mixture
-    ``q_maternal``. Otherwise evaluates ``sum_L h_L * ln(p_F(L) / p_M(L))`` over
-    ``[50, 350]`` bp.
-    """
-    h_raw = np.asarray(hist, dtype=np.float64).ravel()
-    pf_raw = np.asarray(p_fetal, dtype=np.float64).ravel()
-    pm_raw = np.asarray(p_maternal, dtype=np.float64).ravel()
-    if (
-        h_raw.size != FRAG_NUM_BINS
-        or pf_raw.size != FRAG_NUM_BINS
-        or pm_raw.size != FRAG_NUM_BINS
-    ):
-        raise InvalidInputError(
-            f"hist, p_fetal, and p_maternal must have length {FRAG_NUM_BINS}"
-        )
-
-    aligned = align_histogram(h_raw, sizing_shift_bp)
-    idx_lo = 50 - FRAG_MIN_LEN
-    idx_hi = 350 - FRAG_MIN_LEN + 1
-    h_sub = np.maximum(aligned[idx_lo:idx_hi], 0.0)
-    total_h = float(np.sum(h_sub))
-    if total_h <= 0.0:
-        return 0.0
-
-    pf_sub = np.maximum(pf_raw[idx_lo:idx_hi], 0.0)
-    pm_sub = np.maximum(pm_raw[idx_lo:idx_hi], 0.0)
-    sum_pf = float(np.sum(pf_sub))
-    sum_pm = float(np.sum(pm_sub))
-    if sum_pf <= 0.0 or sum_pm <= 0.0:
-        return 0.0
-    pf_norm = np.maximum(pf_sub / sum_pf, 1e-12)
-    pf_norm /= np.sum(pf_norm)
-    pm_norm = np.maximum(pm_sub / sum_pm, 1e-12)
-    pm_norm /= np.sum(pm_norm)
-
-    if baseline_ff is not None and math.isfinite(baseline_ff) and baseline_ff > 0.0:
-        f0 = float(np.clip(baseline_ff, 0.005, 0.55))
-        if is_gain:
-            phi_fet = float(np.clip((1.5 * f0) / (1.0 + 0.5 * f0), 1e-6, 1.0 - 1e-6))
-            phi_mat = float(np.clip(f0 / (1.0 + 0.5 * f0), 1e-6, 1.0 - 1e-6))
-        else:
-            denom_loss = max(1.0 - 0.5 * f0, 1e-6)
-            phi_fet = float(np.clip((0.5 * f0) / denom_loss, 1e-6, 1.0 - 1e-6))
-            phi_mat = float(np.clip(f0 / denom_loss, 1e-6, 1.0 - 1e-6))
-        q1 = np.maximum(phi_fet * pf_norm + (1.0 - phi_fet) * pm_norm, 1e-12)
-        q2 = np.maximum(phi_mat * pf_norm + (1.0 - phi_mat) * pm_norm, 1e-12)
-    else:
-        q1 = pf_norm
-        q2 = pm_norm
-
-    pos = h_sub > 0.0
-    return float(np.sum(h_sub[pos] * (np.log(q1[pos]) - np.log(q2[pos]))))
 
 
 def compute_band_fisher_weights(

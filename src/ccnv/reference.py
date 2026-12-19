@@ -216,6 +216,17 @@ def _compute_cohort_usable(
     )
 
 
+def _explicit_sexes(
+    entries: Sequence[SamplesheetEntry], n_samples: int
+) -> tuple[SexLabel | None, ...] | None:
+    if not entries or len(entries) != n_samples:
+        return None
+    return tuple(
+        "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
+        for e in entries
+    )
+
+
 def _apply_cohort_screening(
     cohort: Cohort,
     config: ReferenceConfig,
@@ -237,14 +248,7 @@ def _apply_cohort_screening(
         cohort_n_mask=cohort_n_mask,
         min_mappability=config.min_mappability,
     )
-    explicit_sexes: tuple[SexLabel | None, ...] | None = (
-        tuple(
-            "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
-            for e in config.entries
-        )
-        if config.entries and len(config.entries) == n_samples
-        else None
-    )
+    explicit_sexes = _explicit_sexes(config.entries, n_samples)
     screening = screen_cohort_samples(
         cohort,
         usable=cohort_usable,
@@ -730,14 +734,7 @@ def _resolve_sexes(
     """Resolve sample sex assignments, 2D outlier quarantine, and signal cutoff."""
     if not sex_contigs:
         return None, "none", None
-    explicit: tuple[SexLabel | None, ...] | None = (
-        tuple(
-            "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
-            for e in config.entries
-        )
-        if config.entries and len(config.entries) == cohort.counts.shape[1]
-        else None
-    )
+    explicit = _explicit_sexes(config.entries, cohort.counts.shape[1])
     all_labeled = explicit is not None and all(x is not None for x in explicit)
     if signal is None:
         if all_labeled and explicit is not None:

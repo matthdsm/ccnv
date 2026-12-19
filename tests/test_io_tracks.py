@@ -25,7 +25,6 @@ from ccnv.features.covariates import mask_covariates, validate_min_mappability
 from ccnv.io.alignments import validate_alignment_inputs
 from ccnv.io.parquet import write_gc_track_parquet
 from ccnv.io.tracks import (
-    _bin_weighted_mean,
     _load_bundled_hg38_cytobands,
     counts_to_gc_arrays,
     load_cytobands_track,
@@ -136,25 +135,6 @@ class TestTracksIO(unittest.TestCase):
 
 
 class TestTrackLoadingAndMasking(unittest.TestCase):
-    def test_bin_weighted_mean_full_bin_vs_covered_len(self) -> None:
-        starts = np.array([0, 100, 200], dtype=np.int64)
-        ends = np.array([100, 200, 300], dtype=np.int64)
-        iv_s = np.array([0], dtype=np.int64)
-        iv_e = np.array([40], dtype=np.int64)
-        iv_v = np.array([0.5], dtype=np.float64)
-
-        map_mean = _bin_weighted_mean(
-            starts, ends, iv_s, iv_e, iv_v, full_bin_denominator=True
-        )
-        np.testing.assert_allclose(map_mean, [0.2, 0.0, 0.0], atol=1e-6)
-
-        gc_mean = _bin_weighted_mean(
-            starts, ends, iv_s, iv_e, iv_v, full_bin_denominator=False
-        )
-        self.assertAlmostEqual(float(gc_mean[0]), 0.5)
-        self.assertTrue(bool(np.isnan(gc_mean[1])))
-        self.assertTrue(bool(np.isnan(gc_mean[2])))
-
     def test_load_mappability_bigwig_and_chr_alias(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             bw_path = write_test_bigwig(

@@ -61,10 +61,10 @@ fn stage_bgzf_outputs<E>(
             ))
         })?;
     }
-    let idx_ext = if max_contig_len <= TBI_MAX_CONTIG_LEN {
-        ".tbi"
+    let (idx_ext, stale_ext) = if max_contig_len <= TBI_MAX_CONTIG_LEN {
+        (".tbi", ".csi")
     } else {
-        ".csi"
+        (".csi", ".tbi")
     };
     let mut idx_os = out_path.as_os_str().to_os_string();
     idx_os.push(idx_ext);
@@ -95,6 +95,9 @@ fn stage_bgzf_outputs<E>(
         ))
     })?;
     cleanup.disarm();
+    let mut stale_os = out_path.as_os_str().to_os_string();
+    stale_os.push(stale_ext);
+    let _ = std::fs::remove_file(PathBuf::from(stale_os));
     Ok(idx_path)
 }
 
@@ -707,7 +710,7 @@ mod tests {
 
     use super::{
         IndexPreset, IndexSink, MAX_CSI_DEPTH, OutputCleanupGuard, ParallelBgzfBatcher,
-        feed_chunk_lines, stage_bgzf_outputs, validate_max_contig_len,
+        TBI_MAX_CONTIG_LEN, feed_chunk_lines, stage_bgzf_outputs, validate_max_contig_len,
     };
 
     #[test]
@@ -854,6 +857,39 @@ mod tests {
         assert_eq!(ok_idx, idx_path);
         assert_eq!(fs::read(&out_path).unwrap(), b"new-bgzf");
         assert_eq!(fs::read(&idx_path).unwrap(), b"new-tbi");
+
+        let csi_path = base.join("existing.bed.gz.csi");
+        let ok_csi = stage_bgzf_outputs(
+            &out_path,
+            TBI_MAX_CONTIG_LEN + 1,
+            |m| m,
+            |m| m,
+            |mut tmp_file, tmp_idx| {
+                tmp_file.write_all(b"csi-bgzf").unwrap();
+                fs::write(tmp_idx, b"csi-idx").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_csi, csi_path);
+        assert!(csi_path.exists());
+        assert!(!idx_path.exists(), "stale .tbi should be removed");
+
+        let ok_tbi_again = stage_bgzf_outputs(
+            &out_path,
+            10_000,
+            |m| m,
+            |m| m,
+            |mut tmp_file, tmp_idx| {
+                tmp_file.write_all(b"tbi-bgzf").unwrap();
+                fs::write(tmp_idx, b"tbi-idx").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_tbi_again, idx_path);
+        assert!(idx_path.exists());
+        assert!(!csi_path.exists(), "stale .csi should be removed");
         let _ = fs::remove_dir_all(&base);
     }
 }

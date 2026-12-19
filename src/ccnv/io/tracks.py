@@ -108,83 +108,6 @@ def _ensure_uncompressed_file(
     return expanded
 
 
-def _bin_weighted_mean(
-    bin_starts: NDArray[np.int64],
-    bin_ends: NDArray[np.int64],
-    iv_starts: NDArray[np.int64],
-    iv_ends: NDArray[np.int64],
-    iv_values: NDArray[np.float64],
-    *,
-    full_bin_denominator: bool = False,
-) -> NDArray[np.float64]:
-    """Compute overlap-weighted mean track value for sorted non-overlapping bins."""
-    n_bins = bin_starts.size
-    default_val = 0.0 if full_bin_denominator else np.nan
-    result = np.full(n_bins, default_val, dtype=np.float64)
-    if n_bins == 0 or iv_starts.size == 0:
-        return result
-
-    valid = np.isfinite(iv_values) & (iv_ends > iv_starts)
-    if not np.any(valid):
-        return result
-    iv_s = iv_starts[valid]
-    iv_e = iv_ends[valid]
-    iv_v = iv_values[valid]
-
-    first_bin = np.searchsorted(bin_ends, iv_s, side="right")
-    last_bin = np.searchsorted(bin_starts, iv_e, side="left")
-    has_overlap = first_bin < last_bin
-    if not np.any(has_overlap):
-        return result
-
-    iv_s = iv_s[has_overlap]
-    iv_e = iv_e[has_overlap]
-    iv_v = iv_v[has_overlap]
-    first_bin = first_bin[has_overlap]
-    last_bin = last_bin[has_overlap]
-
-    weighted_sum = np.zeros(n_bins, dtype=np.float64)
-    covered_len = np.zeros(n_bins, dtype=np.float64)
-
-    single = (last_bin - first_bin) == 1
-    if np.any(single):
-        b_idx = first_bin[single]
-        ov = np.minimum(iv_e[single], bin_ends[b_idx]) - np.maximum(
-            iv_s[single], bin_starts[b_idx]
-        )
-        pos = ov > 0
-        if np.any(pos):
-            b_pos = b_idx[pos]
-            w_pos = ov[pos].astype(np.float64)
-            weighted_sum += np.bincount(
-                b_pos, weights=w_pos * iv_v[single][pos], minlength=n_bins
-            )
-            covered_len += np.bincount(b_pos, weights=w_pos, minlength=n_bins)
-
-    multi_indices = np.flatnonzero(~single)
-    for idx in multi_indices:
-        b0 = int(first_bin[idx])
-        b1 = int(last_bin[idx])
-        s = int(iv_s[idx])
-        e = int(iv_e[idx])
-        v = float(iv_v[idx])
-        b_slice = slice(b0, b1)
-        ov = np.minimum(e, bin_ends[b_slice]) - np.maximum(s, bin_starts[b_slice])
-        pos = ov > 0
-        if np.any(pos):
-            w = ov[pos].astype(np.float64)
-            weighted_sum[b_slice][pos] += w * v
-            covered_len[b_slice][pos] += w
-
-    has_cov = covered_len > 0
-    if full_bin_denominator:
-        bin_lengths = np.maximum(bin_ends - bin_starts, 1).astype(np.float64)
-        result[has_cov] = weighted_sum[has_cov] / bin_lengths[has_cov]
-    else:
-        result[has_cov] = weighted_sum[has_cov] / covered_len[has_cov]
-    return result
-
-
 def _extract_contig_grid(
     contigs: Sequence[str],
     starts: NDArray[np.int64],
@@ -901,27 +824,24 @@ def _matches_bundled_hg38_layout(
     return canonical_matches > 0
 
 
-def load_default_cytobands_track(
+def _resolve_bundled_hg38_contigs(
     contig_lengths: Mapping[str, int],
-    *,
     target_contigs: Iterable[str] | None = None,
-) -> tuple[Cytoband, ...] | None:
-    """Return bundled GRCh38 cytobands when canonical contigs match hg38 lengths."""
+) -> tuple[tuple[str, str], ...] | None:
+    """Resolve matching (sample_contig, hg38_contig) pairs for bundled GRCh38 tracks."""
     if isinstance(target_contigs, (str, bytes)):
         raise TypeError("target_contigs must be an iterable of contig names, not str")
     if not contig_lengths:
         return None
-
-    by_contig, hg38_lengths, hg38_lookup = _load_bundled_hg38_cytobands()
+    _, hg38_lengths, hg38_lookup = _load_bundled_hg38_cytobands()
     if not _matches_bundled_hg38_layout(contig_lengths, hg38_lengths, hg38_lookup):
         return None
-
     emit_names = (
         tuple(dict.fromkeys(target_contigs))
         if target_contigs is not None
         else tuple(contig_lengths.keys())
     )
-    bands: list[Cytoband] = []
+    pairs: list[tuple[str, str]] = []
     for sample_contig in emit_names:
         sample_len = contig_lengths.get(sample_contig, 0)
         if sample_len <= 0:
@@ -929,13 +849,28 @@ def load_default_cytobands_track(
         resolved = hg38_lookup.resolve(sample_contig)
         if resolved is None or hg38_lengths.get(resolved) != sample_len:
             continue
+        pairs.append((sample_contig, resolved))
+    return tuple(pairs)
+
+
+def load_default_cytobands_track(
+    contig_lengths: Mapping[str, int],
+    *,
+    target_contigs: Iterable[str] | None = None,
+) -> tuple[Cytoband, ...] | None:
+    """Return bundled GRCh38 cytobands when canonical contigs match hg38 lengths."""
+    pairs = _resolve_bundled_hg38_contigs(contig_lengths, target_contigs)
+    if pairs is None:
+        return None
+    by_contig, _, _ = _load_bundled_hg38_cytobands()
+    bands: list[Cytoband] = []
+    for sample_contig, resolved in pairs:
         for band in by_contig[resolved]:
             bands.append(
                 band
                 if band.contig == sample_contig
                 else replace(band, contig=sample_contig)
             )
-
     return tuple(
         sorted(bands, key=lambda b: (natural_sort_key(b.contig), b.start, b.end))
     )

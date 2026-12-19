@@ -20,7 +20,8 @@ from ccnv.models import (
 )
 from ccnv.report._common import (
     STREAM_CHUNK_ROWS,
-    bin_chunk_to_table,
+    _unpack_segment_batch,
+    _validate_segment_contigs,
     iter_contig_bin_chunks,
     max_bin_end,
     max_table_end,
@@ -298,22 +299,19 @@ def write_bins_vcf(
                     f"{int(chunk.ends[bad_i])}) on contig {chunk.contig!r}: "
                     "require 0 <= start < end"
                 )
-            tbl = bin_chunk_to_table(chunk)
             c_str = chunk.contig
-            starts = tbl.column("start").to_pylist()
-            ends = tbl.column("end").to_pylist()
-            ratios = tbl.column("ratio").to_pylist()
-            zscores = tbl.column("zscore").to_pylist()
-            weights = tbl.column("weight").to_pylist()
-            ref_sizes = tbl.column("reference_size").to_pylist()
-            masked_vals = tbl.column("masked").to_pylist()
+            n_rows = int(chunk.starts.size)
+            starts = chunk.starts.tolist()
+            ends = chunk.ends.tolist()
+            ratios = chunk.ratios.tolist()
+            zscores = chunk.zscores.tolist()
+            weights = chunk.weights.tolist()
+            ref_sizes = chunk.reference_sizes.tolist()
+            masked_vals = chunk.masked.tolist()
             branches: Iterable[str] = (
-                repeat(escape_vcf_info_str(chunk.branch) or ".", tbl.num_rows)
+                repeat(escape_vcf_info_str(chunk.branch) or ".", n_rows)
                 if isinstance(chunk.branch, str)
-                else (
-                    escape_vcf_info_str(str(b)) or "."
-                    for b in tbl.column("branch").to_pylist()
-                )
+                else (escape_vcf_info_str(str(b)) or "." for b in chunk.branch)
             )
             lines = [
                 f"{c_str}\t{int(s) + 1}\t{c_str}:{s}-{e}\tN\t<CNV>\t.\t"
@@ -352,61 +350,29 @@ def _format_segment_vcf_batch(
     is_prenatal: bool,
     include_iscn: bool,
 ) -> bytes:
-    contigs = batch.column("contig").to_pylist()
-    starts = batch.column("start").to_pylist()
-    ends = batch.column("end").to_pylist()
-    ratios = batch.column("ratio").to_pylist()
-    zscores = batch.column("zscore").to_pylist()
-    weights = batch.column("weight").to_pylist()
-    bin_counts = batch.column("bin_count").to_pylist()
-    calls = batch.column("call").to_pylist()
+    cols = _unpack_segment_batch(
+        batch,
+        include_weights=True,
+        include_iscn=include_iscn,
+        is_prenatal=is_prenatal,
+    )
     n = batch.num_rows
-    col_names = set(batch.column_names)
-    iscns = (
-        batch.column("iscn").to_pylist()
-        if include_iscn and "iscn" in col_names
-        else [None] * n
+    fmt_str = (
+        "LOG2R:ZSCORE:WEIGHT:BINS:EXP_LOG2R:IMPLIED_FF"
+        if is_prenatal
+        else "LOG2R:ZSCORE:WEIGHT:BINS"
     )
-    mosaic_fracs = (
-        batch.column("mosaic_fraction").to_pylist()
-        if "mosaic_fraction" in col_names
-        else [None] * n
-    )
-    mosaic_ci_lows = (
-        batch.column("mosaic_ci_low").to_pylist()
-        if "mosaic_ci_low" in col_names
-        else [None] * n
-    )
-    mosaic_ci_highs = (
-        batch.column("mosaic_ci_high").to_pylist()
-        if "mosaic_ci_high" in col_names
-        else [None] * n
-    )
-    if is_prenatal:
-        exp_ratios = batch.column("expected_ratio").to_pylist()
-        imp_ffs = batch.column("implied_ff").to_pylist()
-        discs = batch.column("discordant").to_pylist()
-        disc_reasons = batch.column("discordance_reason").to_pylist()
-        frag_srs = batch.column("frag_short_ratio").to_pylist()
-        frag_llrs = batch.column("frag_llr_size").to_pylist()
-        origins = batch.column("origin_call").to_pylist()
-        fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS:EXP_LOG2R:IMPLIED_FF"
-    else:
-        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = [
-            None
-        ] * n
-        fmt_str = "LOG2R:ZSCORE:WEIGHT:BINS"
 
     lines: list[str] = []
     for idx in range(n):
-        s_val = starts[idx]
-        e_val = ends[idx]
+        s_val = cols.starts[idx]
+        e_val = cols.ends[idx]
         if s_val is None or e_val is None or int(s_val) < 0 or int(e_val) <= int(s_val):
             raise ValueError(
                 f"Invalid VCF segment coordinates [{s_val}, {e_val}) on contig "
-                f"{contigs[idx]!r}: require 0 <= start < end"
+                f"{cols.contigs[idx]!r}: require 0 <= start < end"
             )
-        call = calls[idx]
+        call = cols.calls[idx]
         if call == "gain":
             svtype, alt, flt = "DUP", "<DUP>", "PASS"
         elif call == "loss":
@@ -415,11 +381,11 @@ def _format_segment_vcf_batch(
             svtype, alt, flt = "CNV", "<CNV>", "."
 
         info_tokens: list[str] = [f"END={int(e_val)}", f"SVTYPE={svtype}", "IMPRECISE"]
-        mfrac = mosaic_fracs[idx]
+        mfrac = cols.mosaic_fracs[idx]
         if mfrac is not None and math.isfinite(mfrac):
             info_tokens.append(f"MOSAIC_FRAC={_fmt_vcf_fixed4(mfrac)}")
-        mci_lo = mosaic_ci_lows[idx]
-        mci_hi = mosaic_ci_highs[idx]
+        mci_lo = cols.mosaic_ci_lows[idx]
+        mci_hi = cols.mosaic_ci_highs[idx]
         if (
             mci_lo is not None
             and mci_hi is not None
@@ -429,41 +395,41 @@ def _format_segment_vcf_batch(
             info_tokens.append(
                 f"MOSAIC_CI={_fmt_vcf_fixed4(mci_lo)},{_fmt_vcf_fixed4(mci_hi)}"
             )
-        iscn_val = iscns[idx]
+        iscn_val = cols.iscns[idx]
         if include_iscn and isinstance(iscn_val, str) and iscn_val:
             info_tokens.append(f"ISCN={escape_vcf_info_str(iscn_val)}")
         if is_prenatal:
-            if discs[idx]:
+            if cols.discs[idx]:
                 info_tokens.append("DISCORDANT")
-                dr = disc_reasons[idx]
+                dr = cols.disc_reasons[idx]
                 if isinstance(dr, str) and dr:
                     info_tokens.append(f"DISC_REASON={escape_vcf_info_str(dr)}")
-            fsr = frag_srs[idx]
+            fsr = cols.frag_srs[idx]
             if fsr is not None and math.isfinite(fsr):
                 info_tokens.append(f"FRAG_SHORT_R={_fmt_vcf_float(fsr, 6)}")
-            fllr = frag_llrs[idx]
+            fllr = cols.frag_llrs[idx]
             if fllr is not None and math.isfinite(fllr):
                 info_tokens.append(f"FRAG_LLR={_fmt_vcf_float(fllr, 6)}")
-            orig = origins[idx]
+            orig = cols.origins[idx]
             if isinstance(orig, str) and orig:
                 info_tokens.append(f"ORIGIN={escape_vcf_info_str(orig)}")
 
-        bc = bin_counts[idx]
+        bc = cols.bin_counts[idx]
         bc_str = "." if bc is None else str(bc)
         if is_prenatal:
             sample_str = (
-                f"{_fmt_vcf_float(ratios[idx])}:{_fmt_vcf_float(zscores[idx])}:"
-                f"{_fmt_vcf_float(weights[idx])}:{bc_str}:"
-                f"{_fmt_vcf_float(exp_ratios[idx])}:{_fmt_vcf_float(imp_ffs[idx])}"
+                f"{_fmt_vcf_float(cols.ratios[idx])}:{_fmt_vcf_float(cols.zscores[idx])}:"
+                f"{_fmt_vcf_float(cols.weights[idx])}:{bc_str}:"
+                f"{_fmt_vcf_float(cols.exp_ratios[idx])}:{_fmt_vcf_float(cols.imp_ffs[idx])}"
             )
         else:
             sample_str = (
-                f"{_fmt_vcf_float(ratios[idx])}:{_fmt_vcf_float(zscores[idx])}:"
-                f"{_fmt_vcf_float(weights[idx])}:{bc_str}"
+                f"{_fmt_vcf_float(cols.ratios[idx])}:{_fmt_vcf_float(cols.zscores[idx])}:"
+                f"{_fmt_vcf_float(cols.weights[idx])}:{bc_str}"
             )
 
         lines.append(
-            f"{contigs[idx]}\t{int(s_val) + 1}\t.\tN\t{alt}\t.\t{flt}\t"
+            f"{cols.contigs[idx]}\t{int(s_val) + 1}\t.\tN\t{alt}\t.\t{flt}\t"
             f"{';'.join(info_tokens)}\t{fmt_str}\t{sample_str}\n"
         )
     return "".join(lines).encode("utf-8")
@@ -483,11 +449,7 @@ def write_segments_vcf(
 ) -> Path:
     """Write segment-level calls and metrics to a compressed, indexed VCFv4.2."""
     _validate_vcf_sample_name(sample_name)
-    for seg in results:
-        validate_contig_name(seg.contig)
-    if segments_table is not None and "contig" in segments_table.column_names:
-        for raw_c in dict.fromkeys(segments_table.column("contig").to_pylist()):
-            validate_contig_name(raw_c if isinstance(raw_c, str) else "")
+    _validate_segment_contigs(results, segments_table)
 
     tbl_in = resolve_segments_table(
         results,

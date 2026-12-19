@@ -589,3 +589,33 @@ def build_sample_qc(
         result["effective_reads_kept"] = result["reads_kept"]
 
     return result
+
+
+def _metric_int(
+    mapping: Mapping[str, object],
+    key: str,
+    default: int = 0,
+    *,
+    fallback_key: str | None = None,
+) -> int:
+    val = mapping.get(key) if key in mapping else None
+    if val is None and fallback_key is not None:
+        val = mapping.get(fallback_key)
+    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
+        val, bool
+    ):
+        return int(val)
+    return default
+
+
+def _metric_float(
+    mapping: Mapping[str, object],
+    key: str,
+    default: float = 0.0,
+) -> float:
+    val = mapping.get(key, default)
+    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
+        val, bool
+    ):
+        return float(val)
+    return default

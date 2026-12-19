@@ -218,7 +218,7 @@ flowchart LR
     PR_CHRY --> PG_5K
     PR_CHRY --> PG_ANCH["prenatal_grid.resolve_chry_anchor_ff"]
     PG_ANCH --> PM_FUSE
-    PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
+    PR_CHRY --> N_DEV["prenatal.apply_lower_tail_deviance_floor"]
     R_PRD --> S_C["predict.segment_and_call"]
     S_C --> R_PCR["_common.partition_contig_runs"]
     R_PCR --> DOM_RUN["domain.iter_contig_runs"]

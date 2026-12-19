@@ -43,13 +43,15 @@ from ccnv.stats import (
     fit_poisson_covariate_trends,
     fit_prototype_graph,
     fit_whitened_pca,
-    mad_scale,
     partition_contiguous_superblocks,
     reconstruct_whitened_pca_expected,
     trimmed_row_variances,
 )
 from ccnv.stats.gonosome import summarize_prototype_donors
-from ccnv.stats.regression import ExogenousBasisParams
+from ccnv.stats.regression import (
+    ExogenousBasisParams,
+    _flag_excess_variance_outliers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,13 +120,13 @@ def _pre_pca_repeat_outlier_mask(
             where=cnt_v > 0,
         )
 
-    if not np.any(has_var):
-        return out
-    v_diff = var_trim[has_var] - v_shot[has_var]
-    v_ex = np.maximum(0.0, v_diff)
-    thresh = max(float(np.median(v_ex)) + mad_mult * mad_scale(v_diff), phi_floor)
-    flagged_u = np.zeros(u_count, dtype=np.bool_)
-    flagged_u[has_var] = v_ex > thresh
+    flagged_u = _flag_excess_variance_outliers(
+        var_trim,
+        v_shot,
+        has_var,
+        mad_mult=mad_mult,
+        phi_floor=phi_floor,
+    )
     n_flag = int(np.count_nonzero(flagged_u))
     if n_flag == 0 or (u_count - n_flag) < max(20, u_count // 2):
         return out

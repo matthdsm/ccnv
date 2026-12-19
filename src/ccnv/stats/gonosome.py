@@ -15,7 +15,7 @@ from scipy.spatial import KDTree
 from scipy.stats import binom, norm
 
 from ccnv.models.exceptions import InvalidInputError
-from ccnv.stats.regression import mad_scale
+from ccnv.stats.regression import _flag_excess_variance_outliers, mad_scale
 from ccnv.stats.superblocks import partition_contiguous_superblocks
 
 _TRIM_ROW_CHUNK_MAX: Final[int] = 32_768
@@ -549,19 +549,14 @@ def detect_dispersion_outlier_bins(
         )
 
     eval_mask = u_mask & has_var
-    if not bool(np.any(eval_mask)):
-        return np.zeros(u_count, dtype=np.bool_)
-    v_diff = np.where(
+    return _flag_excess_variance_outliers(
+        var_trim,
+        v_shot_arr,
         eval_mask,
-        var_trim / np.maximum(f_arr, 1e-12) - v_shot_arr,
-        0.0,
+        f_loco=f_arr,
+        mad_mult=mad_mult,
+        phi_floor=phi_floor,
     )
-    v_ex = np.maximum(0.0, v_diff)
-    threshold = max(
-        float(np.median(v_ex[eval_mask])) + mad_mult * mad_scale(v_diff[eval_mask]),
-        phi_floor,
-    )
-    return eval_mask & (v_ex > threshold)
 
 
 def estimate_branch_arm_sys_var(

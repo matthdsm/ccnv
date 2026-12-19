@@ -260,41 +260,14 @@ def _finite_or_zero(val: float | None) -> float:
     return f_val if np.isfinite(f_val) else 0.0
 
 
-def render_genome_plot(
-    path: Path,
+def _resolve_plot_contigs(
     bins: tuple[BinResult, ...],
     segments: tuple[SegmentResult, ...],
+    parsed_bands: tuple[Cytoband, ...],
+    parsed_genes: tuple[GeneInterval, ...],
     contig_lengths: dict[str, int],
-    *,
-    cytobands: Sequence[Cytoband] | None = None,
-    genes: Sequence[GeneInterval] | None = None,
-    z_threshold: float = 5.0,
-    ratio_threshold: float | None = None,
-    sample_name: str | None = None,
-    prenatal_result: FetalFractionResult | None = None,
-    max_plot_bins: int = DEFAULT_MAX_PLOT_BINS,
-    genome_build: str | None = None,
-) -> None:
-    """Write an interactive Plotly WebGL HTML viewer with M4-decimated typed buffers."""
-    parsed_bands: tuple[Cytoband, ...] = (
-        tuple(cytobands) if cytobands is not None else ()
-    )
-    parsed_genes: tuple[GeneInterval, ...] = tuple(genes) if genes is not None else ()
-    contig_ploidy_map = infer_contig_ploidies(bins, prenatal_result)
-    all_segment_ploidies = resolve_segment_ploidies(
-        segments,
-        bins,
-        prenatal_result,
-        contig_ploidy_map=contig_ploidy_map,
-    )
-    if parsed_bands and segments:
-        segments = annotate_segments_iscn(
-            segments,
-            parsed_bands,
-            genome_build=genome_build,
-            segment_ploidies=all_segment_ploidies,
-        )
-
+) -> tuple[tuple[str, ...], dict[str, int]]:
+    """Validate contig bounds and return naturally ordered contigs and index map."""
     raw_contigs: dict[str, None] = {}
     for result in bins:
         for contig in dict.fromkeys(result.contigs):
@@ -324,8 +297,19 @@ def render_genome_plot(
             key=natural_sort_key,
         )
     )
-    contig_to_idx = {c: i for i, c in enumerate(ordered)}
+    return ordered, {c: i for i, c in enumerate(ordered)}
 
+
+def _build_bin_buffers(
+    bins: tuple[BinResult, ...],
+    ordered: tuple[str, ...],
+    contig_to_idx: dict[str, int],
+    contig_lengths: dict[str, int],
+    *,
+    max_plot_bins: int,
+    z_threshold: float,
+) -> tuple[dict[str, str], int, int]:
+    """Pack valid bins into M4-decimated base64 typed arrays."""
     bin_c_list: list[NDArray[np.uint16]] = []
     bin_s_list: list[NDArray[np.uint32]] = []
     bin_e_list: list[NDArray[np.uint32]] = []
@@ -390,6 +374,27 @@ def render_genome_plot(
         r_arr = r_arr[keep].astype("<f4", copy=False)
         z_arr = z_arr[keep].astype("<f4", copy=False)
 
+    return (
+        {
+            "c": encode_b64(c_arr),
+            "s": encode_b64(s_arr),
+            "e": encode_b64(e_arr),
+            "r": encode_b64(r_arr),
+            "z": encode_b64(z_arr),
+        },
+        int(c_arr.size),
+        total_valid_bins,
+    )
+
+
+def _build_segment_payload(
+    segments: tuple[SegmentResult, ...],
+    all_segment_ploidies: Sequence[int],
+    contig_to_idx: dict[str, int],
+    *,
+    is_prenatal: bool,
+) -> tuple[dict[str, object], int]:
+    """Serialize segment rows and per-segment annotation arrays for the viewer payload."""
     seg_rows: list[list[object]] = []
     segment_calls: list[str | None] = []
     segment_cns: list[int | None] = []
@@ -423,7 +428,7 @@ def render_genome_plot(
             z_json,
             int(s.bin_count),
         ]
-        if prenatal_result is not None:
+        if is_prenatal:
             row.extend(
                 [
                     bool(s.discordant),
@@ -444,12 +449,25 @@ def render_genome_plot(
         segment_ploidies.append(int(seg_ploidy))
         segment_mosaic_fracs.append(_finite_or_none(s.mosaic_fraction, 4))
 
-    band_rows = [
-        [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]
-        for b in parsed_bands
-        if b.contig in contig_to_idx
-    ]
+    return (
+        {
+            "segments": seg_rows,
+            "segment_calls": segment_calls,
+            "segment_cns": segment_cns,
+            "segment_qvals": segment_qvals,
+            "segment_iscns": segment_iscns,
+            "segment_ploidies": segment_ploidies,
+            "segment_mosaic_fracs": segment_mosaic_fracs,
+        },
+        len(seg_rows),
+    )
 
+
+def _build_gene_payload(
+    parsed_genes: tuple[GeneInterval, ...],
+    contig_to_idx: dict[str, int],
+) -> tuple[dict[str, object], int]:
+    """Pack gene intervals into base64 typed arrays and newline-delimited labels."""
     gene_c_vals: list[int] = []
     gene_s_vals: list[int] = []
     gene_e_vals: list[int] = []
@@ -479,6 +497,126 @@ def render_genome_plot(
     gene_c_arr = np.asarray(gene_c_vals, dtype="<u2")
     gene_s_arr = np.asarray(gene_s_vals, dtype="<u4")
     gene_e_arr = np.asarray(gene_e_vals, dtype="<u4")
+    n_genes = int(gene_c_arr.size)
+    return (
+        {
+            "n": n_genes,
+            "c": encode_b64(gene_c_arr),
+            "s": encode_b64(gene_s_arr),
+            "e": encode_b64(gene_e_arr),
+            "st": "".join(gene_strands),
+            "names": "\n".join(gene_names),
+        },
+        n_genes,
+    )
+
+
+def _build_prenatal_payload(prenatal_result: FetalFractionResult) -> dict[str, object]:
+    """Serialize fetal fraction, twin, and SCA summaries for the viewer payload."""
+    raw_eff_ff = (
+        prenatal_result.effective_ff
+        if prenatal_result.effective_ff is not None
+        else prenatal_result.active_ff
+    )
+    twin_payload: dict[str, object] | None = None
+    if prenatal_result.twin is not None:
+        twin_payload = {
+            "call": prenatal_result.twin.call,
+            "fetal_sexes": list(prenatal_result.twin.fetal_sexes),
+            "is_twin": bool(prenatal_result.twin.is_twin),
+            "twin_probability": _finite_or_none(prenatal_result.twin.twin_probability),
+            "confidence": _finite_or_none(prenatal_result.twin.confidence),
+            "posteriors": {
+                str(k): _finite_or_zero(v)
+                for k, v in prenatal_result.twin.posteriors.items()
+            },
+            "male_ff": _finite_or_none(prenatal_result.twin.male_ff),
+            "female_ff": _finite_or_none(prenatal_result.twin.female_ff),
+        }
+    return {
+        "fetal_sex": prenatal_result.fetal_sex,
+        "gestation": prenatal_result.gestation,
+        "fetal_sexes": (
+            list(prenatal_result.fetal_sexes)
+            if prenatal_result.fetal_sexes is not None
+            else None
+        ),
+        "male_ff": _finite_or_none(prenatal_result.male_ff),
+        "female_ff": _finite_or_none(prenatal_result.female_ff),
+        "twin_confidence": _finite_or_none(prenatal_result.twin_confidence),
+        "twin": twin_payload,
+        "active_ff": _finite_or_none(prenatal_result.active_ff),
+        "effective_ff": _finite_or_none(raw_eff_ff, 6),
+        "active_ff_source": prenatal_result.active_ff_source,
+        "ffy": _finite_or_none(prenatal_result.ffy),
+        "ffx": _finite_or_none(prenatal_result.ffx),
+        "ffa": _finite_or_none(prenatal_result.ffa),
+        "ff_size": _finite_or_none(prenatal_result.ff_size),
+        "sca_call": prenatal_result.sca.call,
+        "is_aneuploid": bool(prenatal_result.sca.is_aneuploid),
+        "low_ff_warning": bool(prenatal_result.low_ff_warning),
+        "warnings": list(prenatal_result.warnings),
+    }
+
+
+def render_genome_plot(
+    path: Path,
+    bins: tuple[BinResult, ...],
+    segments: tuple[SegmentResult, ...],
+    contig_lengths: dict[str, int],
+    *,
+    cytobands: Sequence[Cytoband] | None = None,
+    genes: Sequence[GeneInterval] | None = None,
+    z_threshold: float = 5.0,
+    ratio_threshold: float | None = None,
+    sample_name: str | None = None,
+    prenatal_result: FetalFractionResult | None = None,
+    max_plot_bins: int = DEFAULT_MAX_PLOT_BINS,
+    genome_build: str | None = None,
+) -> None:
+    """Write an interactive Plotly WebGL HTML viewer with M4-decimated typed buffers."""
+    parsed_bands: tuple[Cytoband, ...] = (
+        tuple(cytobands) if cytobands is not None else ()
+    )
+    parsed_genes: tuple[GeneInterval, ...] = tuple(genes) if genes is not None else ()
+    contig_ploidy_map = infer_contig_ploidies(bins, prenatal_result)
+    all_segment_ploidies = resolve_segment_ploidies(
+        segments,
+        bins,
+        prenatal_result,
+        contig_ploidy_map=contig_ploidy_map,
+    )
+    if parsed_bands and segments:
+        segments = annotate_segments_iscn(
+            segments,
+            parsed_bands,
+            genome_build=genome_build,
+            segment_ploidies=all_segment_ploidies,
+        )
+
+    ordered, contig_to_idx = _resolve_plot_contigs(
+        bins, segments, parsed_bands, parsed_genes, contig_lengths
+    )
+    bins_payload, n_bins, total_valid_bins = _build_bin_buffers(
+        bins,
+        ordered,
+        contig_to_idx,
+        contig_lengths,
+        max_plot_bins=max_plot_bins,
+        z_threshold=z_threshold,
+    )
+    segment_payload, n_segments = _build_segment_payload(
+        segments,
+        all_segment_ploidies,
+        contig_to_idx,
+        is_prenatal=prenatal_result is not None,
+    )
+    band_rows = [
+        [contig_to_idx[b.contig], int(b.start), int(b.end), b.name, b.stain]
+        for b in parsed_bands
+        if b.contig in contig_to_idx
+    ]
+    gene_payload, n_genes = _build_gene_payload(parsed_genes, contig_to_idx)
 
     title = sample_name or path.stem.removesuffix("_plot")
     payload: dict[str, object] = {
@@ -488,80 +626,16 @@ def render_genome_plot(
         "contig_ploidy": [int(contig_ploidy_map.get(c, 2)) for c in ordered],
         "z_thresh": _finite_or_zero(z_threshold),
         "r_thresh": _finite_or_zero(ratio_threshold),
-        "n_bins": int(c_arr.size),
+        "n_bins": n_bins,
         "total_bins": total_valid_bins,
-        "bins": {
-            "c": encode_b64(c_arr),
-            "s": encode_b64(s_arr),
-            "e": encode_b64(e_arr),
-            "r": encode_b64(r_arr),
-            "z": encode_b64(z_arr),
-        },
-        "segments": seg_rows,
-        "segment_calls": segment_calls,
-        "segment_cns": segment_cns,
-        "segment_qvals": segment_qvals,
-        "segment_iscns": segment_iscns,
-        "segment_ploidies": segment_ploidies,
-        "segment_mosaic_fracs": segment_mosaic_fracs,
+        "bins": bins_payload,
+        **segment_payload,
         "genome_build": genome_build,
         "cytobands": band_rows,
-        "genes": {
-            "n": int(gene_c_arr.size),
-            "c": encode_b64(gene_c_arr),
-            "s": encode_b64(gene_s_arr),
-            "e": encode_b64(gene_e_arr),
-            "st": "".join(gene_strands),
-            "names": "\n".join(gene_names),
-        },
+        "genes": gene_payload,
     }
     if prenatal_result is not None:
-        raw_eff_ff = (
-            prenatal_result.effective_ff
-            if prenatal_result.effective_ff is not None
-            else prenatal_result.active_ff
-        )
-        twin_payload: dict[str, object] | None = None
-        if prenatal_result.twin is not None:
-            twin_payload = {
-                "call": prenatal_result.twin.call,
-                "fetal_sexes": list(prenatal_result.twin.fetal_sexes),
-                "is_twin": bool(prenatal_result.twin.is_twin),
-                "twin_probability": _finite_or_none(
-                    prenatal_result.twin.twin_probability
-                ),
-                "confidence": _finite_or_none(prenatal_result.twin.confidence),
-                "posteriors": {
-                    str(k): _finite_or_zero(v)
-                    for k, v in prenatal_result.twin.posteriors.items()
-                },
-                "male_ff": _finite_or_none(prenatal_result.twin.male_ff),
-                "female_ff": _finite_or_none(prenatal_result.twin.female_ff),
-            }
-        payload["prenatal"] = {
-            "fetal_sex": prenatal_result.fetal_sex,
-            "gestation": prenatal_result.gestation,
-            "fetal_sexes": (
-                list(prenatal_result.fetal_sexes)
-                if prenatal_result.fetal_sexes is not None
-                else None
-            ),
-            "male_ff": _finite_or_none(prenatal_result.male_ff),
-            "female_ff": _finite_or_none(prenatal_result.female_ff),
-            "twin_confidence": _finite_or_none(prenatal_result.twin_confidence),
-            "twin": twin_payload,
-            "active_ff": _finite_or_none(prenatal_result.active_ff),
-            "effective_ff": _finite_or_none(raw_eff_ff, 6),
-            "active_ff_source": prenatal_result.active_ff_source,
-            "ffy": _finite_or_none(prenatal_result.ffy),
-            "ffx": _finite_or_none(prenatal_result.ffx),
-            "ffa": _finite_or_none(prenatal_result.ffa),
-            "ff_size": _finite_or_none(prenatal_result.ff_size),
-            "sca_call": prenatal_result.sca.call,
-            "is_aneuploid": bool(prenatal_result.sca.is_aneuploid),
-            "low_ff_warning": bool(prenatal_result.low_ff_warning),
-            "warnings": list(prenatal_result.warnings),
-        }
+        payload["prenatal"] = _build_prenatal_payload(prenatal_result)
     payload_json = (
         json.dumps(payload, separators=(",", ":"), allow_nan=False)
         .replace("&", "\\u0026")
@@ -583,9 +657,9 @@ def render_genome_plot(
             "(%.1f KB, %d/%d bins, %d segments, %d cytobands, %d genes)",
             path,
             path.stat().st_size / 1024,
-            int(c_arr.size),
+            n_bins,
             total_valid_bins,
-            len(seg_rows),
+            n_segments,
             len(band_rows),
-            int(gene_c_arr.size),
+            n_genes,
         )

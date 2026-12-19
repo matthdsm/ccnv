@@ -633,8 +633,10 @@ class TestNormalization(unittest.TestCase):
         self.assertLess(float(res_hi.weights[0]), float(res_unit.weights[0]))
 
     def test_lower_tail_deviance_floor_preserves_biological_dispersion(self) -> None:
-        from ccnv.features.normalization import apply_lower_tail_deviance_floor
-        from ccnv.features.prenatal import normalize_prenatal_chry
+        from ccnv.features.prenatal import (
+            apply_lower_tail_deviance_floor,
+            normalize_prenatal_chry,
+        )
         from ccnv.models import (
             BRANCH_AUTOSOMAL,
             BRANCH_PRENATAL_FFY,
