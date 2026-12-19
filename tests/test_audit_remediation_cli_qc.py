@@ -93,6 +93,47 @@ class TestAuditRemediationCliQc(unittest.TestCase):
             self.assertEqual(res_fasta.exit_code, 0, res_fasta.output)
             self.assertEqual(run_mock.call_args.args[0].bin_size, 5000)
 
+            # Real CLI run captures resolved bin_size in QC JSON provenance.
+            import json
+
+            fa_prefix = root / "rf_real"
+            res_fasta_real = runner.invoke(
+                app,
+                ["reference", "--fasta", str(fasta), "--prefix", str(fa_prefix)],
+            )
+            self.assertEqual(res_fasta_real.exit_code, 0, res_fasta_real.output)
+            fa_qc = json.loads(
+                (root / "rf_real.ccnv.reference_qc.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(fa_qc["run"]["parameters"]["bin_size"], 5000)
+
+            cohort_prefix = root / "rc_real"
+            s_a = _write_sample(root / "sa.ccnv")
+            s_b = _write_sample(root / "sb.ccnv")
+            s_c = _write_sample(root / "sc.ccnv")
+            sheet3 = root / "sheet3.yaml"
+            sheet3.write_text(
+                "".join(f"- filepath: {p}\n" for p in (s_a, s_b, s_c)),
+                encoding="utf-8",
+            )
+            res_cohort_real = runner.invoke(
+                app,
+                [
+                    "reference",
+                    "-s",
+                    str(sheet3),
+                    "--min-cohort-size",
+                    "3",
+                    "--prefix",
+                    str(cohort_prefix),
+                ],
+            )
+            self.assertEqual(res_cohort_real.exit_code, 0, res_cohort_real.output)
+            cohort_qc = json.loads(
+                (root / "rc_real.ccnv.reference_qc.json").read_text(encoding="utf-8")
+            )
+            self.assertIsNone(cohort_qc["run"]["parameters"]["bin_size"])
+
     def test_config_and_cli_enforce_uint32_bin_size_and_pos_mask_repeats(self) -> None:
         too_big = MAX_SCHEMA_COORD + 1
         with self.assertRaises(ValueError):
@@ -247,6 +288,46 @@ class TestAuditRemediationCliQc(unittest.TestCase):
                     )
                 )
             self.assertFalse((root / "ref.ccnv").exists())
+
+    def test_metric_int_handles_large_int_without_overflow(self) -> None:
+        from ccnv.qc.sample import _metric_int
+
+        huge = 10**309
+        self.assertEqual(_metric_int({"n": huge}, "n"), huge)
+        self.assertEqual(_metric_int({"n": float("nan")}, "n", default=7), 7)
+        self.assertEqual(_metric_int({"n": float("inf")}, "n", default=7), 7)
+        self.assertEqual(_metric_int({"n": True}, "n", default=7), 7)
+        self.assertEqual(_metric_int({"n": 12.9}, "n"), 12)
+        self.assertEqual(
+            _metric_int({"old": 5}, "new", default=0, fallback_key="old"), 5
+        )
+
+    def test_run_reference_evaluates_qc_once_and_writes_provenance(self) -> None:
+        import json
+
+        from ccnv.qc.reference import run_reference_qc_on_table as real_qc
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            fasta = root / "ref.fa"
+            fasta.write_text(">chr1\n" + "ACGT" * 2500 + "\n", encoding="utf-8")
+            prefix = root / "flat_ref"
+            with patch(
+                "ccnv.reference.run_reference_qc_on_table", wraps=real_qc
+            ) as mock_qc:
+                run_reference(
+                    ReferenceConfig(
+                        fasta=fasta,
+                        bin_size=5000,
+                        prefix=prefix,
+                        qc_report=True,
+                    )
+                )
+            self.assertEqual(mock_qc.call_count, 1)
+            qc_json = json.loads(
+                (root / "flat_ref.ccnv.reference_qc.json").read_text(encoding="utf-8")
+            )
+            self.assertIn("reference_parquet", qc_json["run"]["outputs"])
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from ccnv.qc.reference import (
     compute_signal_contig_metrics,
     evaluate_autosomal_or_female_verdict,
     evaluate_male_verdict,
+    finalize_reference_qc_outputs,
     run_reference_qc_on_table,
     write_reference_qc_json,
 )
@@ -71,6 +72,7 @@ __all__ = [
     "empty_qc",
     "evaluate_autosomal_or_female_verdict",
     "evaluate_male_verdict",
+    "finalize_reference_qc_outputs",
     "resolve_run_metadata",
     "run_provenance_scope",
     "run_reference_qc_on_table",

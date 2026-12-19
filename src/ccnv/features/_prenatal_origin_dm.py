@@ -273,14 +273,16 @@ def _neutral_autosomal_motif_gc_strata(
         return None
 
     neutral_mask = np.zeros(gc_arr.size, dtype=np.bool_)
-    contig_runs: dict[str, tuple[int, int]] = {}
+    exact_runs: dict[str, tuple[int, int]] = {}
+    norm_runs: dict[str, tuple[int, int]] = {}
     if bin_contigs.size > 0:
         changes = np.flatnonzero(bin_contigs[1:] != bin_contigs[:-1]) + 1
         run_starts = np.concatenate(([0], changes))
         run_ends = np.concatenate((changes, [bin_contigs.size]))
         for rs, re_idx in zip(run_starts.tolist(), run_ends.tolist(), strict=True):
-            norm_name = normalize_chr(contig_names[int(bin_contigs[rs])])
-            contig_runs.setdefault(norm_name, (rs, re_idx))
+            raw_name = contig_names[int(bin_contigs[rs])]
+            exact_runs.setdefault(raw_name, (rs, re_idx))
+            norm_runs.setdefault(normalize_chr(raw_name), (rs, re_idx))
     finite_usable = usable & np.isfinite(gc_arr)
     for seg in segments:
         norm_seg = normalize_chr(seg.contig)
@@ -291,7 +293,9 @@ def _neutral_autosomal_motif_gc_strata(
         )
         if seg.call is not None or not is_auto:
             continue
-        bounds = contig_runs.get(norm_seg)
+        bounds = exact_runs.get(seg.contig)
+        if bounds is None:
+            bounds = norm_runs.get(norm_seg)
         if bounds is None:
             continue
         rs, re_idx = bounds

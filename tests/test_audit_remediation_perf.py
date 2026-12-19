@@ -94,7 +94,7 @@ class TestAuditRemediationPerf(unittest.TestCase):
         self.assertAlmostEqual(float(sig["unmasked_pct"]), 50.0)
         self.assertAlmostEqual(float(sig["usable_pct"]), 100.0)
 
-    def test_build_reference_table_skips_fasta_n_mask_when_gc_quantiles_present(
+    def test_build_reference_table_unions_fasta_n_mask_unless_same_source(
         self,
     ) -> None:
         n_bins = 20
@@ -106,9 +106,8 @@ class TestAuditRemediationPerf(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             gc_ccnv = root / "ref.gc.ccnv"
-            gc_bed = root / "ref.gc.bed"
             fasta = root / "ref.fa"
-            for p in (gc_ccnv, gc_bed, fasta):
+            for p in (gc_ccnv, fasta):
                 p.write_text("", encoding="utf-8")
             cohort = Cohort(
                 counts=counts,
@@ -120,24 +119,44 @@ class TestAuditRemediationPerf(unittest.TestCase):
                 paths=tuple(root / f"s{i}.ccnv" for i in range(n_samples)),
             )
 
-            def _fake_gc_ccnv(path: Path, *_args: object):
+            def _fake_gc_same(_path: Path, *_args: object):
                 gc = np.full(n_bins, 0.42, dtype=np.float64)
                 n_mask = np.zeros(n_bins, dtype=np.bool_)
                 gc_q = np.full((n_bins, M.NUM_GC_QUANTILES), 0.125, dtype=np.float32)
                 return gc, n_mask, gc_q
 
-            def _fake_gc_bed(path: Path, *_args: object):
-                gc = np.full(n_bins, 0.42, dtype=np.float64)
-                n_mask = np.zeros(n_bins, dtype=np.bool_)
-                return gc, n_mask, None
-
             with patch(
-                "ccnv.reference.load_gc_track", side_effect=_fake_gc_ccnv
-            ) as mock_gc:
+                "ccnv.reference.load_gc_track", side_effect=_fake_gc_same
+            ) as mock_same:
                 build_reference_table(
                     cohort,
                     M.ReferenceConfig(
-                        prefix=root / "out_ccnv",
+                        prefix=root / "out_same",
+                        bin_size=5_000,
+                        min_cohort_size=5,
+                        gc=fasta,
+                        fasta=fasta,
+                        qc_report=False,
+                    ),
+                )
+            self.assertEqual([c.args[0] for c in mock_same.call_args_list], [fasta])
+
+            def _fake_gc_distinct(path: Path, *_args: object):
+                gc = np.full(n_bins, 0.42, dtype=np.float64)
+                n_mask = np.zeros(n_bins, dtype=np.bool_)
+                if path == fasta:
+                    n_mask[0] = True
+                    return gc, n_mask, None
+                gc_q = np.full((n_bins, M.NUM_GC_QUANTILES), 0.125, dtype=np.float32)
+                return gc, n_mask, gc_q
+
+            with patch(
+                "ccnv.reference.load_gc_track", side_effect=_fake_gc_distinct
+            ) as mock_distinct:
+                tbl = build_reference_table(
+                    cohort,
+                    M.ReferenceConfig(
+                        prefix=root / "out_distinct",
                         bin_size=5_000,
                         min_cohort_size=5,
                         gc=gc_ccnv,
@@ -145,25 +164,10 @@ class TestAuditRemediationPerf(unittest.TestCase):
                         qc_report=False,
                     ),
                 )
-            self.assertEqual([c.args[0] for c in mock_gc.call_args_list], [gc_ccnv])
-
-            with patch(
-                "ccnv.reference.load_gc_track", side_effect=_fake_gc_bed
-            ) as mock_gc_bed:
-                build_reference_table(
-                    cohort,
-                    M.ReferenceConfig(
-                        prefix=root / "out_bed",
-                        bin_size=5_000,
-                        min_cohort_size=5,
-                        gc=gc_bed,
-                        fasta=fasta,
-                        qc_report=False,
-                    ),
-                )
             self.assertEqual(
-                [c.args[0] for c in mock_gc_bed.call_args_list], [gc_bed, fasta]
+                [c.args[0] for c in mock_distinct.call_args_list], [gc_ccnv, fasta]
             )
+            self.assertTrue(bool(tbl.column("masked").to_pylist()[0]))
 
     def test_normalize_branches_once_builds_and_releases_one_model_at_a_time(
         self,

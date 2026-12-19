@@ -132,9 +132,26 @@ fn read_contig_from_fai(fasta_path: &Path, rec: &fasta::fai::Record) -> io::Resu
     let pad = i64::try_from(line_width - line_bases)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "FAI line padding overflows i64"))?;
     let file = File::open(fasta_path)?;
+    let file_len = file.metadata()?.len();
+    if file_len
+        .checked_sub(rec.position())
+        .is_none_or(|rem| rec.length() > rem)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "FASTA file truncated relative to .fai record",
+        ));
+    }
     let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(rec.position()))?;
-    let mut seq = vec![0u8; seq_len];
+    let mut seq = Vec::new();
+    seq.try_reserve_exact(seq_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FAI contig length exceeds allocatable size",
+        )
+    })?;
+    seq.resize(seq_len, 0);
     let full_lines = seq_len / line_bases;
     let rem_bases = seq_len % line_bases;
     let mut pos = 0usize;
@@ -394,5 +411,28 @@ mod tests {
             let _ = std::fs::remove_file(&fa);
             let _ = std::fs::remove_file(&fai);
         }
+    }
+
+    #[test]
+    fn direct_fai_seek_rejects_u64_max_length_without_panicking() {
+        let dir = std::env::temp_dir();
+        let fa = dir.join(format!("ccnv_fai_overflow_{}.fa", std::process::id()));
+        let fai = dir.join(format!("ccnv_fai_overflow_{}.fa.fai", std::process::id()));
+        std::fs::write(&fa, b">chr1\nACGT\n").unwrap();
+        std::fs::write(&fai, b"chr1\t18446744073709551615\t6\t4\t5\n").unwrap();
+
+        let shared = BoundedIndexedFasta::open(&fa, &fai).unwrap();
+        shared.prepare_contig_tile_counts(&HashMap::from([(b"chr1".as_slice(), 1)]));
+        let err = match shared.acquire_contig_tile(b"chr1") {
+            Ok(_) => panic!("expected error for truncated FASTA / u64::MAX .fai length"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("truncated") || err.contains("allocatable"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_file(&fa);
+        let _ = std::fs::remove_file(&fai);
     }
 }

@@ -4,7 +4,7 @@ import json
 import logging
 import math
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -462,11 +462,15 @@ def reference(
     if samplesheet is not None and fasta is not None:
         _fail(ValueError("provide either --samplesheet or --fasta, not both"), 2)
 
+    effective_bin_size = (
+        DEFAULT_BIN_SIZE if (bin_size is None and fasta is not None) else bin_size
+    )
     with _cli_run_context(
         ctx,
         command="reference",
         prefix=prefix,
         loglevel=loglevel,
+        param_overrides={"bin_size": effective_bin_size},
     ):
         from ccnv.reference import run as run_reference
 
@@ -476,11 +480,7 @@ def reference(
                 autosomal_contigs=(
                     tuple(autosomal_contig) if autosomal_contig else None
                 ),
-                bin_size=(
-                    DEFAULT_BIN_SIZE
-                    if (bin_size is None and fasta is not None)
-                    else bin_size
-                ),
+                bin_size=effective_bin_size,
                 checksum=checksum,
                 cohort_qc_action=cohort_qc_action,
                 fasta=fasta,
@@ -848,10 +848,13 @@ def _cli_run_context(
     command: QCStage,
     prefix: Path,
     loglevel: LogLevel,
+    param_overrides: Mapping[str, object] | None = None,
 ) -> Iterator[None]:
     configure_logging(loglevel)
     started = perf_counter()
     params: dict[str, object] = dict(ctx.params)
+    if param_overrides:
+        params.update(param_overrides)
     if "prefix" in params:
         params["prefix"] = prefix
     try:

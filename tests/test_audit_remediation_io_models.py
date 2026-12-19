@@ -260,6 +260,24 @@ class TestBedGcAndCytobandsAndGenes(unittest.TestCase):
             self.assertTrue(bool(np.all(np.isnan(gc_bad))))
             self.assertTrue(bool(np.all(mask_bad)))
 
+    def test_streaming_bed_gc_exact_and_alias_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            starts = np.array([0], dtype=np.int64)
+            ends = np.array([100], dtype=np.int64)
+            for tag, content, expected in (
+                ("exact_first", "chr1\t0\t100\t0.2\n1\t0\t100\t0.8\n", 0.2),
+                ("alias_first", "1\t0\t100\t0.8\nchr1\t0\t100\t0.2\n", 0.2),
+                ("bare_beats_case", "CHR1\t0\t100\t0.8\n1\t0\t100\t0.3\n", 0.3),
+                ("case_then_bare", "1\t0\t100\t0.3\nCHR1\t0\t100\t0.8\n", 0.3),
+            ):
+                bed = root / f"{tag}.bed"
+                bed.write_text(content, encoding="utf-8")
+                gc, n_mask, _ = load_gc_track(bed, ["chr1"], starts, ends)
+                with self.subTest(tag=tag):
+                    self.assertFalse(bool(n_mask[0]))
+                    np.testing.assert_allclose(gc, [expected], atol=1e-6)
+
     def test_load_cytobands_bgz_bgzf_magic_and_track_contigs(self) -> None:
         payload = (
             b"track name=cyto\n"
@@ -375,6 +393,101 @@ class TestModelsValidationAndMetadata(unittest.TestCase):
         # Active slot with proto_id=99 is rejected with the active bad_pid.
         with self.assertRaisesRegex(SchemaError, r"proto_id 99 exceeds"):
             validate_reference_table(_make_ref([0.5, 0.5, 0.0, 0.0], pad_pids))
+
+    def test_external_proto_and_anchored_norm_ignore_zero_weight_padding(self) -> None:
+        from ccnv.features.normalization import (
+            AutosomalAnchorState,
+            BranchModel,
+            normalize_sample_branch,
+        )
+        from ccnv.models.exceptions import InvalidInputError
+        from ccnv.stats.gonosome import (
+            compute_external_kish_loco_inflation,
+            evaluate_external_prototype_baseline,
+        )
+
+        p_med = np.array([1.2], dtype=np.float64)
+        p_cnt = np.array([10], dtype=np.int64)
+        # Test both padding in trailing slot [0, 99, 0, 0] and leading slot [99, 0, 0, 0].
+        for pids_row, pw_row in (
+            ([0, 99, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            ([99, 0, 0, 0], [0.0, 1.0, 0.0, 0.0]),
+        ):
+            pids = np.array([pids_row], dtype=np.uint16)
+            pw = np.array([pw_row], dtype=np.float16)
+            base = evaluate_external_prototype_baseline(
+                p_med, pids, pw, proto_cnt_auto=p_cnt
+            )
+            f_inf, sup = compute_external_kish_loco_inflation(
+                p_cnt, pids, pw, return_support=True
+            )
+            np.testing.assert_allclose(base, [1.2], atol=1e-6)
+            self.assertEqual(sup.tolist(), [10])
+            self.assertGreaterEqual(float(f_inf[0]), 1.0)
+
+        # Active out-of-domain slot still raises InvalidInputError.
+        bad_pids = np.array([[0, 99, 0, 0]], dtype=np.uint16)
+        bad_pw = np.array([[0.5, 0.5, 0.0, 0.0]], dtype=np.float16)
+        with self.assertRaises(InvalidInputError):
+            evaluate_external_prototype_baseline(
+                p_med, bad_pids, bad_pw, proto_cnt_auto=p_cnt
+            )
+        with self.assertRaises(InvalidInputError):
+            compute_external_kish_loco_inflation(p_cnt, bad_pids, bad_pw)
+
+        # End-to-end anchored normalize_sample_branch succeeds with leading zero-weight 99.
+        n_bins = 4
+        sex_pids = np.tile(np.array([[99, 0, 0, 0]], dtype=np.uint16), (n_bins, 1))
+        sex_pw = np.tile(
+            np.array([[0.0, 1.0, 0.0, 0.0]], dtype=np.float16), (n_bins, 1)
+        )
+        model = BranchModel(
+            branch=BRANCH_FEMALE_SEX,
+            contigs=("chrX",) * n_bins,
+            starts=np.arange(n_bins, dtype=np.int64) * 5000,
+            ends=(np.arange(n_bins, dtype=np.int64) + 1) * 5000,
+            counts=np.full(n_bins, 100.0, dtype=np.float64),
+            masked=np.zeros(n_bins, dtype=np.bool_),
+            pca_mean=np.zeros(n_bins, dtype=np.float64),
+            pca_loadings=np.empty((0, n_bins), dtype=np.float32),
+            proto_ids=sex_pids,
+            proto_weights=sex_pw,
+            mean_distance=np.full(n_bins, 0.1, dtype=np.float32),
+            null_mean=np.zeros(n_bins, dtype=np.float64),
+            bio_dispersion=np.full(n_bins, 0.01, dtype=np.float64),
+            gc=np.full(n_bins, 0.45, dtype=np.float64),
+            mappability=np.ones(n_bins, dtype=np.float64),
+            bin_size=5000,
+        )
+        from ccnv.stats.regression import build_exogenous_covariate_basis
+
+        _, basis_params = build_exogenous_covariate_basis(
+            np.ones(n_bins, dtype=np.bool_),
+            bin_size=5000,
+            gc=np.full(n_bins, 0.45, dtype=np.float64),
+            mappability=np.ones(n_bins, dtype=np.float64),
+            return_params=True,
+        )
+        anchor = AutosomalAnchorState(
+            basis_params=basis_params,
+            intercept_auto=0.0,
+            beta_auto=np.empty(0, dtype=np.float64),
+            s_auto=1.0,
+            eta_scores_auto=np.empty(0, dtype=np.float64),
+            proto_med_auto=p_med,
+            proto_cnt_auto=p_cnt,
+            b_mode_auto=1.0,
+            hsm_shift_auto=0.0,
+            tau_sample_auto=1.0,
+        )
+        res = normalize_sample_branch(
+            np.full(n_bins, 100.0, dtype=np.float64),
+            np.ones(n_bins, dtype=np.float32),
+            model,
+            anchor=anchor,
+        )
+        self.assertTrue(bool(np.all(res.usable)))
+        self.assertTrue(bool(np.all(np.isfinite(res.ratios))))
 
     def test_decode_metadata_rejects_malformed_utf8_key_with_schema_error(self) -> None:
         with self.assertRaisesRegex(SchemaError, "invalid metadata key"):

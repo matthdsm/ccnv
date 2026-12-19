@@ -83,6 +83,7 @@ __all__ = [
     "compute_signal_contig_metrics",
     "evaluate_autosomal_or_female_verdict",
     "evaluate_male_verdict",
+    "finalize_reference_qc_outputs",
     "run_reference_qc_on_table",
     "write_reference_qc_json",
 ]
@@ -586,6 +587,56 @@ def _evaluate_cohort_screening(
     return screening_data, 0, None
 
 
+def finalize_reference_qc_outputs(
+    qc: ReferenceQCOutputs,
+    *,
+    prefix: Path | str | None = None,
+    stage: Literal["reference", "ref-qc"] = "reference",
+    write_json: bool = True,
+    emit_stderr: bool = True,
+    run: Mapping[str, object] | None = None,
+) -> ReferenceQCOutputs:
+    """Attach optional run provenance, write QC JSON, and emit stderr summary for a precomputed QC result."""
+    qc_data = dict(qc.data)
+    if run is not None:
+        qc_data["run"] = dict(run)
+
+    json_path: Path | None = (
+        qc_json_path(prefix, stage) if (prefix is not None and write_json) else None
+    )
+    if json_path is not None:
+        write_reference_qc_json(json_path, qc_data)
+
+    if emit_stderr:
+        branches_qc = qc_data.get("branches")
+        auto_qc = (
+            branches_qc.get("autosomal") if isinstance(branches_qc, Mapping) else None
+        )
+        mask_info = ""
+        if isinstance(auto_qc, Mapping) and "mask_pct" in auto_qc:
+            mask_info = f", {_metric_float(auto_qc, 'mask_pct'):.1f}% masked"
+        params = qc_data.get("parameters")
+        is_flat = bool(params.get("flat")) if isinstance(params, Mapping) else False
+        cohort = qc_data.get("cohort")
+        sample_count = (
+            _metric_int(cohort, "sample_count") if isinstance(cohort, Mapping) else 0
+        )
+        cohort_info = "flat FASTA" if is_flat else f"{sample_count} samples"
+        suffix = f" -> {json_path}" if json_path is not None else ""
+        summary_line = (
+            f"Reference QC: {qc.overall_verdict} ({cohort_info}{mask_info}){suffix}"
+        )
+        sys.stderr.write(f"{summary_line}\n")
+        sys.stderr.flush()
+
+    return ReferenceQCOutputs(
+        json_path=json_path,
+        overall_verdict=qc.overall_verdict,
+        worst_severity=qc.worst_severity,
+        data=qc_data,
+    )
+
+
 def run_reference_qc_on_table(
     table: pa.Table,
     prefix: Path | str | None = None,
@@ -833,10 +884,6 @@ def run_reference_qc_on_table(
     sample_count = ref_meta.sample_count
     mode = str(ref_meta.mode)
 
-    json_path: Path | None = (
-        qc_json_path(prefix, stage) if (prefix is not None and write_json) else None
-    )
-
     qc_data: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "overall_verdict": overall_verdict,
@@ -877,28 +924,17 @@ def run_reference_qc_on_table(
         qc_data["prenatal"] = prenatal_qc
     if reference_path is not None:
         qc_data["reference_path"] = str(reference_path)
-    if run is not None:
-        qc_data["run"] = dict(run)
 
-    if json_path is not None:
-        write_reference_qc_json(json_path, qc_data)
-
-    if emit_stderr:
-        auto_qc = branches_qc.get("autosomal")
-        mask_info = ""
-        if isinstance(auto_qc, Mapping) and "mask_pct" in auto_qc:
-            mask_info = f", {_metric_float(auto_qc, 'mask_pct'):.1f}% masked"
-        cohort_info = "flat FASTA" if is_flat else f"{sample_count} samples"
-        suffix = f" -> {json_path}" if json_path is not None else ""
-        summary_line = (
-            f"Reference QC: {overall_verdict} ({cohort_info}{mask_info}){suffix}"
-        )
-        sys.stderr.write(f"{summary_line}\n")
-        sys.stderr.flush()
-
-    return ReferenceQCOutputs(
-        json_path=json_path,
-        overall_verdict=overall_verdict,
-        worst_severity=worst,
-        data=qc_data,
+    return finalize_reference_qc_outputs(
+        ReferenceQCOutputs(
+            json_path=None,
+            overall_verdict=overall_verdict,
+            worst_severity=worst,
+            data=qc_data,
+        ),
+        prefix=prefix,
+        stage=stage,
+        write_json=write_json,
+        emit_stderr=emit_stderr,
+        run=run,
     )

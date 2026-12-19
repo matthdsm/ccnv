@@ -115,6 +115,64 @@ class TestAuditRemediationMathPrenatal(unittest.TestCase):
         )
         self.assertIsNotNone(res)
 
+    def test_motif_gc_strata_prefers_exact_contig_over_alias(self) -> None:
+        # Both "1" and "chr1" exist; "1" is called (excluded), "chr1" is neutral with distinct motifs.
+        n_per = 10
+        m_one = np.tile(
+            np.array([1000, 0, 0, 0, 0, 0, 0, 0], dtype=np.uint32), (n_per, 1)
+        )
+        m_chr1 = np.tile(
+            np.array([0, 0, 0, 0, 0, 0, 0, 1000], dtype=np.uint32), (n_per, 1)
+        )
+        motifs = np.vstack([m_one, m_chr1])
+        bufs = make_sample_buffers(
+            {"1": n_per * 5000, "chr1": n_per * 5000},
+            bin_size=5000,
+            counts=np.full(2 * n_per, 100, dtype=np.uint32),
+            motif_groups=motifs,
+        )
+        ps = BandPrefixSums.from_sample_table(bufs, channel="motif_groups")
+        assert ps is not None
+        seg_called = SegmentResult(
+            contig="1",
+            start=0,
+            end=n_per * 5000,
+            ratio=0.5,
+            zscore=5.0,
+            weight=1.0,
+            bin_count=n_per,
+            call="gain",
+        )
+        seg_neutral = SegmentResult(
+            contig="chr1",
+            start=0,
+            end=n_per * 5000,
+            ratio=0.0,
+            zscore=0.0,
+            weight=1.0,
+            bin_count=n_per,
+            call=None,
+        )
+        bin_gc = np.tile(np.linspace(0.30, 0.60, n_per, dtype=np.float64), 2)
+        global_p0 = np.full(8, 0.125, dtype=np.float64)
+        res = _neutral_autosomal_motif_gc_strata(
+            ps,
+            (seg_called, seg_neutral),
+            bin_gc,
+            bufs,
+            None,
+            global_p0,
+            n_strata=5,
+            min_reads=100.0,
+        )
+        self.assertIsNotNone(res)
+        assert res is not None
+        _, strata_p, _ = res
+        # Exact "chr1" puts all mass in motif channel 7, none in channel 0 ("1").
+        self.assertGreater(float(strata_p[0][7]), float(strata_p[0][0]))
+        self.assertGreater(float(np.mean([p[7] for p in strata_p])), 0.99)
+        self.assertLess(float(np.mean([p[0] for p in strata_p])), 0.01)
+
     def test_coarsen_weighted_handles_non_contiguous_destination_gaps(self) -> None:
         # Source contiguous [0,10), [10,20), [20,30); destination skips [10,20)
         src = (

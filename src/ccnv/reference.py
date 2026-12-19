@@ -63,7 +63,8 @@ from ccnv.models import (
     assemble_reference_table,
     parquet_path,
 )
-from ccnv.qc.reference import run_reference_qc_on_table
+from ccnv.models.results import ReferenceQCOutputs
+from ccnv.qc.reference import finalize_reference_qc_outputs, run_reference_qc_on_table
 from ccnv.qc.sample import (
     compute_stage_fingerprints,
     resolve_run_metadata,
@@ -116,6 +117,7 @@ def run(config: ReferenceConfig) -> Path:
     table = build_reference_table(_load_cohort(config), config)
     path = parquet_path(prefix)
     inputs_fp: dict[str, object] = {}
+    pre_qc: ReferenceQCOutputs | None = None
     if config.qc_report:
         try:
             inputs_fp, _ = compute_stage_fingerprints(
@@ -129,7 +131,7 @@ def run(config: ReferenceConfig) -> Path:
                 checksum=config.checksum,
                 threads=config.threads,
             )
-            run_reference_qc_on_table(
+            pre_qc = run_reference_qc_on_table(
                 table,
                 prefix=prefix,
                 reference_path=path,
@@ -158,7 +160,7 @@ def run(config: ReferenceConfig) -> Path:
         size_kb,
         table.num_rows,
     )
-    if config.qc_report:
+    if config.qc_report and pre_qc is not None:
         try:
             _, outputs_fp = compute_stage_fingerprints(
                 {},
@@ -166,18 +168,12 @@ def run(config: ReferenceConfig) -> Path:
                 checksum=config.checksum,
                 threads=config.threads,
             )
-            run_reference_qc_on_table(
-                table,
+            finalize_reference_qc_outputs(
+                pre_qc,
                 prefix=prefix,
-                reference_path=path,
+                stage="reference",
                 write_json=True,
                 emit_stderr=True,
-                stage="reference",
-                cohort_sample_names=(
-                    [entry.filepath.name for entry in config.entries]
-                    if config.entries
-                    else None
-                ),
                 run=resolve_run_metadata(
                     "reference",
                     config,
@@ -342,7 +338,8 @@ def build_reference_table(
             if (
                 config.gc is not None
                 and config.fasta is not None
-                and cohort_gc_q is None
+                and config.gc.expanduser().resolve()
+                != config.fasta.expanduser().resolve()
             ):
                 _, fasta_n_mask, _ = load_gc_track(
                     config.fasta, cohort.contigs, cohort.starts, cohort.ends

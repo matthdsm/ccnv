@@ -327,6 +327,20 @@ def summarize_prototype_donors(
     return med_2d, cnt_2d
 
 
+def _validate_external_proto_ids(
+    pids: NDArray[np.intp],
+    pw: NDArray[np.float64],
+    n_protos: int,
+) -> tuple[NDArray[np.bool_], NDArray[np.intp]]:
+    active = np.isfinite(pw) & (pw > 0.0)
+    in_domain = (pids >= 0) & (pids < n_protos)
+    if bool(np.any(active & (~in_domain))):
+        raise InvalidInputError(
+            f"target_proto_ids out of range for {n_protos} external prototypes"
+        )
+    return in_domain, np.where(in_domain, pids, 0)
+
+
 def evaluate_external_prototype_baseline(
     proto_med_auto: NDArray[np.floating],
     target_proto_ids: NDArray[np.uint16],
@@ -355,20 +369,16 @@ def evaluate_external_prototype_baseline(
             else np.nan
         )
         return np.full(u_count, fill, dtype=np.float64)
-    if bool(np.any(pids < 0)) or bool(np.any(pids >= p_med.size)):
-        raise InvalidInputError(
-            f"target_proto_ids out of range for {p_med.size} external prototypes"
-        )
-
-    p_est = p_med[pids]
-    valid_proto = np.isfinite(p_est) & (p_est > 0.0)
+    in_domain, safe_pids = _validate_external_proto_ids(pids, pw, p_med.size)
+    p_est = np.where(in_domain, p_med[safe_pids], np.nan)
+    valid_proto = in_domain & np.isfinite(p_est) & (p_est > 0.0)
     if proto_cnt_auto is not None:
         p_cnt = np.asarray(proto_cnt_auto, dtype=np.int64).ravel()
         if p_cnt.size != p_med.size:
             raise InvalidInputError(
                 f"proto_cnt_auto length {p_cnt.size} must match proto_med_auto length {p_med.size}"
             )
-        valid_proto &= p_cnt[pids] > 0
+        valid_proto &= p_cnt[safe_pids] > 0
 
     eff_w, w_sum, _ = _resolve_prototype_weights(pids, pw, valid_proto)
     has_est = w_sum > 0.0
@@ -429,12 +439,8 @@ def compute_external_kish_loco_inflation(
     if pids.size == 0 or p_cnt_arr.size == 0:
         f_def = np.full(u_count, 1.0 + 0.5 * np.pi, dtype=np.float64)
         return (f_def, np.zeros(u_count, dtype=np.int64)) if return_support else f_def
-    if bool(np.any(pids < 0)) or bool(np.any(pids >= p_cnt_arr.size)):
-        raise InvalidInputError(
-            f"target_proto_ids out of range for {p_cnt_arr.size} external prototypes"
-        )
-
-    p_cnt = np.maximum(p_cnt_arr[pids], 0)
+    in_domain, safe_pids = _validate_external_proto_ids(pids, pw, p_cnt_arr.size)
+    p_cnt = np.where(in_domain, np.maximum(p_cnt_arr[safe_pids], 0), 0)
     eff_w, w_sum, used_mask = _resolve_prototype_weights(pids, pw, p_cnt > 0)
     has_est = w_sum > 0.0
     support = np.sum(np.where(used_mask, p_cnt, 0), axis=1, dtype=np.int64)

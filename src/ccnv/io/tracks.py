@@ -36,6 +36,7 @@ from ccnv.models import (
     is_canonical_contig,
     iter_contig_runs,
     natural_sort_key,
+    normalize_chr,
     select_layout,
 )
 
@@ -501,11 +502,46 @@ def _load_bed_gc(
             specs, placements, strict=True
         )
     }
+    target_slices = {
+        cname: src_slice
+        for (cname, _), (_, src_slice, _) in zip(specs, placements, strict=True)
+    }
     lookup = ContigLookup.from_names(target_info.keys())
-    chrom_cache: dict[str, tuple[int, int] | None] = {}
+    chrom_cache: dict[str, tuple[str, bool, int, tuple[int, int]] | None] = {}
+    exact_seen: set[str] = set()
+    alias_acc: dict[str, tuple[int, str, NDArray[np.float64], NDArray[np.float64]]] = {}
     matched_any = False
     checked_header = False
     bin_len_f = float(bin_size)
+
+    def _add_interval(
+        wsum: NDArray[np.float64],
+        clen: NDArray[np.float64],
+        base: int,
+        cs: int,
+        ce: int,
+        val: float,
+    ) -> None:
+        b0, b1 = cs // bin_size, (ce - 1) // bin_size
+        if b0 == b1:
+            ov = float(ce - cs)
+            idx = base + b0
+            wsum[idx] += ov * val
+            clen[idx] += ov
+            return
+        ov0 = float((b0 + 1) * bin_size - cs)
+        i0 = base + b0
+        wsum[i0] += ov0 * val
+        clen[i0] += ov0
+        if b1 - b0 > 1:
+            mid = slice(i0 + 1, base + b1)
+            wsum[mid] += bin_len_f * val
+            clen[mid] += bin_len_f
+        ov1 = float(ce - b1 * bin_size)
+        i1 = base + b1
+        wsum[i1] += ov1 * val
+        clen[i1] += ov1
+
     is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
     open_fn = gzip.open if is_gz else open
     try:
@@ -538,50 +574,62 @@ def _load_bed_gc(
                     )
                 raw_chrom = parts[0]
                 if raw_chrom in chrom_cache:
-                    info = chrom_cache[raw_chrom]
+                    entry = chrom_cache[raw_chrom]
+                elif raw_chrom in target_info:
+                    entry = (raw_chrom, True, 0, target_info[raw_chrom])
+                    chrom_cache[raw_chrom] = entry
                 else:
-                    resolved_cname = lookup.resolve(raw_chrom)
-                    info = (
-                        target_info[resolved_cname]
-                        if resolved_cname is not None
-                        else None
-                    )
-                    chrom_cache[raw_chrom] = info
-                if info is None:
+                    rc = lookup.resolve(raw_chrom)
+                    if rc is None:
+                        entry = None
+                    else:
+                        nt = normalize_chr(rc)
+                        rk = (
+                            1
+                            if raw_chrom == nt
+                            else (2 if raw_chrom == f"chr{nt}" else 3)
+                        )
+                        entry = (rc, False, rk, target_info[rc])
+                    chrom_cache[raw_chrom] = entry
+                if entry is None:
                     continue
+                resolved_cname, is_exact, rank, (core_start, contig_len) = entry
                 matched_any = True
+                if is_exact:
+                    exact_seen.add(resolved_cname)
+                    alias_acc.pop(resolved_cname, None)
+                    target_w, target_c, base = weighted_sum, covered_len, core_start
+                else:
+                    if resolved_cname in exact_seen:
+                        continue
+                    prev = alias_acc.get(resolved_cname)
+                    if prev is None or rank < prev[0]:
+                        ts = target_slices[resolved_cname]
+                        span = ts.stop - ts.start
+                        a_w = np.zeros(span, dtype=np.float64)
+                        a_c = np.zeros(span, dtype=np.float64)
+                        alias_acc[resolved_cname] = (rank, raw_chrom, a_w, a_c)
+                    elif prev[1] != raw_chrom:
+                        continue
+                    else:
+                        a_w, a_c = prev[2], prev[3]
+                    target_w, target_c, base = a_w, a_c, 0
                 if not math.isfinite(gc_val) or e_val <= s_val:
                     continue
-                core_start, contig_len = info
                 clamped_s = max(s_val, 0)
                 clamped_e = min(e_val, contig_len)
                 if clamped_e <= clamped_s:
                     continue
-                b0 = clamped_s // bin_size
-                b1 = (clamped_e - 1) // bin_size
-                if b0 == b1:
-                    ov = float(clamped_e - clamped_s)
-                    idx = core_start + b0
-                    weighted_sum[idx] += ov * gc_val
-                    covered_len[idx] += ov
-                else:
-                    ov0 = float((b0 + 1) * bin_size - clamped_s)
-                    i0 = core_start + b0
-                    weighted_sum[i0] += ov0 * gc_val
-                    covered_len[i0] += ov0
-                    if b1 - b0 > 1:
-                        mid = slice(i0 + 1, core_start + b1)
-                        weighted_sum[mid] += bin_len_f * gc_val
-                        covered_len[mid] += bin_len_f
-                    ov1 = float(clamped_e - b1 * bin_size)
-                    i1 = core_start + b1
-                    weighted_sum[i1] += ov1 * gc_val
-                    covered_len[i1] += ov1
+                _add_interval(target_w, target_c, base, clamped_s, clamped_e, gc_val)
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as error:
         raise CovariateError(f"failed to read GC track {resolved}: {error}") from error
 
     if not matched_any:
         raise CovariateError(f"GC track {resolved} contains none of the target contigs")
+    for cname, (_, _, a_w, a_c) in alias_acc.items():
+        ts = target_slices[cname]
+        weighted_sum[ts] = a_w
+        covered_len[ts] = a_c
 
     core_vals = np.full(total_core, np.nan, dtype=np.float64)
     has_cov = covered_len > 0.0
