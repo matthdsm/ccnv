@@ -837,7 +837,9 @@ class TestPrenatalCalibrationAndGridRegressions(unittest.TestCase):
             (np.float32, np.float32),
         )
         np.testing.assert_allclose(reb_10k.kappa_frag, [1.5, 1.0], rtol=1e-6)
-        np.testing.assert_allclose(reb_75k.kappa_frag, [1.44, 1.6, 1.0], rtol=1e-6)
+        # Non-nested 5 kb -> 7.5 kb uses W_ji^2 variance propagation:
+        # bin 0: (1^2*10*1.2 + 0.5^2*30*1.6) / 25 = 0.96; bin 1: (0.5^2*30*1.6) / 15 = 0.80.
+        np.testing.assert_allclose(reb_75k.kappa_frag, [0.96, 0.80, 1.0], rtol=1e-6)
         self.assertIsNone(rebin_sample_buffers(base, 10_000).kappa_frag)
         self.assertIsNone(rebin_sample_buffers(base, 7_500).kappa_frag)
 

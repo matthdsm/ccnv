@@ -517,6 +517,61 @@ class TestDispersionFloorAndPrototypeDistanceInflation(unittest.TestCase):
             float(res_x.weights[10] / res_x.weights[0]), 1.0 / 20.0, places=5
         )
 
+    def test_gl16_mosaic_ci_is_asymmetric_near_boundary(self) -> None:
+        from ccnv.stats.mosaic import evaluate_germline_mosaic_nb_bf
+
+        _, m_hat, (ci_lo, ci_hi) = evaluate_germline_mosaic_nb_bf(
+            c_s=215.0,
+            lam_s=200.0,
+            sigma_s_sq=1.0 / (LN2_SQ * 200.0),
+            kappa_s=1.0,
+            baseline_ploidy=2,
+            is_gain=True,
+            min_mosaic_fraction=0.15,
+            max_mosaic_fraction=0.90,
+        )
+        self.assertGreaterEqual(ci_lo, 0.15)
+        self.assertLessEqual(ci_hi, 0.90)
+        self.assertLess(m_hat - ci_lo, ci_hi - m_hat)
+
+    def test_focal_high_amplitude_mosaic_beats_integer_without_discovery_penalty_veto(
+        self,
+    ) -> None:
+        # Construct a 2-bin event in a large genome where:
+        # bf_int > 2.0 (int_ok=True), m_bf > bf_int, and m_bf - penalty <= 2.0.
+        n_c1 = 40
+        n_bg = 200_000
+        bin_size = 50_000
+        s1 = np.arange(n_c1, dtype=np.int64) * bin_size
+        lam_bin = 300.0
+        w_bin = LN2_SQ * lam_bin
+        ratios_m = np.zeros(n_c1, dtype=np.float64)
+        counts_m = np.full(n_c1, lam_bin, dtype=np.float64)
+        ratios_m[18:20] = math.log2(1.275)
+        counts_m[18:20] = lam_bin * 1.275
+        bg_contigs = _neutral_background_contigs(
+            n_bg, bin_size=bin_size, w_bin=w_bin, lam_bin=lam_bin
+        )
+        mos_inp = ContigSegmentationInput(
+            starts=s1,
+            ends=s1 + bin_size,
+            ratios=ratios_m,
+            weights=np.full(n_c1, w_bin, dtype=np.float64),
+            contig_length=n_c1 * bin_size,
+            counts=counts_m,
+            expected=np.full(n_c1, lam_bin, dtype=np.float64),
+        )
+        segs = segment_and_score_genome(
+            {"chr1": mos_inp, **bg_contigs},
+            penalty=2.0,
+            mode="germline",
+            z_threshold=5.0,
+        )
+        hits = [s for s in segs if s.contig == "chr1" and s.call == "gain"]
+        self.assertEqual(len(hits), 1)
+        self.assertIsNone(hits[0].copy_number)
+        self.assertIsNotNone(hits[0].mosaic_fraction)
+
 
 if __name__ == "__main__":
     unittest.main()

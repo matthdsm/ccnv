@@ -233,6 +233,16 @@ def build_predict_qc_payload(
                     if prenatal_result.sca.ff_delta is not None
                     else None
                 ),
+                **(
+                    {
+                        "priors": {
+                            str(k): float(v)
+                            for k, v in prenatal_result.sca.priors.items()
+                        }
+                    }
+                    if prenatal_result.sca.priors is not None
+                    else {}
+                ),
             },
             "twin": twin_block,
             "low_ff_warning": bool(prenatal_result.low_ff_warning),

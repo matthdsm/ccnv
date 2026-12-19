@@ -9,7 +9,11 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
-from ccnv.features.binning import bin_intervals, rebin_counts
+from ccnv.features.binning import (
+    bin_intervals,
+    rebin_counts,
+    rebin_counts_squared_weights,
+)
 from ccnv.models import (
     BinCompatibilityError,
     InvalidInputError,
@@ -104,28 +108,49 @@ def _non_nested_count_coarsen(
 def _non_nested_mapq_coarsen(
     meta: SampleMetadata,
     mapq_sum: NDArray[np.uint32],
+    src_counts: NDArray[np.uint32] | NDArray[np.float64],
     dst_counts: NDArray[np.uint64] | NDArray[np.uint32] | NDArray[np.float64],
     target_bin_size: int,
 ) -> NDArray[np.uint64]:
-    raw_mapq = np.asarray(
-        _non_nested_count_coarsen(meta, mapq_sum, target_bin_size),
-        dtype=np.uint64,
-    )
-    if np.issubdtype(dst_counts.dtype, np.floating):
-        max_f64 = np.maximum(
-            np.nan_to_num(
-                np.asarray(dst_counts, dtype=np.float64),
-                nan=0.0,
-                posinf=float(np.iinfo(np.uint32).max),
-                neginf=0.0,
-            ),
-            0.0,
-        ) * float(_MAX_EFFECTIVE_MAPQ)
-        return np.floor(np.minimum(raw_mapq.astype(np.float64), max_f64)).astype(
-            np.uint64
+    if not meta.contig_order:
+        return np.empty(0, dtype=np.uint64)
+    mapq_parts: list[NDArray[np.float64]] = []
+    cnt_parts: list[NDArray[np.float64]] = []
+    off = 0
+    for name in meta.contig_order:
+        length = meta.contig_lengths[name]
+        s_src, e_src = bin_intervals(length, meta.bin_size)
+        s_dst, e_dst = bin_intervals(length, target_bin_size)
+        q_slice = mapq_sum[off : off + s_src.size]
+        c_slice = src_counts[off : off + s_src.size]
+        off += s_src.size
+        mapq_parts.append(
+            rebin_counts(s_src, e_src, q_slice, s_dst, e_dst, round_cumulative=False)
         )
-    max_mapq = np.asarray(dst_counts, dtype=np.uint64) * np.uint64(_MAX_EFFECTIVE_MAPQ)
-    return np.minimum(raw_mapq, max_mapq)
+        cnt_parts.append(
+            rebin_counts(s_src, e_src, c_slice, s_dst, e_dst, round_cumulative=False)
+        )
+    raw_mapq_f = np.concatenate(mapq_parts)
+    raw_cnt_f = np.concatenate(cnt_parts)
+    mean_q = np.where(
+        raw_cnt_f > 0.0,
+        np.clip(
+            raw_mapq_f / np.maximum(raw_cnt_f, 1e-12), 0.0, float(_MAX_EFFECTIVE_MAPQ)
+        ),
+        0.0,
+    )
+    dst_f = np.maximum(
+        np.nan_to_num(
+            np.asarray(dst_counts, dtype=np.float64),
+            nan=0.0,
+            posinf=float(np.iinfo(np.uint32).max),
+            neginf=0.0,
+        ),
+        0.0,
+    )
+    max_f = dst_f * float(_MAX_EFFECTIVE_MAPQ)
+    alloc = np.minimum(np.rint(mean_q * dst_f), np.floor(max_f))
+    return np.maximum(alloc, 0.0).astype(np.uint64)
 
 
 def _coarsen_moment_channels(
@@ -208,7 +233,7 @@ def _coarsen_moment_channels(
         )
     dst_counts = _non_nested_count_coarsen(meta, count, target_bin_size)
     dst_mapq = (
-        _non_nested_mapq_coarsen(meta, mapq_sum, dst_counts, target_bin_size)
+        _non_nested_mapq_coarsen(meta, mapq_sum, count, dst_counts, target_bin_size)
         if mapq_sum is not None
         else None
     )
@@ -317,7 +342,9 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
     )
     non_nested_mapq = (
         _saturate_u32(
-            _non_nested_mapq_coarsen(meta, bufs.mapq_sum, dst_counts, target_bin_size)
+            _non_nested_mapq_coarsen(
+                meta, bufs.mapq_sum, bufs.count, dst_counts, target_bin_size
+            )
         )
         if bufs.mapq_sum is not None
         else None
@@ -340,7 +367,9 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
             k_f = np.asarray(k_slice, dtype=np.float64)
             c_p = np.where(np.isfinite(c_f) & (c_f > 0.0), c_f, 0.0)
             k_p = np.where(np.isfinite(k_f) & (k_f > 0.0), k_f, 1.0)
-            num_k_parts.append(rebin_counts(s_src, e_src, c_p * k_p, s_dst, e_dst))
+            num_k_parts.append(
+                rebin_counts_squared_weights(s_src, e_src, c_p * k_p, s_dst, e_dst)
+            )
             den_k_parts.append(rebin_counts(s_src, e_src, c_p, s_dst, e_dst))
         num_all = np.concatenate(num_k_parts)
         den_all = np.concatenate(den_k_parts)

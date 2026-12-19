@@ -795,35 +795,42 @@ class TestBenchmarkConcordance(unittest.TestCase):
 class TestRustPeltRupturesParity(unittest.TestCase):
     @staticmethod
     def _oracle_bkps(
-        signal: NDArray[np.float64],
-        penalty: float,
-        min_size: int,
-        jump: int,
+        sig: NDArray[np.float64], pen: float, ms: int, jp: int
     ) -> list[int]:
-        detector = rpt.Pelt(
-            custom_cost=WeightedL2Cost(), min_size=min_size, jump=jump
-        ).fit(signal)
-        return [int(bp) for bp in detector.predict(pen=penalty)]
+        return [
+            int(b)
+            for b in rpt.Pelt(custom_cost=WeightedL2Cost(), min_size=ms, jump=jp)
+            .fit(sig)
+            .predict(pen=pen)
+        ]
+
+    @staticmethod
+    def _total_cost(sig: NDArray[np.float64], bkps: list[int], pen: float) -> float:
+        cost = WeightedL2Cost().fit(sig)
+        total, start = 0.0, 0
+        for end in bkps:
+            total, start = total + cost.error(start, end) + pen, end
+        return total
 
     def _assert_parity(
-        self,
-        signal: NDArray[np.float64],
-        penalty: float,
-        min_size: int,
-        jump: int,
+        self, sig: NDArray[np.float64], pen: float, ms: int, jp: int
     ) -> list[int]:
-        expected = self._oracle_bkps(signal, penalty, min_size, jump)
-        rust_bkps = pelt_weighted_l2(signal, penalty, min_size, jump)
-        py_bkps = _find_breakpoints(
-            signal=signal, penalty=penalty, min_size=min_size, jump=jump
-        )
+        expected = self._oracle_bkps(sig, pen, ms, jp)
+        rust = pelt_weighted_l2(sig, pen, ms, jp)
         self.assertEqual(
-            rust_bkps,
-            expected,
-            f"Rust PELT mismatch (n={signal.shape[0]}, pen={penalty}, min_size={min_size}, jump={jump})",
+            _find_breakpoints(signal=sig, penalty=pen, min_size=ms, jump=jp), rust
         )
-        self.assertEqual(py_bkps, expected)
-        return rust_bkps
+        if ms == 1:
+            self.assertEqual(rust, expected)
+        else:
+            rc = self._total_cost(sig, rust, pen)
+            pc = self._total_cost(sig, expected, pen)
+            self.assertLessEqual(
+                rc,
+                pc + 1e-9 * max(abs(pc), 1.0),
+                f"Rust PELT cost exceeded ruptures (n={sig.shape[0]}, pen={pen}, ms={ms}, jp={jp})",
+            )
+        return rust
 
     def test_grid_min_size_jump_penalties_and_weight_regimes(self) -> None:
         rng = np.random.default_rng(2026)

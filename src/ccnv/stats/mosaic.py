@@ -20,7 +20,6 @@ QUAD_WEIGHTS_16: Final[NDArray[np.float64]] = np.asarray(_GL16_W, dtype=np.float
 QUAD_NODES_16.setflags(write=False)
 QUAD_WEIGHTS_16.setflags(write=False)
 
-_Z_95_HALF: Final[float] = 1.959963984540054
 _DIPLOID_FALLBACK_LOG2: Final[dict[int, float]] = {
     0: -4.5,
     1: -1.0,
@@ -39,6 +38,7 @@ __all__ = [
     "QUAD_WEIGHTS_16",
     "evaluate_germline_mosaic_nb_bf",
     "integrate_bounded_loglik_gl16",
+    "integrate_bounded_loglik_gl16_summary",
     "mosaic_multiplicity_log_penalty",
 ]
 
@@ -117,19 +117,41 @@ def _evaluate_integer_cn_bf(
     return baseline_ploidy, 0.0
 
 
-def integrate_bounded_loglik_gl16(
+def _gl16_posterior_quantiles(
+    nodes: NDArray[np.float64],
+    w_unnorm: NDArray[np.float64],
+    integral: float,
+    lo: float,
+    hi: float,
+    *,
+    q_lo: float = 0.025,
+    q_hi: float = 0.975,
+) -> tuple[float, float]:
+    """Interpolate exact equal-tailed posterior quantiles from normalized GL16 masses."""
+    p = w_unnorm / integral
+    cdf = np.cumsum(p) - 0.5 * p
+    nodes_ext = np.empty(nodes.size + 2, dtype=np.float64)
+    cdf_ext = np.empty(cdf.size + 2, dtype=np.float64)
+    nodes_ext[0], nodes_ext[1:-1], nodes_ext[-1] = lo, nodes, hi
+    cdf_ext[0], cdf_ext[1:-1], cdf_ext[-1] = 0.0, np.clip(cdf, 0.0, 1.0), 1.0
+    ci_lo, ci_hi = np.interp([q_lo, q_hi], cdf_ext, nodes_ext)
+    lo_out = float(min(max(ci_lo, lo), hi))
+    hi_out = float(min(max(ci_hi, lo_out), hi))
+    return lo_out, hi_out
+
+
+def integrate_bounded_loglik_gl16_summary(
     eval_loglik: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     lo: float,
     hi: float,
     *,
     mode_hint: float | None = None,
     peak_half_width: float | None = None,
-) -> tuple[float, float, float]:
-    """Marginalize a bounded log-likelihood over ``[lo, hi]`` with uniform prior via adaptive GL16.
+) -> tuple[float, float, float, float, float]:
+    """Marginalize a bounded log-likelihood over ``[lo, hi]`` via adaptive GL16.
 
-    Partitions ``[lo, hi]`` around ``mode_hint +/- peak_half_width`` into at most three
-    contiguous sub-intervals and applies 16-node Gauss-Legendre quadrature on each non-empty
-    sub-interval, returning ``(log_evidence, post_mean, post_var)``.
+    Returns ``(log_evidence, post_mean, post_var, ci_lo, ci_hi)`` using exact
+    cumulative quadrature weights for the 95% equal-tailed credible interval.
     """
     lo_f = float(lo)
     hi_f = float(hi)
@@ -184,14 +206,16 @@ def integrate_bounded_loglik_gl16(
 
     valid = np.isfinite(ll)
     if not bool(np.any(valid)):
-        return -math.inf, 0.5 * (lo_f + hi_f), 0.0
+        mid_f = 0.5 * (lo_f + hi_f)
+        return -math.inf, mid_f, 0.0, lo_f, hi_f
 
     max_ll = float(np.max(ll[valid]))
     unnorm = np.where(valid, np.exp(np.clip(ll - max_ll, -700.0, 0.0)), 0.0)
     w_unnorm = weights * unnorm
     integral = float(np.sum(w_unnorm))
     if not math.isfinite(integral) or integral <= 0.0:
-        return -math.inf, 0.5 * (lo_f + hi_f), 0.0
+        mid_f = 0.5 * (lo_f + hi_f)
+        return -math.inf, mid_f, 0.0, lo_f, hi_f
 
     log_evidence = max_ll + math.log(integral) - math.log(span)
     post_mean = float(np.sum(w_unnorm * nodes) / integral)
@@ -199,7 +223,32 @@ def integrate_bounded_loglik_gl16(
     post_var = max(
         0.0, float(np.sum(w_unnorm * np.square(nodes - post_mean)) / integral)
     )
-    return float(log_evidence), float(post_mean), float(post_var)
+    ci_lo, ci_hi = _gl16_posterior_quantiles(nodes, w_unnorm, integral, lo_f, hi_f)
+    return float(log_evidence), float(post_mean), float(post_var), ci_lo, ci_hi
+
+
+def integrate_bounded_loglik_gl16(
+    eval_loglik: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    lo: float,
+    hi: float,
+    *,
+    mode_hint: float | None = None,
+    peak_half_width: float | None = None,
+) -> tuple[float, float, float]:
+    """Marginalize a bounded log-likelihood over ``[lo, hi]`` with uniform prior via adaptive GL16.
+
+    Partitions ``[lo, hi]`` around ``mode_hint +/- peak_half_width`` into at most three
+    contiguous sub-intervals and applies 16-node Gauss-Legendre quadrature on each non-empty
+    sub-interval, returning ``(log_evidence, post_mean, post_var)``.
+    """
+    log_evidence, post_mean, post_var, _, _ = integrate_bounded_loglik_gl16_summary(
+        eval_loglik,
+        lo,
+        hi,
+        mode_hint=mode_hint,
+        peak_half_width=peak_half_width,
+    )
+    return log_evidence, post_mean, post_var
 
 
 def evaluate_germline_mosaic_nb_bf(
@@ -267,17 +316,18 @@ def evaluate_germline_mosaic_nb_bf(
         mu_m = lam_eff * np.maximum(0.01, 1.0 + sign * m_nodes * step)
         return _nb_loglik_ratio(c_eff, lam_eff, mu_m, nb_alpha)
 
-    log_bf_raw, post_mean, post_var = integrate_bounded_loglik_gl16(
-        _eval_ll,
-        m_lo,
-        m_hi,
-        mode_hint=m_star,
-        peak_half_width=max(8.0 * sig_m, 1e-6),
+    log_bf_raw, post_mean, _, ci_lo_raw, ci_hi_raw = (
+        integrate_bounded_loglik_gl16_summary(
+            _eval_ll,
+            m_lo,
+            m_hi,
+            mode_hint=m_star,
+            peak_half_width=max(8.0 * sig_m, 1e-6),
+        )
     )
     penalized_log_bf = log_bf_raw + prior_lo
-    post_sd = math.sqrt(max(post_var, 0.0))
-    ci_lo = round(min(max(post_mean - _Z_95_HALF * post_sd, m_lo), m_hi), 4)
-    ci_hi = round(min(max(post_mean + _Z_95_HALF * post_sd, m_lo), m_hi), 4)
+    ci_lo = round(min(max(ci_lo_raw, m_lo), m_hi), 4)
+    ci_hi = round(min(max(ci_hi_raw, ci_lo), m_hi), 4)
     return float(penalized_log_bf), float(post_mean), (ci_lo, ci_hi)
 
 

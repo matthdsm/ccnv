@@ -78,6 +78,7 @@ from ccnv.stats.prenatal_sca import (
     classify_twin_pregnancy,
     fuse_indirect_fetal_fraction,
     prepare_indirect_ff_channels,
+    resolve_sca_priors,
 )
 
 _REQUIRED_CHRY_REF_COLUMNS: Final[frozenset[str]] = frozenset(
@@ -86,19 +87,6 @@ _REQUIRED_CHRY_REF_COLUMNS: Final[frozenset[str]] = frozenset(
 _REQUIRED_REF_COLUMNS: Final[frozenset[str]] = _REQUIRED_CHRY_REF_COLUMNS | frozenset(
     ("pca_loadings", "null_mean")
 )
-_BASE_SCA_PRIORS: Final[dict[str, float]] = dict.fromkeys(
-    ("XX", "XY", "XO", "XXX", "XXY", "XYY"), 1e-6
-)
-_FEMALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {
-    "XX": 0.90,
-    "XO": 0.0499985,
-    "XXX": 0.0499985,
-}
-_MALE_SCA_PRIORS: Final = _BASE_SCA_PRIORS | {
-    "XY": 0.90,
-    "XXY": 0.0499985,
-    "XYY": 0.0499985,
-}
 
 __all__ = ["fit_prenatal_models", "normalize_prenatal_chry", "predict_prenatal"]
 
@@ -151,6 +139,10 @@ def _evaluate_sca_and_active_ff(
         else _sca_channels(fetal_sex, ffy_se, chrx_ratio, meta)
     )
     f_y = float(ffy) if (fetal_sex == "M" and ffy is not None) else 0.0
+    try:
+        sca_priors = resolve_sca_priors(fetal_sex)
+    except ValueError as err:
+        raise PredictError(f"invalid SCA prior configuration: {err}") from err
     cls_res = classify_sca_ray_4d(
         delta_x=delta_x,
         sigma_x=sigma_x,
@@ -165,7 +157,7 @@ def _evaluate_sca_and_active_ff(
         ffa_raw_se=max(float(meta.ffa_std), sigma_ffa),
         size_raw_se=max(float(meta.ff_size_std), sigma_size),
         chrx_dm_log_bf=chrx_dm_log_bf,
-        clinical_priors=_FEMALE_SCA_PRIORS if fetal_sex == "F" else _MALE_SCA_PRIORS,
+        clinical_priors=sca_priors,
     )
     mu_xf = float(meta.female_chrx_ratio_mean)
     std_xf = max(float(meta.female_chrx_ratio_std), 1e-4)
@@ -175,6 +167,7 @@ def _evaluate_sca_and_active_ff(
         confidence=float(np.clip(cls_res.posterior, 0.5, 1.0)),
         chrx_zscore=float((chrx_ratio - mu_xf) / std_xf),
         ff_delta=float(ffx - f_y) if fetal_sex == "M" else None,
+        priors=dict(sca_priors),
     )
     return sca, cls_res.active_ff, cls_res.active_ff_se, cls_res.active_ff_source
 
@@ -647,6 +640,7 @@ def predict_prenatal(
             call=sca_2d.call,
             is_aneuploid=sca_2d.is_aneuploid,
             confidence=sca_2d.confidence,
+            priors=sca_2d.priors,
         )
     low_ff_warning = bool(twin_cls.active_ff < min_ff_warning)
     warnings_list: list[str] = []
@@ -656,6 +650,12 @@ def predict_prenatal(
         )
     if sca_res.is_aneuploid:
         warnings_list.append(f"sex chromosome aneuploidy detected: {sca_res.call}")
+    if (
+        twin_cls.gestation == "twin"
+        and twin_cls.fetal_sexes == ("F", "M")
+        and sca_res.call in ("XXY", "DISCORDANT_MIXED")
+    ):
+        warnings_list.append("fm_twin_cotwin_sca_ambiguity")
     if not twins and twin_cls.twin.twin_probability > 0.80:
         warnings_list.append("suspected_twin_discordance")
 

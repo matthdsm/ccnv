@@ -982,8 +982,8 @@ class TestQCPredict(unittest.TestCase):
             self.assertIn("read_metrics", loaded)
             self.assertIn("cnv_summary", loaded)
             self.assertEqual(loaded["float_val"], 0.123457)
-            self.assertEqual(loaded["int_val"], 42)
-            self.assertTrue(loaded["bool_val"])
+        self.assertEqual(loaded["int_val"], 42)
+        self.assertTrue(loaded["bool_val"])
 
 
 if __name__ == "__main__":

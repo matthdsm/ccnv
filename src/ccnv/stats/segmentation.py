@@ -775,27 +775,30 @@ def segment_and_score_genome(
             m_obs = abs((2.0 ** min(max(seg.ratio, -20.0), 20.0)) - 1.0) * float(
                 neutral_cn
             )
-            mos_ok = (
+            mos_base_ok = (
                 mode == "germline"
                 and mosaic
                 and m_bf is not None
-                and (
-                    m_bf
-                    - mosaic_multiplicity_log_penalty(total_usable_bins, seg.n_usable)
-                )
-                > 2.0
                 and m_obs >= min_mosaic_fraction
                 and abs(seg.zscore) >= z_threshold
                 and passes_thresh
                 and (loss_dir or gain_dir)
             )
+            mos_discover_ok = mos_base_ok and (
+                (
+                    m_bf
+                    - mosaic_multiplicity_log_penalty(total_usable_bins, seg.n_usable)
+                )
+                > 2.0
+            )
+            mos_compete_ok = mos_base_ok and (m_bf > 2.0)
             if int_ok and (
-                not mos_ok or m_bf is None or (bf is not None and bf >= m_bf)
+                not mos_compete_ok or m_bf is None or (bf is not None and bf >= m_bf)
             ):
                 call = "loss" if concordant_loss else "gain"
                 final_cn = k_cand
                 final_bf = bf
-            elif mos_ok:
+            elif mos_discover_ok or (int_ok and mos_compete_ok):
                 call = "gain" if gain_dir else "loss"
                 final_bf = m_bf
                 final_mos_frac = seg.mosaic_fraction
