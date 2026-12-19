@@ -22,7 +22,7 @@ __all__ = ["ReferenceQCError", "run_reference_qc"]
 
 
 def run_reference_qc(config: ReferenceQCConfig) -> ReferenceQCOutputs:
-    """Validate and run reference QC against a reference Parquet file."""
+    """Audit a reference Parquet file, print a summary to stderr, and write ``<prefix>.ccnv.ref_qc.json``."""
     started_at, started = start_run_timer()
     expanded_ref = config.reference.expanduser()
     ref_path = expanded_ref.resolve()

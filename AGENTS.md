@@ -26,7 +26,7 @@ Five organism-agnostic stages (no fixed human chromosome layout):
 2. **`ref-gc`**: Pre-parse uncompressed reference FASTA into reusable Schema `3.0.0` GC track Parquet (`<prefix>.gc.ccnv`) and `<prefix>.ccnv.ref_gc_qc.json`.
 3. **`reference`**: Screen cohort anomalies, normalize depth (1 Mb DESeq2) and GC/mappability/fragmentomic covariates, fit SVHT PCA, Prototype Graph, Smyth EB + arm variance, and anchored sex branches (`--mode germline | prenatal`).
 4. **`ref-qc`**: Audit reference Parquet and emit `<prefix>.ccnv.ref_qc.json` with `PASS`, `WARN`, or `FAIL` verdict.
-5. **`predict`**: Autosomal-anchored normalization, MAPQ and prototype variance weighting, Rust PELT mBIC segmentation, BLUE Z-scores, constitutional integer + germline mosaic calling, BED/VCFv4.2/offline Plotly HTML reports, and `<prefix>.ccnv.predict_qc.json`.
+5. **`predict`**: Autosomal-anchored normalization, MAPQ and prototype variance weighting, Rust PELT variance-inflated BIC segmentation, BLUE Z-scores, constitutional integer + germline mosaic calling, BED/VCFv4.2/offline Plotly HTML reports, and `<prefix>.ccnv.predict_qc.json`.
 
 ### Module Layout
 

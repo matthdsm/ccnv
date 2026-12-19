@@ -371,7 +371,7 @@ def _sample_usable_from_bin_results(
 
 
 def run(config: PredictConfig) -> PredictionOutputs:
-    """Run prediction and write bin, segment, call, and optional plot artifacts."""
+    """Run prediction and write BED/VCF, optional HTML plot, and ``<prefix>.ccnv.predict_qc.json``."""
     started_at, started = start_run_timer()
     _validate_config(config)
     prefix = config.prefix.expanduser()

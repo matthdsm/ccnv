@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Final
 
 import numpy as np
 import pyarrow as pa
@@ -168,4 +169,4 @@ def run_reference_gc(config: ReferenceGCConfig) -> ReferenceGCOutputs:
     return ReferenceGCOutputs(gc_track=written_track, qc_json=written_qc)
 
 
-run = run_reference_gc
+run: Final = run_reference_gc

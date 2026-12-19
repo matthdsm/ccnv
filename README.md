@@ -137,8 +137,8 @@ pixi run format      # Format code with Ruff
 pixi run lint        # Lint code with Ruff
 pixi run test        # Run unit & contract test suite
 pixi run hooks       # Run pre-commit hooks with Prek
-pixi run docs-build  # Build documentation site with Astro Starlight
-pixi run docs-serve  # Serve documentation site locally
+pixi run -e docs docs-build  # Build documentation site with Astro Starlight
+pixi run -e docs docs-serve  # Serve documentation site locally
 ```
 
 All changes must be submitted via pull request and recorded in [CHANGELOG.md](CHANGELOG.md).

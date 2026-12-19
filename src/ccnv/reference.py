@@ -108,7 +108,7 @@ def _load_cohort(config: ReferenceConfig) -> Cohort:
 
 
 def run(config: ReferenceConfig) -> Path:
-    """Validate a cohort and write a versioned Schema v3.0.0 reference Parquet file."""
+    """Validate a cohort and write Schema v3.0.0 reference Parquet plus optional ``<prefix>.ccnv.reference_qc.json``."""
     started_at, started = start_run_timer()
     _validate_config(config)
     prefix = config.prefix.expanduser()

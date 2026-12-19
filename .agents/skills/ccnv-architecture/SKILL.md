@@ -15,13 +15,13 @@ description: Use when implementing, debugging, or refactoring ccnv pipeline stag
 | `ref-gc` | `src/ccnv/ref_gc.py` | FASTA -> `.gc.ccnv` + `ref_gc_qc.json` | Pre-parse GC counts (`gc_bases`, `valid_bases`, `gc_quantile_counts[8]`) for reuse/coarsening. |
 | `reference` | `src/ccnv/reference.py` | Samplesheet or FASTA -> ref `.ccnv` + `reference_qc.json` | Cohort anomaly screening, 1 Mb DESeq2 scaling, GC/map/frag GLM, SVHT PCA, Prototype Graph, EB + arm variance, anchored sex branches. |
 | `ref-qc` | `src/ccnv/ref_qc.py` | Ref `.ccnv` -> `ref_qc.json` + stderr verdict | Audit anchored sex donors, `branch_sys_var_log2`, repeat mask summary, prenatal stats (`PASS`/`WARN`/`FAIL`). |
-| `predict` | `src/ccnv/predict.py` | BAM/CRAM/`.ccnv` + ref -> BED/VCF/HTML + `predict_qc.json` | Autosomal-anchored normalization, MAPQ & prototype variance weights, Rust PELT mBIC, BLUE Z-scores, integer + mosaic calling. |
+| `predict` | `src/ccnv/predict.py` | BAM/CRAM/`.ccnv` + ref -> BED/VCF/HTML + `predict_qc.json` | Autosomal-anchored normalization, MAPQ & prototype variance weights, Rust PELT BIC, BLUE Z-scores, integer + mosaic calling. |
 
 ## Core Invariants
 
 - **Schema `3.0.0`** (clean break from `2.0.0`); all internal and BED coordinates are 0-based half-open.
 - Alignment-header contig names, order, lengths, and partial final bins are authoritative; readers reject incompatible versions, layouts, or bounds.
-- No fixed human chromosome layout; canonical chromosomes (1–22, X, Y in UCSC or plain spelling) selected unless `--all-contigs`.
+- No fixed human chromosome layout; canonical chromosomes (numbered autosomes >= 1 plus X and Y, in UCSC or plain spelling) selected unless `--all-contigs`.
 
 ## Detailed References
 

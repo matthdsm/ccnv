@@ -11,7 +11,7 @@ Top-level aliases ([`ccnv.run_extract`](https://github.com/matthdsm/ccnv/blob/ma
 
 ## 1. Architecture & Call-Graph DAGs
 
-The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero top-level circular imports across package layers and pipeline stages (only a function-scoped `from ccnv import __version__` lookup inside [`src/ccnv/qc/sample.py`](https://github.com/matthdsm/ccnv/blob/master/src/ccnv/qc/sample.py) reads package metadata lazily). The five diagrams below trace primary package flow edges (omitting shared/transitive utility edges to `ccnv.models`, `ccnv.io`, and `ccnv._core` in Section 1.1) down to stage-specific function call graphs.
+The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero top-level circular imports across package layers and pipeline stages (only a function-scoped `from ccnv import __version__` lookup inside [`src/ccnv/qc/sample.py`](https://github.com/matthdsm/ccnv/blob/master/src/ccnv/qc/sample.py) reads package metadata lazily). The five diagrams below trace primary package flow edges (omitting shared/transitive utility edges to `ccnv.models`, `ccnv.io`, `ccnv._core`, and `ccnv.qc` from `ccnv.cli` in Section 1.1) down to stage-specific function call graphs.
 
 ### 1.1 Package & Module Tier DAG
 
@@ -19,7 +19,8 @@ The `ccnv` codebase forms a strict directed acyclic graph (DAG) with zero top-le
 flowchart TB
     CLI["ccnv.cli (Typer commands)"] --> ORCH["Stage Orchestrators (extract, reference, ref_gc, ref_qc, predict)"]
     PKG["ccnv.__init__ (lazy aliases)"] --> ORCH
-    ORCH --> FEAT["ccnv.features (binning, rebinning, covariates, cohort, cohort_prenatal, cohort_qc, cnv_branches, normalization, sex, prenatal, prenatal_chrx, prenatal_grid, prenatal_origin, prenatal_train, fragmentomics)"]
+    ORCH --> FEAT["ccnv.features (binning, rebinning, covariates, cohort, cohort_prenatal, cohort_qc, cnv_branches, normalization, sex, prenatal, prenatal_chrx, prenatal_grid, prenatal_origin, _prenatal_lod, _prenatal_origin_dm, prenatal_train, fragmentomics)"]
+    ORCH --> STATS
     ORCH --> QC["ccnv.qc (sample, reference, predict)"]
     ORCH --> REP["ccnv.report (bed, vcf, iscn, html, _common)"]
     FEAT --> STATS["ccnv.stats (superblocks, regression, pca, neighbors, gonosome, mosaic, segmentation, prenatal_math, prenatal_sca, fragmentomics)"]
@@ -115,6 +116,7 @@ flowchart LR
     SB_TO --> SM_META["SampleMetadata.build_arrow_metadata"]
     TR_MAP["tracks.load_mappability_track"] --> C_BW["_core.scan_bigwig_means"]
     TR_GC["tracks.load_gc_track"] --> C_FGC["_core.scan_fasta_gc_counts"]
+    TR_GC --> C_BW
     TR_GC --> PQ_RG["parquet.read_gc_track_parquet"]
     TR_VFA["tracks.validate_uncompressed_fasta"] --> TR_UNC
     TR_FC["tracks.read_fasta_contigs"] --> TR_VFA
@@ -182,10 +184,13 @@ flowchart LR
     B_REF --> BF_ASM["buffers.assemble_reference_table"]
     R_REF --> PQ_WR["parquet.write_reference_parquet"]
     R_REF --> QC_R["qc.reference.run_reference_qc_on_table"]
+    R_REF --> QC_FIN["qc.reference.finalize_reference_qc_outputs"]
     R_REF --> QC_FP["qc.sample.compute_stage_fingerprints / qc.sample.resolve_run_metadata"]
     R_RQC["ref_qc.run_reference_qc"] --> PQ_RR["parquet.read_reference_parquet"]
     R_RQC --> QC_R
     R_RQC --> QC_FP
+    QC_R --> QC_FIN
+    QC_FIN --> QC_RW["qc.reference.write_reference_qc_json / qc.sample.write_qc_json"]
 ```
 
 ### 1.5 Single-Sample Prediction, Segmentation, Prenatal Origin & Reporting Call DAG
@@ -230,7 +235,9 @@ flowchart LR
     R_PRD --> SEG_KAP["segmentation.compute_autosomal_dyadic_kappas"]
     R_PRD --> PO_ANN["prenatal_origin.annotate_sample_prenatal_segments"]
     PO_ANN --> PO_LOD["prenatal_origin.annotate_prenatal_origin_and_lod"]
+    PO_ANN --> PO_DM["BandPrefixSums.from_sample_table / _prenatal_origin_dm._neutral_autosomal_marginal / _prenatal_origin_dm._neutral_autosomal_motif_gc_strata"]
     PO_LOD --> PO_5S["prenatal_origin.classify_segment_origin_5state"]
+    PO_LOD --> PO_LOD_MOD["_prenatal_lod._compute_prenatal_lod / _prenatal_lod._apply_chaotic_genome_guard"]
     PO_LOD --> PO_ANC
     PO_5S --> MOS_GL["mosaic.integrate_bounded_loglik_gl16_summary"]
     R_PRD --> TR_CYTO["tracks.load_cytobands_track / tracks.load_default_cytobands_track"]

@@ -20,8 +20,8 @@ description: Use when working on ccnv --mode prenatal, fetal fraction estimation
 | --- | --- | --- |
 | Metadata & Schema | `src/ccnv/models/prenatal_meta.py` | `ccnv.prenatal` codec (`ffa_*`, `ff_size_*`, `alpha_dm_*`, `p_*_motif_8`, `ff_frag_*`). |
 | Training & Grid | `src/ccnv/features/{cohort_prenatal,prenatal_grid,prenatal_train,prenatal_chrx}.py` | 5 kb `chrY` `FFY`, 100 kb `FFA`/`FFX`, EM fragment deconvolution, Fisher weighting, 35-feature `FF_size`, DM calibration. |
-| Math & SCA | `src/ccnv/stats/{prenatal_math,prenatal_sca}.py` | Fetal fraction estimators, Student-$`t_4`$ IRLS fusion, diagonal 4D Gaussian SCA rays, affine 16-node GL twins. |
-| Inference & Origin | `src/ccnv/features/{prenatal,prenatal_origin}.py` | `active_ff`, `chrY` MSY normalization, `LoD_FF`, 5-state origin calling, chaotic-genome guard. |
+| Math & SCA | `src/ccnv/stats/{prenatal_math,prenatal_sca}.py` | Fetal fraction estimators, Student-$`t_4`$ IRLS fusion, Cholesky-whitenable 4D Gaussian SCA rays, affine 16-node GL twins. |
+| Inference & Origin | `src/ccnv/features/{prenatal,prenatal_origin,_prenatal_lod,_prenatal_origin_dm}.py` | `active_ff`, `chrY` MSY normalization, `LoD_FF`, 5-state origin calling, chaotic-genome guard. |
 
 ## Detailed Reference
 

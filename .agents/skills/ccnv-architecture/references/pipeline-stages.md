@@ -9,7 +9,7 @@ Detailed behavior for all five `ccnv` stages (germline and shared core). For `--
 - Write canonical Schema `3.0.0` sample Parquet + deterministic QC metadata + `<prefix>.ccnv.extract_qc.json`.
 - Populate 9 coordinate-free per-bin columns: `count`, `paired_count`, `frag_len_sum`, `short_frag_count` ($`[80, 150]\text{ bp}`$), `endpoint_count`, `frag_gc_sum`, 24 fixed-edge piecewise-uniform fragment length bands `frag_bands`, capped primary-template MAPQ sum `mapq_sum` (`MAPQ=255 -> 60`, capped at `60`), and 8-channel 5' dinucleotide cleavage `motif_groups` (both mates + single-end reads at exact 5' cleavage bins, controlled via `collect_motifs`).
 - Metadata `ccnv.fragmentomics`: size landmarks, `ultra_hmw_fraction` over `(380, 600] bp` gating `WARN_HIGH_LEUKOCYTE_DNA` at `> 0.03`, 571-bin length histograms, and 256-element 5' 4-mer motif counts.
-- Canonical chromosomes only (1–22, X, Y in UCSC or plain spelling) unless `--all-contigs`; skip mitochondrial, ALT, decoy, random, unplaced, and EBV contigs.
+- Canonical chromosomes only (numbered autosomes >= 1 plus X and Y, in UCSC or plain spelling) unless `--all-contigs`; skip mitochondrial, ALT, decoy, random, unplaced, and EBV contigs.
 - `-t/--threads`: CPU budget for parallel tile streaming/decompression. Single-threaded streams sequentially without index; multi-threaded partitions contigs into 50 Mb tiles via `.bai`/`.csi`/`.crai` indexes.
 - Output follows header order. Sample QC tracks effective reads examined, kept, and filtered strictly on binned target contigs.
 
@@ -57,7 +57,7 @@ Detailed behavior for all five `ccnv` stages (germline and shared core). For `--
 - Apply prototype-distance tail variance inflation (`compute_prototype_distance_variance_inflation`): biological-only beyond `median + 3 MAD` on empirical cohorts; pre-`zscore` total variance on flat FASTA.
 - Synthesize depth-decomposed EB inverse-variance precision weights.
 - Pre-split contigs at masked gaps $`\gt 2\text{ Mb}`$ into euchromatic arm blocks.
-- Segment via compiled Rust PELT `ccnv._core.pelt_weighted_l2` with mBIC penalty.
+- Segment via compiled Rust PELT `ccnv._core.pelt_weighted_l2` with variance-inflated additive BIC penalty.
 - Score via multi-scale BLUE Z-scores incorporating `branch_sys_var_log2` (no `q <= 0.05` call gating).
 - **Constitutional integer CNV calls**: $`CN \in \lbrace 0, 1, 2, 3, 4+ \rbrace`$ (haploid `0, 2, 3, 4+` on `male_sex`/`chrY`).
 - **Germline continuous mosaic calls** (default-on): `--mosaic/--no-mosaic`, `--min-mosaic-fraction 0.15`, `copy_number = None` with `mosaic_fraction` + 95% `mosaic_ci`, decoupling genome-wide discovery multiplicity $`-\ln(\max(U / \max(n_u, 1), 1))`$ from unpenalized within-locus `bf >= m_bf` arbitration.

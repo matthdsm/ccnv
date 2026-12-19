@@ -245,7 +245,7 @@ def extract_sample_table(config: ExtractConfig) -> pa.Table:
 
 
 def run(config: ExtractConfig) -> None:
-    """Extract binned counts from one BAM/CRAM into canonical sample Parquet."""
+    """Extract binned counts from one BAM/CRAM into sample Parquet and ``<prefix>.ccnv.extract_qc.json``."""
     started_at, started = start_run_timer()
     prefix = config.prefix.expanduser()
     table = extract_sample_table(config)

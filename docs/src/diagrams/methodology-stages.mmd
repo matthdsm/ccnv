@@ -9,12 +9,10 @@
 %%metro grid: call_sec | 3,0
 
 graph LR
-    subgraph prep_sec [Binning, Scaling & Sex]
+    subgraph prep_sec [Binning & Sex]
         s1[S1. 9-Channel Binning]
-        s2[S2. DESeq2 & Poisson GC]
         s3[S3. Sex Inference]
-        s1 -->|core,prenatal| s2
-        s2 -->|core,prenatal| s3
+        s1 -->|core,prenatal| s3
     end
 
     subgraph pren_sec [Prenatal Calibration & Pre-Norm]
@@ -26,9 +24,11 @@ graph LR
     end
 
     subgraph ref_sec [Branch Modeling & Normalization]
+        s2[S2. DESeq2 & Poisson GC]
         s4[S4. SVHT PCA & Huber]
         s5[S5. Reference Clusters & EB]
         s6[S6 & S9.3 Norm & Weights (+ 5 kb chrY)]
+        s2 -->|core,prenatal| s4
         s4 -->|core,prenatal| s5
         s5 -->|core,prenatal| s6
     end
@@ -43,7 +43,7 @@ graph LR
         s7a -->|prenatal| s9b
     end
 
-    s3 -->|core| s4
+    s3 -->|core| s2
     s3 -->|prenatal| s8a
-    s9a -->|prenatal| s4
+    s9a -->|prenatal| s2
     s6 -->|core,prenatal| s7a
