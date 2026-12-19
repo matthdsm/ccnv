@@ -120,6 +120,7 @@ def write_outputs(
     genome_build: str | None = None,
 ) -> PredictionOutputs:
     """Write compressed BED evidence, optional VCFs, and an interactive HTML plot."""
+    prefix = prefix.expanduser()
     sample_name = prefix.name if prefix.name else "SAMPLE"
     if vcf:
         _validate_vcf_sample_name(sample_name)

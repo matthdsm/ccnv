@@ -292,6 +292,10 @@ class ExtractConfig:
     def __post_init__(self) -> None:
         """Validate extraction configuration invariants."""
         _require_pos_int(self.bin_size, "bin_size")
+        if self.bin_size > MAX_SCHEMA_COORD:
+            raise ValueError(
+                f"bin_size {self.bin_size} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
+            )
         _require_pos_int(self.threads, "threads")
         _require_bool(self.checksum, "checksum")
 
@@ -338,6 +342,10 @@ class ReferenceConfig:
         _require_pos_int(self.min_sex_group_size, "min_sex_group_size")
         if self.bin_size is not None:
             _require_pos_int(self.bin_size, "bin_size")
+            if self.bin_size > MAX_SCHEMA_COORD:
+                raise ValueError(
+                    f"bin_size {self.bin_size} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
+                )
         _require_pos_int(self.prenatal_bin_size, "prenatal_bin_size")
         if isinstance(self.seed, bool) or not isinstance(self.seed, int):
             raise TypeError("seed must be an integer")
@@ -440,7 +448,7 @@ class PredictConfig:
         """Validate prediction configuration invariants."""
         _require_pos_int(self.threads, "threads")
         _require_pos_int(self.min_reference_bins, "min_reference_bins")
-        _require_nonneg_int(self.mask_repeats, "mask_repeats")
+        _require_pos_int(self.mask_repeats, "mask_repeats")
         _require_nonneg_int(self.max_blacklist_gap, "max_blacklist_gap")
         if not (0.0 <= self.min_mappability <= 1.0):
             raise ValueError("min_mappability must be between 0.0 and 1.0")

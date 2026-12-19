@@ -247,8 +247,17 @@ def extract_sample_table(config: ExtractConfig) -> pa.Table:
 def run(config: ExtractConfig) -> None:
     """Extract binned counts from one BAM/CRAM into canonical sample Parquet."""
     started_at, started = start_run_timer()
+    prefix = config.prefix.expanduser()
     table = extract_sample_table(config)
-    output = parquet_path(config.prefix)
+    output = parquet_path(prefix)
+    try:
+        inputs_fp, _ = compute_stage_fingerprints(
+            {"alignment": config.alignment, "fasta": config.fasta},
+            checksum=config.checksum,
+            threads=config.threads,
+        )
+    except OSError as err:
+        raise ExtractError(f"failed to fingerprint extract inputs: {err}") from err
     logger.debug("writing sample parquet %s (%d bins)", output, table.num_rows)
     try:
         written = write_sample_parquet(table, output)
@@ -260,10 +269,10 @@ def run(config: ExtractConfig) -> None:
         output,
         size_kb,
     )
-    qc_path = qc_json_path(config.prefix, "extract")
+    qc_path = qc_json_path(prefix, "extract")
     try:
-        inputs_fp, outputs_fp = compute_stage_fingerprints(
-            {"alignment": config.alignment, "fasta": config.fasta},
+        _, outputs_fp = compute_stage_fingerprints(
+            {},
             {"sample_parquet": output},
             checksum=config.checksum,
             threads=config.threads,
@@ -272,7 +281,7 @@ def run(config: ExtractConfig) -> None:
             qc_path,
             build_extract_qc_payload(
                 table,
-                sample_name=config.prefix.name or "SAMPLE",
+                sample_name=prefix.name or "SAMPLE",
                 run=resolve_run_metadata(
                     "extract",
                     config,

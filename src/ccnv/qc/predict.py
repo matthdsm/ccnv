@@ -85,10 +85,10 @@ def build_predict_qc_payload(
             lambda_gc: float | None = (
                 float(np.median(finite_z**2) / 0.4549364231195728)
                 if finite_z.size > 0
-                else 1.0
+                else None
             )
         else:
-            lambda_gc = 1.0
+            lambda_gc = None
     else:
         total_bins = int(counts.size)
         usable_bins = int(np.count_nonzero(counts > 0))

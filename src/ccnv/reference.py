@@ -110,10 +110,40 @@ def run(config: ReferenceConfig) -> Path:
     """Validate a cohort and write a versioned Schema v3.0.0 reference Parquet file."""
     started_at, started = start_run_timer()
     _validate_config(config)
+    prefix = config.prefix.expanduser()
     if config.samplesheet_path is not None:
         config = replace(config, entries=load_samplesheet(config.samplesheet_path))
     table = build_reference_table(_load_cohort(config), config)
-    path = parquet_path(config.prefix)
+    path = parquet_path(prefix)
+    inputs_fp: dict[str, object] = {}
+    if config.qc_report:
+        try:
+            inputs_fp, _ = compute_stage_fingerprints(
+                {
+                    "samplesheet": config.samplesheet_path,
+                    "fasta": config.fasta,
+                    "gc": config.gc,
+                    "mappability": config.mappability,
+                },
+                cohort_paths=[entry.filepath for entry in config.entries],
+                checksum=config.checksum,
+                threads=config.threads,
+            )
+            run_reference_qc_on_table(
+                table,
+                prefix=prefix,
+                reference_path=path,
+                write_json=False,
+                emit_stderr=False,
+                stage="reference",
+                cohort_sample_names=(
+                    [entry.filepath.name for entry in config.entries]
+                    if config.entries
+                    else None
+                ),
+            )
+        except (ReferenceQCError, OSError) as err:
+            raise ReferenceError(str(err)) from err
     logger.debug("writing reference parquet %s (%d rows)", path, table.num_rows)
     try:
         written = write_reference_parquet(table, path)
@@ -130,21 +160,15 @@ def run(config: ReferenceConfig) -> Path:
     )
     if config.qc_report:
         try:
-            inputs_fp, outputs_fp = compute_stage_fingerprints(
-                {
-                    "samplesheet": config.samplesheet_path,
-                    "fasta": config.fasta,
-                    "gc": config.gc,
-                    "mappability": config.mappability,
-                },
+            _, outputs_fp = compute_stage_fingerprints(
+                {},
                 {"reference_parquet": path},
-                cohort_paths=[entry.filepath for entry in config.entries],
                 checksum=config.checksum,
                 threads=config.threads,
             )
             run_reference_qc_on_table(
                 table,
-                prefix=config.prefix,
+                prefix=prefix,
                 reference_path=path,
                 write_json=True,
                 emit_stderr=True,
@@ -611,6 +635,15 @@ def _validate_config(config: ReferenceConfig) -> None:
                 f"prenatal_bin_size ({config.prenatal_bin_size}) must be >= "
                 f"bin_size ({config.bin_size})"
             )
+    if config.samplesheet_path is not None and config.entries:
+        raise ReferenceError("provide either samplesheet_path or entries, not both")
+    if config.entries:
+        seen_paths: set[Path] = set()
+        for entry in config.entries:
+            resolved_entry = entry.filepath.expanduser().resolve()
+            if resolved_entry in seen_paths:
+                raise ReferenceError(f"duplicate sample entry path: {entry.filepath}")
+            seen_paths.add(resolved_entry)
     has_samples, has_fasta = (
         bool(config.entries or config.samplesheet_path),
         config.fasta is not None,

@@ -20,6 +20,7 @@ from ccnv.models.config import (
     DEFAULT_BIN_SIZE,
     DEFAULT_MIN_MAPPABILITY,
     DEFAULT_THREADS,
+    MAX_SCHEMA_COORD,
     AnalysisMode,
     CohortQcAction,
     ExtractConfig,
@@ -244,7 +245,7 @@ def extract(
         ),
     ] = None,
     bin_size: Annotated[
-        int, typer.Option(min=1, help="Target bin size in bases")
+        int, typer.Option(min=1, max=MAX_SCHEMA_COORD, help="Target bin size in bases")
     ] = DEFAULT_BIN_SIZE,
     fasta: FastaOption = None,
     min_mapq: Annotated[
@@ -362,8 +363,13 @@ def reference(
         ),
     ] = 100_000,
     bin_size: Annotated[
-        int, typer.Option(min=1, help="Target bin size in bases")
-    ] = DEFAULT_BIN_SIZE,
+        int | None,
+        typer.Option(
+            min=1,
+            max=MAX_SCHEMA_COORD,
+            help="Target bin size in bases (default: cohort native size, or 5000 for --fasta)",
+        ),
+    ] = None,
     all_contigs: Annotated[
         bool,
         typer.Option(
@@ -470,7 +476,11 @@ def reference(
                 autosomal_contigs=(
                     tuple(autosomal_contig) if autosomal_contig else None
                 ),
-                bin_size=bin_size,
+                bin_size=(
+                    DEFAULT_BIN_SIZE
+                    if (bin_size is None and fasta is not None)
+                    else bin_size
+                ),
                 checksum=checksum,
                 cohort_qc_action=cohort_qc_action,
                 fasta=fasta,
@@ -519,7 +529,9 @@ def ref_gc(
     bin_size: Annotated[
         int,
         typer.Option(
-            min=1, help="Base bin size in bases (coarsenable to integer multiples)"
+            min=1,
+            max=MAX_SCHEMA_COORD,
+            help="Base bin size in bases (coarsenable to integer multiples)",
         ),
     ] = DEFAULT_BIN_SIZE,
     all_contigs: Annotated[

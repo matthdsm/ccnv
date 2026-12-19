@@ -374,8 +374,15 @@ def run(config: PredictConfig) -> PredictionOutputs:
     """Run prediction and write bin, segment, call, and optional plot artifacts."""
     started_at, started = start_run_timer()
     _validate_config(config)
+    prefix = config.prefix.expanduser()
     if config.genes is not None and not config.plot:
         logger.warning("--genes is ignored when --no-plot is set")
+    if config.mode == "prenatal" and config.sex != "autosomal":
+        logger.warning("--sex is ignored in --mode prenatal")
+    if config.mode == "germline" and config.twins:
+        logger.warning("--twins is ignored in --mode germline")
+    if config.bins_vcf and not config.vcf:
+        logger.warning("--bins-vcf is ignored when --no-vcf is set")
     logger.debug("loading sample %s and reference %s", config.sample, config.reference)
     inputs = load_inputs(
         config.sample,
@@ -537,10 +544,36 @@ def run(config: PredictConfig) -> PredictionOutputs:
             prenatal_result, lod_metrics=lod_metrics, warnings=merged_warnings
         )
 
-    qc_json = qc_json_path(config.prefix, "predict")
+    qc_json = qc_json_path(prefix, "predict")
     try:
+        bundled_inputs: dict[str, tuple[str, str]] = {}
+        if config.cytobands is None and cytobands_track is not None:
+            bundled_inputs["cytobands"] = (
+                "ccnv.io",
+                BUNDLED_HG38_CYTOBANDS_RESOURCE,
+            )
+        if config.plot and config.genes is None and genes_track is not None:
+            bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
+        inputs_fp, _ = compute_stage_fingerprints(
+            {
+                "sample": config.sample,
+                "reference": config.reference,
+                "fasta": (
+                    config.fasta
+                    if config.sample.suffix.lower() in {".bam", ".cram"}
+                    else None
+                ),
+                "gc": config.gc,
+                "mappability": config.mappability,
+                "cytobands": config.cytobands,
+                "genes": config.genes if config.plot else None,
+            },
+            bundled_inputs=bundled_inputs,
+            checksum=config.checksum,
+            threads=config.threads,
+        )
         outputs = write_outputs(
-            prefix=config.prefix,
+            prefix=prefix,
             bins=bin_results,
             segments=segments,
             contig_lengths=inputs.contig_lengths,
@@ -557,28 +590,8 @@ def run(config: PredictConfig) -> PredictionOutputs:
             qc_json_path=qc_json,
             genome_build=genome_build,
         )
-        bundled_inputs: dict[str, tuple[str, str]] = {}
-        if config.cytobands is None and cytobands_track is not None:
-            bundled_inputs["cytobands"] = (
-                "ccnv.io",
-                BUNDLED_HG38_CYTOBANDS_RESOURCE,
-            )
-        if config.plot and config.genes is None and genes_track is not None:
-            bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
-        inputs_fp, outputs_fp = compute_stage_fingerprints(
-            {
-                "sample": config.sample,
-                "reference": config.reference,
-                "fasta": (
-                    config.fasta
-                    if config.sample.suffix.lower() in {".bam", ".cram"}
-                    else None
-                ),
-                "gc": config.gc,
-                "mappability": config.mappability,
-                "cytobands": config.cytobands,
-                "genes": config.genes if config.plot else None,
-            },
+        _, outputs_fp = compute_stage_fingerprints(
+            {},
             {
                 "bins_bed": outputs.bins_bed,
                 "segments_bed": outputs.segments_bed,
@@ -588,7 +601,6 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 "calls_vcf": outputs.calls_vcf,
                 "plot_html": outputs.plot_html,
             },
-            bundled_inputs=bundled_inputs,
             checksum=config.checksum,
             threads=config.threads,
         )
@@ -601,7 +613,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 prenatal_result=prenatal_result,
                 bin_results=bin_results,
                 sex=inputs.sex,
-                sample_name=config.prefix.name or "SAMPLE",
+                sample_name=prefix.name or "SAMPLE",
                 run=resolve_run_metadata(
                     "predict",
                     config,
@@ -615,7 +627,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
         return outputs
     except OSError as err:
         raise PredictError(
-            f"failed to write prediction outputs for {config.prefix}: {err}"
+            f"failed to write prediction outputs for {prefix}: {err}"
         ) from err
 
 
