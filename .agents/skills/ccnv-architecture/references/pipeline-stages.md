@@ -33,10 +33,10 @@ Detailed behavior for all five `ccnv` stages (germline and shared core). For `--
   - Controlled via `--cohort-qc-action exclude|warn|fail` (default `exclude`); writes anonymous `ccnv.model.cohort_qc` summary in Parquet + basename details in `reference_qc.json`.
 - Normalize depth via DESeq2 median-of-ratios size factors over 1 Mb super-blocks.
 - Optionally load GC (`--gc`) + mappability BigWig (`--mappability`) via `noodles`/`bigtools` to mask low-mappability/high-N bins (`--min-mappability`, default `0.5`) and remove per-sample multiplicative GC/mappability/fragmentomic bias via zero-inclusive `PoissonRegressor` (200 bp GC quantiles on grids $`\ge 25{,}000\text{ bp}`$, else quantile B-splines).
-- Fit deterministic PCA with Gavish-Donoho SVHT rank selection on variance-whitened residuals.
+- Run pre-PCA extreme repeat masking (`mad_mult = 8.0`, `phi_floor = 0.05` $`\log_2^2`$), then fit deterministic PCA with Gavish-Donoho SVHT rank selection on variance-whitened residuals.
 - Build global signal-space Prototype Graph ($`M \le 2{,}048`$) querying $`k=4`$ nearest prototypes with soft inverse-distance weights + LOCO donor evaluation.
 - Run 3-step `calibrate_prototype_dispersion`:
-  1. 1%-trimmed pre-EB repeat auto-masking at `phi_floor = 0.01` $`\log_2^2`$ tallied in `repeat_mask_summary`
+  1. 1%-trimmed pre-EB repeat auto-masking at `phi_floor = 0.01` $`\log_2^2`$ (summed with pre-PCA masked bins in `repeat_mask_summary`)
   2. Smyth EB `squeeze_var` `bio_dispersion`
   3. 16 Mb arm-scale systematic variance `branch_sys_var_log2`
 - Anchor `female_sex` and germline `male_sex` (`PAR1`/`PAR2`/`XTR` masked on human-scale `male_sex`, female-ceiling germline `sex_cutoff`; `male_sex` omitted in `--mode prenatal`) to diploid `autosomal` GLM/PCA/prototypes via `cnv_branches.fit_cnv_branches`.
@@ -60,7 +60,7 @@ Detailed behavior for all five `ccnv` stages (germline and shared core). For `--
 - Segment via compiled Rust PELT `ccnv._core.pelt_weighted_l2` with variance-inflated additive BIC penalty.
 - Score via multi-scale BLUE Z-scores incorporating `branch_sys_var_log2` (no `q <= 0.05` call gating).
 - **Constitutional integer CNV calls**: $`CN \in \lbrace 0, 1, 2, 3, 4+ \rbrace`$ (haploid `0, 2, 3, 4+` on `male_sex`/`chrY`).
-- **Germline continuous mosaic calls** (default-on): `--mosaic/--no-mosaic`, `--min-mosaic-fraction 0.15`, `copy_number = None` with `mosaic_fraction` + 95% `mosaic_ci`, decoupling genome-wide discovery multiplicity $`-\ln(\max(U / \max(n_u, 1), 1))`$ from unpenalized within-locus `bf >= m_bf` arbitration.
+- **Germline continuous mosaic calls** (default-on): `--mosaic/--no-mosaic`, `--min-mosaic-fraction 0.15`, `copy_number = None` with `mosaic_fraction` + 95% `mosaic_ci`, decoupling genome-wide discovery multiplicity $`-\ln(\max(U / \max(n_u, 1), 1))`$ from within-locus `bf >= m_bf` arbitration (retaining the 20:1 integer prior).
 - **Outputs**:
   - Single-pass bgzipped/indexed bin/segment/call BED (always written, no toggle flag; 4-decimal `mosaic_fraction`/`mosaic_ci_low`/`mosaic_ci_high` across germline + prenatal, trailing ISCN 2020/2024 notation in `_calls.bed.gz`).
   - Default-on VCFv4.2 (`--vcf/--no-vcf` writing `_segments.vcf.gz` and `_calls.vcf.gz` with `INFO/MOSAIC_FRAC` and `INFO/MOSAIC_CI`, plus `INFO/ISCN` in `_calls.vcf.gz`; opt-in `--bins-vcf`).

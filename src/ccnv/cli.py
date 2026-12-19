@@ -656,7 +656,7 @@ def predict(
         float,
         typer.Option(
             callback=_require_positive_float,
-            help="Breakpoint penalty multiplier (gamma) for calibrated mBIC segmentation",
+            help="Breakpoint penalty multiplier (gamma) for variance-inflated BIC segmentation",
         ),
     ] = 1.0,
     z_threshold: Annotated[

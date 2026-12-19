@@ -62,7 +62,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--min-cohort-size` | `10` | Minimum control samples required to build the autosomal reference. |
 | `--min-sex-group-size` | `5` | Minimum control samples per sex required to build a sex-specific branch. |
 | `--mappability` | unset | Mappability BigWig track (`.bw`/`.bigWig`) used to mask low-mappability regions and adjust coverage bias. |
-| `--gc` | unset (FASTA in flat mode) | GC content track (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). Derived automatically from `--fasta` in flat mode when omitted. |
+| `--gc` | unset (FASTA in flat mode) | GC content track (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bedgraph`/`.tsv`/`.txt` (plain or `.gz`/`.bgz`/`.bgzf`), or `.fa`/`.fasta`/`.fna`). Derived automatically from `--fasta` in flat mode when omitted. |
 | `--min-mappability` | `0.5` | Minimum bin mappability in `[0, 1]` required to keep a bin unmasked when `--mappability` is provided. |
 | `--qc-report / --no-qc-report` | `--qc-report` | Write the reference QC JSON report and print a summary to `stderr`. |
 | `--cohort-qc-action` | `exclude` | Action for anomalous control samples flagged before reference fitting: `exclude` (drop them), `warn` (keep and warn), or `fail` (abort). |
@@ -135,7 +135,7 @@ ccnv predict SAMPLE REFERENCE [--prefix PREFIX] [options]
 | `--mask-repeats` | `3` | Outlier-masking iterations during sample normalization. |
 | `--max-blacklist-gap` | `2000000` | Maximum masked gap in base pairs bridged within a single segment. |
 | `--mappability` | reference track | Optional mappability BigWig override (`.bw`/`.bigWig`) for prediction normalization. |
-| `--gc` | reference track | Optional GC content track override (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bed.gz`, `.bedgraph`/`.bedgraph.gz`, `.tsv`/`.txt`, or `.fa`/`.fasta`/`.fna`). |
+| `--gc` | reference track | Optional GC content track override (`.gc.ccnv`/`.ccnv`, `.bw`/`.bigWig`, `.bed`/`.bedgraph`/`.tsv`/`.txt` (plain or `.gz`/`.bgz`/`.bgzf`), or `.fa`/`.fasta`/`.fna`). |
 | `--min-mappability` | `0.5` | Minimum bin mappability in `[0, 1]` required to keep a bin unmasked. |
 | `--fasta` | unset | Reference FASTA file (required when `SAMPLE` is CRAM). |
 | `--plot / --no-plot` | `--plot` | Enable or disable the interactive HTML genome viewer ([Visualization](outputs/visualization.md)). |

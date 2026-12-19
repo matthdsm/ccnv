@@ -21,7 +21,7 @@ graph LR
     end
 
     subgraph seg_sec [Segmentation & Calling]
-        pelt[PELT + mBIC]
+        pelt[PELT + Var-Inflated BIC]
         call[BLUE Z-Scores]
         germ[Integer CN & Mosaic Calls]
         pren[5-State Origin, chrY CN, LoD_FF & Guard]
