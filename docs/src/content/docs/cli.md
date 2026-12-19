@@ -51,7 +51,7 @@ ccnv reference --fasta GENOME.fa --prefix PREFIX [--bin-size N]
 | `--mode` | `germline` | Reference mode: `germline` for standard constitutional and mosaic CNV calling (`autosomal`, `female_sex`, `male_sex`), or `prenatal` for cell-free DNA NIPS (builds `autosomal`, optional `female_sex`, `prenatal_autosomal`, and `prenatal_ffy`—omitting `male_sex`—with out-of-fold forward FF calibration, SCA, twin, and origin models; see [Methodology](methodology.md)). |
 | `--prenatal-binsize` | `100000` | Bin size in base pairs (must be `>= --bin-size`) used for prenatal genome-wide fetal fraction models. |
 | `--prefix` | required | Output path prefix (see [Outputs](outputs/index.md#output-files-by-stage)). |
-| `--bin-size` | `5000` | Target bin width in base pairs. Samples extracted at another bin size are rebinned in memory if contig lengths match. |
+| `--bin-size` | `cohort native` (`5000` for `--fasta`) | Target bin width in base pairs. Samples extracted at another bin size are rebinned in memory if contig lengths match. |
 | `--all-contigs` | off | Include every FASTA contig when building a flat `--fasta` reference. |
 | `--autosomal-contig` | all non-sex contigs | Autosomal contig name (repeatable). |
 | `--sex-contig` | `X,Y,chrX,chrY` | Sex chromosome contig name (repeatable). Intersected with sample contigs in cohort mode; omitted in flat `--fasta` mode unless explicitly passed. |

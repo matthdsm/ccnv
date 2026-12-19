@@ -25,6 +25,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Reference Training & Rebinning Stability**: Fixed MSY mixture overdispersion (Negative Binomial), compound-Poisson Jensen bias and mode baselines, unified fragmentomic EM and Hann periodicity, trimmed-variance debiasing, empty `100 kb` slices, and rebinned dispersion/MAPQ scaling.
 - **Prediction Segmentation, Twin & Origin Edge Cases**: Restored exact multi-bin PELT optimality, capped out-of-range twin FF with FM co-twin SCA ambiguity warnings, fixed boundary-peaked mosaic CDF integrals, honored `--gc` in motif raking, and added unscaled `LoD_FF` fallbacks.
+- **CLI, CRAM/FASTA, Track Parser & Report Hardening**: Fixed ~ path expansion, reference native bin-size default, multi-ref CRAM slices, short FASTA tails, strict BED/GTF/YAML/Parquet parsing, rebinned MAPQ scaling, mosaic/chrX edge cases, and BED/VCF/ISCN/HTML escaping.
+
+### Performance
+
+- **CRAM Streaming, Cohort Memory & HTML Gene Track Scaling**: Skipped redundant R2 CRAM decoding, fixed cohort chunk sizing and memmap cleanup, eliminated multi-gigabyte sex-branch copies, and added binary-search gene filtering for faster HTML zooming.
 
 ## [1.4.0] - 2026-12-10
 
