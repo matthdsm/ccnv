@@ -216,8 +216,7 @@ def _normalize_branches_once(
     sample_map: NDArray[np.float64] | None = None,
     tracks_loaded: bool = False,
 ) -> tuple[BinResult, ...]:
-    models = tuple(build_branch_model(inputs, branch) for branch in inputs.branches)
-    if not models:
+    if not inputs.branches:
         return ()
     if not tracks_loaded and (config.gc is not None or config.mappability is not None):
         sample_gc, sample_gc_q, sample_n_mask, sample_map = (
@@ -245,12 +244,12 @@ def _normalize_branches_once(
         or sample_map is not None
     )
     ordered_indices = [
-        i for i, m in enumerate(models) if m.branch == BRANCH_AUTOSOMAL
-    ] + [i for i, m in enumerate(models) if m.branch != BRANCH_AUTOSOMAL]
-    results: list[BinResult | None] = [None] * len(models)
+        i for i, branch in enumerate(inputs.branches) if branch == BRANCH_AUTOSOMAL
+    ] + [i for i, branch in enumerate(inputs.branches) if branch != BRANCH_AUTOSOMAL]
+    results: list[BinResult | None] = [None] * len(inputs.branches)
     auto_anchor: AutosomalAnchorState | None = None
     for idx in ordered_indices:
-        model = models[idx]
+        model = build_branch_model(inputs, inputs.branches[idx])
         if has_overrides:
             s_idx = align_sample_to_grid_indices(
                 inputs.sample.meta,
@@ -292,6 +291,7 @@ def _normalize_branches_once(
                 anchor=branch_anchor,
             )
         results[idx] = bin_res
+        del model
     return tuple(r for r in results if r is not None)
 
 
@@ -492,12 +492,23 @@ def run(config: PredictConfig) -> PredictionOutputs:
             raise PredictError(str(err)) from err
         if chry_bins is not None:
             bin_results = (*bin_results, chry_bins)
+    contig_lengths = inputs.contig_lengths
+    resolved_sex = inputs.sex
     branch_sys_var_log2 = (
         inputs.ref_meta.branch_sys_var_log2 if inputs.ref_meta is not None else None
     )
+    sample_bin_gc: NDArray[np.float64] | None = None
+    if config.mode == "prenatal" and prenatal_result is not None:
+        try:
+            sample_bin_gc = _sample_gc_from_inputs(
+                raw_sample, inputs.reference, override_gc=sample_gc
+            )
+        except (SchemaError, ValueError) as err:
+            raise PredictError(str(err)) from err
+    del inputs, msy_ctx, sample_gc, sample_gc_q, sample_n_mask, sample_map
     segments = segment_and_call(
         bin_results,
-        inputs.contig_lengths,
+        contig_lengths,
         penalty=config.penalty,
         z_threshold=config.z_threshold,
         ratio_threshold=config.ratio_threshold,
@@ -520,9 +531,6 @@ def run(config: PredictConfig) -> PredictionOutputs:
             else 0.0
         )
         try:
-            sample_bin_gc = _sample_gc_from_inputs(
-                raw_sample, inputs.reference, override_gc=sample_gc
-            )
             segments, lod_metrics, extra_warnings = annotate_sample_prenatal_segments(
                 segments,
                 raw_sample,
@@ -576,7 +584,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
             prefix=prefix,
             bins=bin_results,
             segments=segments,
-            contig_lengths=inputs.contig_lengths,
+            contig_lengths=contig_lengths,
             plot=config.plot,
             vcf=config.vcf,
             bins_vcf=config.bins_vcf,
@@ -612,7 +620,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 segments=segments,
                 prenatal_result=prenatal_result,
                 bin_results=bin_results,
-                sex=inputs.sex,
+                sex=resolved_sex,
                 sample_name=prefix.name or "SAMPLE",
                 run=resolve_run_metadata(
                     "predict",

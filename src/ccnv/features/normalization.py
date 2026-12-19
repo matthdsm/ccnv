@@ -40,9 +40,9 @@ from ccnv.stats import (
     build_exogenous_covariate_basis,
     compute_external_kish_loco_inflation,
     compute_kish_loco_inflation,
+    compute_loco_prototype_support,
     estimate_superblock_scales,
     evaluate_external_prototype_baseline,
-    evaluate_loco_prototype_baseline,
     exact_compound_poisson_log2_jensen_bias,
     exact_poisson_log_variance,
     fit_poisson_covariate_trends,
@@ -53,6 +53,9 @@ from ccnv.stats import (
     project_huber_pca_wave,
 )
 from ccnv.stats.gonosome import (
+    _build_loco_group_layout,
+    _evaluate_loco_with_layout,
+    _LocoGroupLayout,
     compute_prototype_distance_variance_inflation,
     summarize_prototype_donors,
 )
@@ -571,14 +574,11 @@ def _project_expected_counts(
 def _calibrated_loco_baseline(
     q_u: NDArray[np.float64],
     donor_elig: NDArray[np.bool_],
-    c_ids_u: NDArray[np.int64],
-    pids_u: NDArray[np.uint16],
-    pw_u: NDArray[np.float16],
+    layout: _LocoGroupLayout,
 ) -> tuple[NDArray[np.float64], NDArray[np.int64], float]:
     """Evaluate LOCO prototype baseline and center its mode to 1.0 across donors."""
-    baselines, sup_u = evaluate_loco_prototype_baseline(
-        np.where(donor_elig, q_u, np.nan), c_ids_u, pids_u, pw_u
-    )
+    q_masked = np.where(donor_elig, q_u, np.nan)
+    baselines, sup_u = _evaluate_loco_with_layout(q_masked, layout)
     b_mode = 1.0
     b_pos = donor_elig & np.isfinite(baselines) & (baselines > 0.0)
     if q_u.size >= 20 and int(np.count_nonzero(b_pos)) >= 8:
@@ -772,9 +772,8 @@ def normalize_sample_branch(
             c_ids_u, block_bins=mask_block_len
         )
         donor_elig = pre_u.copy()
-        b_cal, sup_u, b_mode_auto = _calibrated_loco_baseline(
-            q_u, donor_elig, c_ids_u, pids_u, pw_u
-        )
+        layout = _build_loco_group_layout(c_ids_u, pids_u, pw_u)
+        b_cal, sup_u, b_mode_auto = _calibrated_loco_baseline(q_u, donor_elig, layout)
         cached_basis = (proj.design_u, proj.basis_params)
         n_iters = max(1, mask_repeats)
         for it_idx in range(n_iters):
@@ -816,8 +815,9 @@ def normalize_sample_branch(
                 new_elig, donor_elig
             ):
                 break
-            _, cand_sup, _ = _calibrated_loco_baseline(
-                q_u, new_elig, c_ids_u, pids_u, pw_u
+            cand_elig = new_elig & np.isfinite(q_u) & (q_u > 0.0)
+            cand_sup, _ = compute_loco_prototype_support(
+                c_ids_u, pids_u, pw_u, eligible=cand_elig
             )
             if int(np.count_nonzero(pre_u & (cand_sup >= min_reference_bins))) < n_ok:
                 break
@@ -828,7 +828,7 @@ def normalize_sample_branch(
             lam_u, pre_u = proj.hat_lambda[u_idx], proj.usable[u_idx]
             q_u = np.where(pre_u, (c_u + 0.5) / (lam_u + 0.5), np.nan)
             b_cal, sup_u, b_mode_auto = _calibrated_loco_baseline(
-                q_u, donor_elig, c_ids_u, pids_u, pw_u
+                q_u, donor_elig, layout
             )
         f_final = compute_kish_loco_inflation(
             c_ids_u, pids_u, pw_u, sup_u, eligible=donor_elig

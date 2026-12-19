@@ -272,6 +272,28 @@ fn checked_bin_alloc_sizes(
 }
 
 impl PreallocatedGenomeBins {
+    pub(super) fn as_full_slices(&mut self) -> TileBinSlices<'_> {
+        TileBinSlices {
+            count: self.count.as_mut_slice(),
+            paired_count: self.paired_count.as_mut_slice(),
+            frag_len_sum: self.frag_len_sum.as_mut_slice(),
+            short_frag_count: self.short_frag_count.as_mut_slice(),
+            endpoint_count: self.endpoint_count.as_mut_slice(),
+            mapq_sum: self.mapq_sum.as_mut_slice(),
+            frag_gc_sum_f64: self.frag_gc_sum_f64.as_mut_slice(),
+            frag_bands: if self.collect_bands {
+                self.frag_bands.as_mut_slice()
+            } else {
+                &mut []
+            },
+            motif_groups: if self.collect_motifs {
+                self.motif_groups.as_mut_slice()
+            } else {
+                &mut []
+            },
+        }
+    }
+
     pub(super) fn new(
         total_bins: usize,
         collect_bands: bool,
@@ -453,18 +475,10 @@ impl PreallocatedGenomeBins {
     }
 }
 
-pub(super) struct TileAccumulator {
+pub(super) struct TileAccumulator<'a> {
     pub(super) tile_idx: usize,
     pub(super) global_bin_start: usize,
-    pub(super) count: Vec<u32>,
-    pub(super) paired_count: Vec<u32>,
-    pub(super) frag_len_sum: Vec<u64>,
-    pub(super) short_frag_count: Vec<u32>,
-    pub(super) endpoint_count: Vec<u32>,
-    pub(super) mapq_sum: Vec<u32>,
-    pub(super) frag_gc_sum: Vec<f64>,
-    pub(super) frag_bands: Vec<u32>,
-    pub(super) motif_groups: Vec<u32>,
+    pub(super) bins: TileBinSlices<'a>,
     pub(super) midpoint_overflows: Vec<MidpointOverflow>,
     pub(super) endpoint_overflows: Vec<usize>,
     pub(super) motif_overflows: Vec<(usize, u8)>,
@@ -476,39 +490,16 @@ pub(super) struct TileAccumulator {
     pub(super) qc: QcCounters,
 }
 
-impl TileAccumulator {
+impl<'a> TileAccumulator<'a> {
     pub(super) fn new(
         tile_idx: usize,
         global_bin_start: usize,
-        n_bins: usize,
-        collect_bands: bool,
-        collect_motifs: bool,
-    ) -> Result<Self, String> {
-        global_bin_start
-            .checked_add(n_bins)
-            .ok_or_else(|| "tile bin range overflow".to_owned())?;
-        let (bands_len, motifs_len) =
-            checked_bin_alloc_sizes(n_bins, collect_bands, collect_motifs)?;
-        Ok(Self {
+        bins: TileBinSlices<'a>,
+    ) -> Self {
+        Self {
             tile_idx,
             global_bin_start,
-            count: vec![0u32; n_bins],
-            paired_count: vec![0u32; n_bins],
-            frag_len_sum: vec![0u64; n_bins],
-            short_frag_count: vec![0u32; n_bins],
-            endpoint_count: vec![0u32; n_bins],
-            mapq_sum: vec![0u32; n_bins],
-            frag_gc_sum: vec![0.0f64; n_bins],
-            frag_bands: if collect_bands {
-                vec![0u32; bands_len]
-            } else {
-                Vec::new()
-            },
-            motif_groups: if collect_motifs {
-                vec![0u32; motifs_len]
-            } else {
-                Vec::new()
-            },
+            bins,
             midpoint_overflows: Vec::new(),
             endpoint_overflows: Vec::new(),
             motif_overflows: Vec::new(),
@@ -518,23 +509,10 @@ impl TileAccumulator {
             motif_counts: LazyHist::default(),
             paired_end: false,
             qc: QcCounters::default(),
-        })
+        }
     }
 
-    pub(super) fn flush_bins_into(self, dst: &mut TileBinSlices<'_>) -> TileScalarSummary {
-        dst.count.copy_from_slice(&self.count);
-        dst.paired_count.copy_from_slice(&self.paired_count);
-        dst.frag_len_sum.copy_from_slice(&self.frag_len_sum);
-        dst.short_frag_count.copy_from_slice(&self.short_frag_count);
-        dst.endpoint_count.copy_from_slice(&self.endpoint_count);
-        dst.mapq_sum.copy_from_slice(&self.mapq_sum);
-        dst.frag_gc_sum_f64.copy_from_slice(&self.frag_gc_sum);
-        if !dst.frag_bands.is_empty() {
-            dst.frag_bands.copy_from_slice(&self.frag_bands);
-        }
-        if !dst.motif_groups.is_empty() {
-            dst.motif_groups.copy_from_slice(&self.motif_groups);
-        }
+    pub(super) fn into_scalar_summary(self) -> TileScalarSummary {
         TileScalarSummary {
             tile_idx: self.tile_idx,
             midpoint_overflows: self.midpoint_overflows,
@@ -549,74 +527,11 @@ impl TileAccumulator {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn flush_into(self, dst: &mut TileBinSlices<'_>, worker: &mut WorkerSummary) {
-        let scalar = self.flush_bins_into(dst);
-        worker.absorb(scalar);
-    }
-
-    pub(super) fn into_global_output(
-        mut self,
-        collect_bands: bool,
-        collect_motifs: bool,
-    ) -> GlobalScanOutput {
-        for ov in self.midpoint_overflows {
-            self.count[ov.global_bin] += 1;
-            self.mapq_sum[ov.global_bin] =
-                self.mapq_sum[ov.global_bin].saturating_add(u32::from(ov.mapq));
-            self.frag_gc_sum[ov.global_bin] += ov.gc_frac;
-            if ov.paired_in_range {
-                self.paired_count[ov.global_bin] += 1;
-                self.frag_len_sum[ov.global_bin] += ov.tlen;
-                if ov.is_short {
-                    self.short_frag_count[ov.global_bin] += 1;
-                }
-                if collect_bands {
-                    self.frag_bands[ov.global_bin * NUM_FRAG_BANDS + usize::from(ov.band_idx)] += 1;
-                }
-            }
-        }
-        for ep_bin in self.endpoint_overflows {
-            self.endpoint_count[ep_bin] += 1;
-        }
-        if collect_motifs {
-            for (motif_bin, group) in self.motif_overflows {
-                self.motif_groups[motif_bin * NUM_MOTIF_GROUPS + usize::from(group)] += 1;
-            }
-        }
-        let frag_gc_sum = self.frag_gc_sum.into_iter().map(|v| v as f32).collect();
-        GlobalScanOutput {
-            count: self.count,
-            paired_count: self.paired_count,
-            frag_len_sum: self.frag_len_sum,
-            short_frag_count: self.short_frag_count,
-            endpoint_count: self.endpoint_count,
-            mapq_sum: self.mapq_sum,
-            frag_gc_sum,
-            frag_bands: if collect_bands {
-                Some(self.frag_bands)
-            } else {
-                None
-            },
-            motif_groups: if collect_motifs {
-                Some(self.motif_groups)
-            } else {
-                None
-            },
-            hist_autosomal: self.hist_autosomal.into_boxed(),
-            hist_chrx: self.hist_chrx.into_boxed(),
-            hist_chry: self.hist_chry.into_boxed(),
-            motif_counts: self.motif_counts.into_boxed(),
-            paired_end: self.paired_end,
-            qc: self.qc,
-        }
-    }
-
     #[inline]
     pub(super) fn add_endpoint(&mut self, global_bin: usize) {
-        let end_bin = self.global_bin_start + self.endpoint_count.len();
+        let end_bin = self.global_bin_start + self.bins.endpoint_count.len();
         if global_bin >= self.global_bin_start && global_bin < end_bin {
-            self.endpoint_count[global_bin - self.global_bin_start] += 1;
+            self.bins.endpoint_count[global_bin - self.global_bin_start] += 1;
         } else {
             self.endpoint_overflows.push(global_bin);
         }
@@ -625,10 +540,10 @@ impl TileAccumulator {
     #[inline]
     pub(super) fn add_motif(&mut self, global_bin: usize, group: u8) {
         debug_assert!(usize::from(group) < NUM_MOTIF_GROUPS);
-        let end_bin = self.global_bin_start + self.count.len();
+        let end_bin = self.global_bin_start + self.bins.count.len();
         if global_bin >= self.global_bin_start && global_bin < end_bin {
             let local = global_bin - self.global_bin_start;
-            self.motif_groups[local * NUM_MOTIF_GROUPS + usize::from(group)] += 1;
+            self.bins.motif_groups[local * NUM_MOTIF_GROUPS + usize::from(group)] += 1;
         } else {
             self.motif_overflows.push((global_bin, group));
         }
@@ -647,20 +562,20 @@ impl TileAccumulator {
         mapq: u8,
         collect_bands: bool,
     ) {
-        let end_bin = self.global_bin_start + self.count.len();
+        let end_bin = self.global_bin_start + self.bins.count.len();
         if global_bin >= self.global_bin_start && global_bin < end_bin {
             let local = global_bin - self.global_bin_start;
-            self.count[local] += 1;
-            self.mapq_sum[local] = self.mapq_sum[local].saturating_add(u32::from(mapq));
-            self.frag_gc_sum[local] += gc_frac;
+            self.bins.count[local] += 1;
+            self.bins.mapq_sum[local] = self.bins.mapq_sum[local].saturating_add(u32::from(mapq));
+            self.bins.frag_gc_sum_f64[local] += gc_frac;
             if paired_in_range {
-                self.paired_count[local] += 1;
-                self.frag_len_sum[local] += tlen;
+                self.bins.paired_count[local] += 1;
+                self.bins.frag_len_sum[local] += tlen;
                 if is_short {
-                    self.short_frag_count[local] += 1;
+                    self.bins.short_frag_count[local] += 1;
                 }
                 if collect_bands {
-                    self.frag_bands[local * NUM_FRAG_BANDS + usize::from(band_idx)] += 1;
+                    self.bins.frag_bands[local * NUM_FRAG_BANDS + usize::from(band_idx)] += 1;
                 }
             }
         } else {
@@ -744,40 +659,6 @@ pub(super) fn build_lpt_tiles(targets: &[TargetContig], bin_size: usize) -> Vec<
 }
 
 #[cfg(test)]
-pub(super) fn reduce_tile_accumulators(
-    mut tiles: Vec<TileAccumulator>,
-    total_bins: usize,
-    collect_bands: bool,
-    collect_motifs: bool,
-) -> GlobalScanOutput {
-    if tiles.len() == 1 && tiles[0].global_bin_start == 0 && tiles[0].count.len() == total_bins {
-        return tiles
-            .pop()
-            .unwrap()
-            .into_global_output(collect_bands, collect_motifs);
-    }
-    tiles.sort_by_key(|t| t.tile_idx);
-    let specs: Vec<TileSpec> = tiles
-        .iter()
-        .map(|t| TileSpec {
-            tile_idx: t.tile_idx,
-            target_idx: 0,
-            tile_start: 0,
-            tile_end: 0,
-            local_bin_start: t.global_bin_start,
-            local_n_bins: t.count.len(),
-        })
-        .collect();
-    let mut genome =
-        PreallocatedGenomeBins::new(total_bins, collect_bands, collect_motifs).unwrap();
-    let mut summary = WorkerSummary::default();
-    for (acc, (_, mut slices)) in tiles.into_iter().zip(genome.split_lpt_jobs(&specs)) {
-        acc.flush_into(&mut slices, &mut summary);
-    }
-    genome.finalize(summary)
-}
-
-#[cfg(test)]
 mod tests {
     use super::{
         ContigRole, NUM_MOTIF_GROUPS, PreallocatedGenomeBins, TargetContig, TileAccumulator,
@@ -786,7 +667,8 @@ mod tests {
 
     #[test]
     fn lazy_histograms_defer_box_allocation_until_first_hit() {
-        let mut acc = TileAccumulator::new(0, 0, 4, false, false).unwrap();
+        let mut genome = PreallocatedGenomeBins::new(4, false, false).unwrap();
+        let mut acc = TileAccumulator::new(0, 0, genome.as_full_slices());
         assert!(!acc.hist_autosomal.is_allocated());
         assert!(!acc.hist_chrx.is_allocated());
         assert!(!acc.hist_chry.is_allocated());
@@ -830,10 +712,8 @@ mod tests {
         let mut w_a = WorkerSummary::default();
         let mut w_b = WorkerSummary::default();
 
-        for (idx, (t, mut slices)) in jobs.into_iter().enumerate() {
-            let mut acc =
-                TileAccumulator::new(t.tile_idx, t.local_bin_start, t.local_n_bins, true, true)
-                    .unwrap();
+        for (idx, (t, slices)) in jobs.into_iter().enumerate() {
+            let mut acc = TileAccumulator::new(t.tile_idx, t.local_bin_start, slices);
             if t.tile_idx == 0 {
                 acc.add_endpoint(9_999);
                 acc.add_motif(9_999, 0);
@@ -853,7 +733,7 @@ mod tests {
                 acc.qc.reads_kept += 1;
             }
             let dst = if idx % 2 == 0 { &mut w_a } else { &mut w_b };
-            acc.flush_into(&mut slices, dst);
+            dst.absorb(acc.into_scalar_summary());
         }
 
         w_a.merge(w_b);
@@ -882,13 +762,15 @@ mod tests {
 
     #[test]
     fn mapq_sum_uses_saturating_addition_and_optional_motif_groups() {
-        let mut acc = TileAccumulator::new(0, 0, 2, false, false).unwrap();
-        acc.mapq_sum[0] = u32::MAX - 10;
-        acc.add_midpoint(0, false, 0, false, 0, 0.5, 60, false);
-        acc.mapq_sum[1] = u32::MAX - 5;
-        let mut overflow_tile = TileAccumulator::new(1, 0, 1, false, false).unwrap();
-        overflow_tile.add_midpoint(1, false, 0, false, 0, 0.5, 60, false);
-        let out_single = acc.into_global_output(false, false);
+        let mut genome_single = PreallocatedGenomeBins::new(2, false, false).unwrap();
+        let mut summary_single = WorkerSummary::default();
+        {
+            let mut acc = TileAccumulator::new(0, 0, genome_single.as_full_slices());
+            acc.bins.mapq_sum[0] = u32::MAX - 10;
+            acc.add_midpoint(0, false, 0, false, 0, 0.5, 60, false);
+            summary_single.absorb(acc.into_scalar_summary());
+        }
+        let out_single = genome_single.finalize(summary_single);
         assert_eq!(out_single.mapq_sum[0], u32::MAX);
         assert!(out_single.motif_groups.is_none());
 
@@ -896,16 +778,9 @@ mod tests {
         genome.mapq_sum[1] = u32::MAX - 5;
         let mut summary = WorkerSummary::default();
         let mut dummy_slices_bins = PreallocatedGenomeBins::new(1, false, false).unwrap();
-        let spec = super::TileSpec {
-            tile_idx: 1,
-            target_idx: 0,
-            tile_start: 0,
-            tile_end: 0,
-            local_bin_start: 0,
-            local_n_bins: 1,
-        };
-        let mut jobs = dummy_slices_bins.split_lpt_jobs(&[spec]);
-        overflow_tile.flush_into(&mut jobs[0].1, &mut summary);
+        let mut overflow_tile = TileAccumulator::new(1, 0, dummy_slices_bins.as_full_slices());
+        overflow_tile.add_midpoint(1, false, 0, false, 0, 0.5, 60, false);
+        summary.absorb(overflow_tile.into_scalar_summary());
         let out_multi = genome.finalize(summary);
         assert_eq!(out_multi.mapq_sum[1], u32::MAX);
         assert!(out_multi.motif_groups.is_none());
@@ -916,8 +791,5 @@ mod tests {
         assert!(PreallocatedGenomeBins::new(usize::MAX, false, false).is_err());
         assert!(PreallocatedGenomeBins::new(usize::MAX / 8, true, false).is_err());
         assert!(PreallocatedGenomeBins::new(usize::MAX / 4, false, true).is_err());
-        assert!(TileAccumulator::new(0, usize::MAX, 1, false, false).is_err());
-        assert!(TileAccumulator::new(0, 0, usize::MAX / 8, true, false).is_err());
-        assert!(TileAccumulator::new(0, 0, usize::MAX / 4, false, true).is_err());
     }
 }

@@ -177,6 +177,41 @@ impl CramSeq {
     fn from_cram_record(record: &cram::Record<'_>) -> Self {
         Self::from_ascii_iter(sam::alignment::Record::sequence(record).iter())
     }
+
+    #[inline(always)]
+    fn motif_only_from_ascii_iter(
+        mut bytes: impl Iterator<Item = u8>,
+        is_reverse: bool,
+    ) -> Option<u8> {
+        if !is_reverse {
+            let b0 = ASCII_BASE2_LUT[usize::from(bytes.next()?)];
+            let b1 = ASCII_BASE2_LUT[usize::from(bytes.next()?)];
+            let b2 = ASCII_BASE2_LUT[usize::from(bytes.next()?)];
+            let b3 = ASCII_BASE2_LUT[usize::from(bytes.next()?)];
+            if (b0 | b1 | b2 | b3) & 0x80 != 0 {
+                return None;
+            }
+            Some((b0 << 6) | (b1 << 4) | (b2 << 2) | b3)
+        } else {
+            let mut len = 0usize;
+            let mut last4 = [0xffu8; 4];
+            for ch in bytes {
+                last4[0] = last4[1];
+                last4[1] = last4[2];
+                last4[2] = last4[3];
+                last4[3] = ASCII_BASE2_LUT[usize::from(ch)];
+                len += 1;
+            }
+            if len < 4 {
+                return None;
+            }
+            let (b0, b1, b2, b3) = (last4[3], last4[2], last4[1], last4[0]);
+            if (b0 | b1 | b2 | b3) & 0x80 != 0 {
+                return None;
+            }
+            Some(((b0 << 6) | (b1 << 4) | (b2 << 2) | b3) ^ 0xff)
+        }
+    }
 }
 
 impl SeqAccess for CramSeq {
@@ -241,6 +276,24 @@ pub(super) trait AlignmentRecord {
     fn template_length(&self) -> Result<i32, String>;
     fn cigar_summary(&self) -> Result<(usize, bool, bool), String>;
     fn seq(&self) -> Self::Seq<'_>;
+
+    #[inline(always)]
+    fn motif_only(
+        &self,
+        is_reverse: bool,
+        first_cigar_match: bool,
+        last_cigar_match: bool,
+    ) -> Option<u8> {
+        let valid_end = if is_reverse {
+            last_cigar_match
+        } else {
+            first_cigar_match
+        };
+        if !valid_end {
+            return None;
+        }
+        extract_motif(&self.seq(), is_reverse, first_cigar_match, last_cigar_match)
+    }
 }
 
 impl AlignmentRecord for bam::Record {
@@ -321,6 +374,24 @@ impl AlignmentRecord for cram::Record<'_> {
     #[inline(always)]
     fn seq(&self) -> Self::Seq<'_> {
         CramSeq::from_cram_record(self)
+    }
+
+    #[inline(always)]
+    fn motif_only(
+        &self,
+        is_reverse: bool,
+        first_cigar_match: bool,
+        last_cigar_match: bool,
+    ) -> Option<u8> {
+        let valid_end = if is_reverse {
+            last_cigar_match
+        } else {
+            first_cigar_match
+        };
+        if !valid_end {
+            return None;
+        }
+        CramSeq::motif_only_from_ascii_iter(sam::alignment::Record::sequence(self).iter(), is_reverse)
     }
 }
 
@@ -443,7 +514,7 @@ pub(super) fn process_record<R: AlignmentRecord>(
     bin_size: usize,
     filters: FilterSpec,
     tile_bounds: Option<(usize, usize)>,
-    acc: &mut TileAccumulator,
+    acc: &mut TileAccumulator<'_>,
 ) -> Result<(), String> {
     let start_opt = record.alignment_start_0()?;
     if let Some((t_start, t_end)) = tile_bounds {
@@ -463,7 +534,6 @@ pub(super) fn process_record<R: AlignmentRecord>(
 
     let tlen = record.template_length()?;
     let (ref_span, first_m, last_m) = record.cigar_summary()?;
-    let seq = record.seq();
     let is_rev = flags.is_reverse_complemented();
     let max_coord = target.length - 1;
     let five_prime = (if !is_rev {
@@ -474,23 +544,33 @@ pub(super) fn process_record<R: AlignmentRecord>(
     .min(max_coord);
     let five_prime_bin = target.bin_offset + (five_prime / bin_size);
     acc.add_endpoint(five_prime_bin);
+
+    let is_dup_mate = if flags.is_segmented() {
+        acc.paired_end = true;
+        tlen < 0
+            || (tlen == 0
+                && !flags.is_mate_unmapped()
+                && flags.is_last_segment()
+                && !flags.is_first_segment())
+    } else {
+        false
+    };
+    if is_dup_mate {
+        if let Some(m) = record.motif_only(is_rev, first_m, last_m) {
+            acc.motif_counts[usize::from(m)] += 1;
+            if filters.collect_motifs {
+                acc.add_motif(five_prime_bin, MOTIF_DINUC_LUT[(m >> 4) as usize]);
+            }
+        }
+        acc.qc.mate_dedup_skipped += 1;
+        return Ok(());
+    }
+
+    let seq = record.seq();
     if let Some(m) = extract_motif(&seq, is_rev, first_m, last_m) {
         acc.motif_counts[usize::from(m)] += 1;
         if filters.collect_motifs {
             acc.add_motif(five_prime_bin, MOTIF_DINUC_LUT[(m >> 4) as usize]);
-        }
-    }
-
-    if flags.is_segmented() {
-        acc.paired_end = true;
-        let is_dup_mate = tlen < 0
-            || (tlen == 0
-                && !flags.is_mate_unmapped()
-                && flags.is_last_segment()
-                && !flags.is_first_segment());
-        if is_dup_mate {
-            acc.qc.mate_dedup_skipped += 1;
-            return Ok(());
         }
     }
 
@@ -585,7 +665,8 @@ mod tests {
 
     use super::process_record;
     use crate::alignments::accumulator::{
-        ContigRole, FilterSpec, TargetContig, TileAccumulator, reduce_tile_accumulators,
+        ContigRole, FilterSpec, PreallocatedGenomeBins, TargetContig, TileAccumulator, TileSpec,
+        WorkerSummary,
     };
     use crate::alignments::motif::{MOTIF_DINUC_LUT, NUM_MOTIF_GROUPS, extract_motif};
 
@@ -701,25 +782,36 @@ mod tests {
         let target = test_target();
         let filters = test_filters(10, true, true, true, 120);
 
-        let mut acc_bam = TileAccumulator::new(0, 0, 10, true, true).unwrap();
+        let mut genome_bam = PreallocatedGenomeBins::new(10, true, true).unwrap();
         let mut reader = bam::io::Reader::new(bam_bytes.as_slice());
         reader.read_header().unwrap();
         let mut bam_rec = bam::Record::default();
-        while reader.read_record(&mut bam_rec).unwrap() != 0 {
-            process_record(
-                &bam_rec,
-                &target,
-                100,
-                filters,
-                Some((0, 600)),
-                &mut acc_bam,
-            )
-            .unwrap();
+        let mut summary_bam = WorkerSummary::default();
+        {
+            let mut acc_bam = TileAccumulator::new(0, 0, genome_bam.as_full_slices());
+            while reader.read_record(&mut bam_rec).unwrap() != 0 {
+                process_record(
+                    &bam_rec,
+                    &target,
+                    100,
+                    filters,
+                    Some((0, 600)),
+                    &mut acc_bam,
+                )
+                .unwrap();
+            }
+            summary_bam.absorb(acc_bam.into_scalar_summary());
         }
 
-        let mut acc_ascii = TileAccumulator::new(0, 0, 10, true, true).unwrap();
-        for rec in &records {
-            process_record(rec, &target, 100, filters, Some((0, 600)), &mut acc_ascii).unwrap();
+        let mut genome_ascii = PreallocatedGenomeBins::new(10, true, true).unwrap();
+        let mut summary_ascii = WorkerSummary::default();
+        {
+            let mut acc_ascii = TileAccumulator::new(0, 0, genome_ascii.as_full_slices());
+            for rec in &records {
+                process_record(rec, &target, 100, filters, Some((0, 600)), &mut acc_ascii)
+                    .unwrap();
+            }
+            summary_ascii.absorb(acc_ascii.into_scalar_summary());
         }
 
         for raw_seq in [
@@ -742,8 +834,8 @@ mod tests {
             }
         }
 
-        let out_bam = reduce_tile_accumulators(vec![acc_bam], 10, true, true);
-        let out_ascii = reduce_tile_accumulators(vec![acc_ascii], 10, true, true);
+        let out_bam = genome_bam.finalize(summary_bam);
+        let out_ascii = genome_ascii.finalize(summary_ascii);
 
         assert_eq!(out_bam.count, out_ascii.count);
         assert_eq!(out_bam.paired_count, out_ascii.paired_count);
@@ -808,10 +900,15 @@ mod tests {
         let r_rev = make_record(improper_rev, Some(200), 60, -140, &m8, b"TTTTGGGG");
 
         let filters = test_filters(1, false, false, true, 0);
-        let mut acc = TileAccumulator::new(0, 0, 10, false, true).unwrap();
-        process_record(&r_fwd, &target, 100, filters, None, &mut acc).unwrap();
-        process_record(&r_rev, &target, 100, filters, None, &mut acc).unwrap();
-        let out = reduce_tile_accumulators(vec![acc], 10, false, true);
+        let mut genome = PreallocatedGenomeBins::new(10, false, true).unwrap();
+        let mut summary = WorkerSummary::default();
+        {
+            let mut acc = TileAccumulator::new(0, 0, genome.as_full_slices());
+            process_record(&r_fwd, &target, 100, filters, None, &mut acc).unwrap();
+            process_record(&r_rev, &target, 100, filters, None, &mut acc).unwrap();
+            summary.absorb(acc.into_scalar_summary());
+        }
+        let out = genome.finalize(summary);
 
         // Both CCCC (0b01_01_01_01 = 85) on forward and revcomp(GGGG) = CCCC (85) on reverse
         // must be counted symmetrically when require_proper_pair is false.
@@ -856,11 +953,16 @@ mod tests {
             b"GGGGCCCC",
         );
         let filters = test_filters(1, false, true, false, 0);
-        let mut acc = TileAccumulator::new(0, 0, 10, true, false).unwrap();
-        process_record(&r1, &target, 100, filters, None, &mut acc).unwrap();
-        process_record(&r2, &target, 100, filters, None, &mut acc).unwrap();
-        process_record(&r3, &target, 100, filters, None, &mut acc).unwrap();
-        let out = reduce_tile_accumulators(vec![acc], 10, true, false);
+        let mut genome = PreallocatedGenomeBins::new(10, true, false).unwrap();
+        let mut summary = WorkerSummary::default();
+        {
+            let mut acc = TileAccumulator::new(0, 0, genome.as_full_slices());
+            process_record(&r1, &target, 100, filters, None, &mut acc).unwrap();
+            process_record(&r2, &target, 100, filters, None, &mut acc).unwrap();
+            process_record(&r3, &target, 100, filters, None, &mut acc).unwrap();
+            summary.absorb(acc.into_scalar_summary());
+        }
+        let out = genome.finalize(summary);
 
         assert_eq!(out.qc.reads_kept, 2);
         assert_eq!(out.qc.mate_dedup_skipped, 1);
@@ -887,13 +989,42 @@ mod tests {
             // Midpoint crosses from tile 0 ([0, 500)) into tile 1 bin 5 (start_0=450, tlen=200 => p=550).
             make_record(proper_fwd, Some(451), 255, 200, &m8, b"ACGTACGT"),
         ];
-        let mut acc0 = TileAccumulator::new(0, 0, 5, false, false).unwrap();
-        let mut acc1 = TileAccumulator::new(1, 5, 5, false, false).unwrap();
-        for rec in &recs {
-            process_record(rec, &target, 100, filters, Some((0, 500)), &mut acc0).unwrap();
-            process_record(rec, &target, 100, filters, Some((500, 1000)), &mut acc1).unwrap();
+        let mut genome = PreallocatedGenomeBins::new(10, false, false).unwrap();
+        let specs = [
+            TileSpec {
+                tile_idx: 0,
+                target_idx: 0,
+                tile_start: 0,
+                tile_end: 500,
+                local_bin_start: 0,
+                local_n_bins: 5,
+            },
+            TileSpec {
+                tile_idx: 1,
+                target_idx: 0,
+                tile_start: 500,
+                tile_end: 1000,
+                local_bin_start: 5,
+                local_n_bins: 5,
+            },
+        ];
+        let mut summary = WorkerSummary::default();
+        for (t, slices) in genome.split_lpt_jobs(&specs) {
+            let mut acc = TileAccumulator::new(t.tile_idx, t.local_bin_start, slices);
+            for rec in &recs {
+                process_record(
+                    rec,
+                    &target,
+                    100,
+                    filters,
+                    Some((t.tile_start, t.tile_end)),
+                    &mut acc,
+                )
+                .unwrap();
+            }
+            summary.absorb(acc.into_scalar_summary());
         }
-        let out = reduce_tile_accumulators(vec![acc0, acc1], 10, false, false);
+        let out = genome.finalize(summary);
         assert_eq!(out.count[0], 4);
         assert_eq!(out.mapq_sum[0], 60 + 60 + 25);
         assert_eq!(out.count[5], 1);
@@ -914,10 +1045,12 @@ mod tests {
             b"ACGTACGT",
         );
 
-        let mut acc_seq = TileAccumulator::new(0, 0, 10, false, false).unwrap();
+        let mut genome_seq = PreallocatedGenomeBins::new(10, false, false).unwrap();
+        let mut acc_seq = TileAccumulator::new(0, 0, genome_seq.as_full_slices());
         process_record(&oob, &target, 100, filters, None, &mut acc_seq).unwrap();
 
-        let mut acc_single_tile = TileAccumulator::new(0, 0, 10, false, false).unwrap();
+        let mut genome_single = PreallocatedGenomeBins::new(10, false, false).unwrap();
+        let mut acc_single_tile = TileAccumulator::new(0, 0, genome_single.as_full_slices());
         process_record(
             &oob,
             &target,
@@ -928,19 +1061,40 @@ mod tests {
         )
         .unwrap();
 
-        let mut acc_tile0 = TileAccumulator::new(0, 0, 5, false, false).unwrap();
-        let mut acc_tile1 = TileAccumulator::new(1, 5, 5, false, false).unwrap();
-        process_record(&oob, &target, 100, filters, Some((0, 500)), &mut acc_tile0).unwrap();
-        process_record(
-            &oob,
-            &target,
-            100,
-            filters,
-            Some((500, target.length)),
-            &mut acc_tile1,
-        )
-        .unwrap();
-        let out_multi = reduce_tile_accumulators(vec![acc_tile0, acc_tile1], 10, false, false);
+        let mut genome_multi = PreallocatedGenomeBins::new(10, false, false).unwrap();
+        let specs = [
+            TileSpec {
+                tile_idx: 0,
+                target_idx: 0,
+                tile_start: 0,
+                tile_end: 500,
+                local_bin_start: 0,
+                local_n_bins: 5,
+            },
+            TileSpec {
+                tile_idx: 1,
+                target_idx: 0,
+                tile_start: 500,
+                tile_end: target.length,
+                local_bin_start: 5,
+                local_n_bins: 5,
+            },
+        ];
+        let mut summary_multi = WorkerSummary::default();
+        for (t, slices) in genome_multi.split_lpt_jobs(&specs) {
+            let mut acc_tile = TileAccumulator::new(t.tile_idx, t.local_bin_start, slices);
+            process_record(
+                &oob,
+                &target,
+                100,
+                filters,
+                Some((t.tile_start, t.tile_end)),
+                &mut acc_tile,
+            )
+            .unwrap();
+            summary_multi.absorb(acc_tile.into_scalar_summary());
+        }
+        let out_multi = genome_multi.finalize(summary_multi);
 
         assert_eq!(acc_seq.qc.reads_seen, 1);
         assert_eq!(acc_seq.qc.filter_no_start, 1);
@@ -954,5 +1108,77 @@ mod tests {
         assert_eq!(out_multi.qc.reads_seen, acc_seq.qc.reads_seen);
         assert_eq!(out_multi.qc.filter_no_start, acc_seq.qc.filter_no_start);
         assert_eq!(out_multi.qc.reads_filtered, acc_seq.qc.reads_filtered);
+    }
+
+    #[test]
+    fn cram_motif_only_matches_full_scan_and_clipped_dup_mate_skips_seq_decode() {
+        for raw_seq in [
+            &b""[..],
+            &b"A"[..],
+            &b"ACG"[..],
+            &b"ACGT"[..],
+            &b"CCGGATNCA"[..],
+            &b"TGNATCCGG"[..],
+            &b"ACGTNNNN"[..],
+            &b"NNNNACGT"[..],
+        ] {
+            let full = super::CramSeq::from_ascii_iter(raw_seq.iter().copied());
+            for is_rev in [false, true] {
+                assert_eq!(
+                    super::CramSeq::motif_only_from_ascii_iter(raw_seq.iter().copied(), is_rev),
+                    extract_motif(&full, is_rev, true, true),
+                    "mismatch for seq={:?} is_rev={is_rev}",
+                    String::from_utf8_lossy(raw_seq)
+                );
+            }
+        }
+
+        struct PanicOnSeq<'a>(&'a sam::alignment::RecordBuf);
+        impl super::AlignmentRecord for PanicOnSeq<'_> {
+            type Seq<'a>
+                = super::AsciiBases<'a>
+            where
+                Self: 'a;
+            fn alignment_start_0(&self) -> Result<Option<usize>, String> {
+                self.0.alignment_start_0()
+            }
+            fn flags(&self) -> Result<Flags, String> {
+                Ok(self.0.flags())
+            }
+            fn mapq(&self) -> Result<u8, String> {
+                self.0.mapq()
+            }
+            fn template_length(&self) -> Result<i32, String> {
+                Ok(self.0.template_length())
+            }
+            fn cigar_summary(&self) -> Result<(usize, bool, bool), String> {
+                self.0.cigar_summary()
+            }
+            fn seq(&self) -> Self::Seq<'_> {
+                panic!("seq() must not be decoded for a clipped dup mate")
+            }
+        }
+
+        let target = test_target();
+        let filters = test_filters(1, false, false, true, 0);
+        let clipped_r2 = make_record(
+            Flags::SEGMENTED | Flags::LAST_SEGMENT | Flags::REVERSE_COMPLEMENTED,
+            Some(100),
+            60,
+            -140,
+            &[(CigarKind::Match, 6), (CigarKind::SoftClip, 2)],
+            b"ACGTACGT",
+        );
+        let wrapped = PanicOnSeq(&clipped_r2);
+        let mut genome = PreallocatedGenomeBins::new(10, false, true).unwrap();
+        let mut acc = TileAccumulator::new(0, 0, genome.as_full_slices());
+        process_record(&wrapped, &target, 100, filters, None, &mut acc).unwrap();
+        let mut summary = WorkerSummary::default();
+        summary.absorb(acc.into_scalar_summary());
+        let out = genome.finalize(summary);
+        assert_eq!(out.qc.mate_dedup_skipped, 1);
+        assert_eq!(out.qc.reads_kept, 0);
+        assert_eq!(out.endpoint_count[1], 1);
+        assert!(out.motif_counts.iter().all(|&c| c == 0));
     }
 }

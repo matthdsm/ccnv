@@ -27,7 +27,6 @@ from ccnv.models import (
     ReferenceQCOutputs,
     SchemaError,
     canonical_dictionary_array,
-    decode_dictionary_contigs,
     fixed_size_list_to_numpy,
     normalize_chr,
     qc_json_path,
@@ -43,8 +42,15 @@ CHRY_MIN_USABLE_PCT_FAIL: Final[float] = 20.0
 CHRY_MEAN_DIST_WARN: Final[float] = 5.0
 CHRY_MEAN_DIST_FAIL: Final[float] = 100.0
 COHORT_EXCLUDED_PCT_WARN: Final[float] = 20.0
+
+
+class _AutoDonorsUnset:
+    pass
+
+
 GERMLINE_SYS_VAR_WARN: Final[float] = 4e-4
 PRENATAL_SYS_VAR_WARN: Final[float] = 4e-5
+_AUTO_DONORS_UNSET: Final[_AutoDonorsUnset] = _AutoDonorsUnset()
 
 logger = logging.getLogger(__name__)
 
@@ -169,9 +175,14 @@ def compute_signal_contig_metrics(
     min_ref_bins: int,
     *,
     total_bins: int | None = None,
+    signal_mask: NDArray[np.bool_] | None = None,
 ) -> dict[str, object] | None:
     """Compute sex-signal contig (e.g. chrY) specific metrics for male branch."""
-    mask = np.asarray(contigs) == signal_contig
+    mask = (
+        signal_mask
+        if signal_mask is not None
+        else (np.asarray(contigs) == signal_contig)
+    )
     if not np.any(mask):
         if total_bins is None or total_bins <= 0:
             return None
@@ -370,12 +381,30 @@ def _anchored_prototype_support(
     return np.sum(np.where(first_active, p_cnt, 0), axis=1, dtype=np.int64)
 
 
+def _contig_code_mask(
+    contig_dict: pa.DictionaryArray,
+    target: str,
+) -> NDArray[np.bool_]:
+    codes = contig_dict.indices.to_numpy(zero_copy_only=False)
+    vocab = contig_dict.dictionary.to_pylist()
+    matches = [i for i, name in enumerate(vocab) if name == target]
+    if not matches:
+        return np.zeros(len(codes), dtype=np.bool_)
+    if len(matches) == 1:
+        return np.asarray(codes == matches[0], dtype=np.bool_)
+    return np.isin(codes, matches)
+
+
 def compute_branch_qc(
     table: pa.Table,
     branch_name: str,
     signal_contig: str | None,
     min_ref_bins: int,
     dist_scale: float = 1.0,
+    *,
+    auto_donors: tuple[NDArray[np.int64], int] | None | _AutoDonorsUnset = (
+        _AUTO_DONORS_UNSET
+    ),
 ) -> dict[str, object] | None:
     """Extract metrics and verdict for one reference branch."""
     branch_table = table.filter(pc.equal(table["branch"], branch_name))
@@ -412,15 +441,18 @@ def compute_branch_qc(
     )
     c_dict = canonical_dictionary_array(unmasked_table.column("contig"), "contig")
     c_codes = c_dict.indices.to_numpy(zero_copy_only=False)
-    contigs = list(decode_dictionary_contigs(c_dict))
 
-    auto_donors = (
-        _autosomal_prototype_donor_counts(table)
-        if branch_name in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX)
-        else None
-    )
-    if auto_donors is not None:
-        donor_counts, n_auto_donors = auto_donors
+    resolved_auto_donors: tuple[NDArray[np.int64], int] | None
+    if branch_name in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX):
+        resolved_auto_donors = (
+            _autosomal_prototype_donor_counts(table)
+            if isinstance(auto_donors, _AutoDonorsUnset)
+            else auto_donors
+        )
+    else:
+        resolved_auto_donors = None
+    if resolved_auto_donors is not None:
+        donor_counts, n_auto_donors = resolved_auto_donors
         n_refs = _anchored_prototype_support(pids, pweights, donor_counts)
         eff_min_refs = min(min_ref_bins, max(1, n_auto_donors // 2))
     else:
@@ -456,17 +488,19 @@ def compute_branch_qc(
 
     sig_metrics = None
     if branch_name == BRANCH_MALE_SEX and signal_contig:
-        all_contigs = decode_dictionary_contigs(branch_table.column("contig"))
-        total_sig = sum(1 for c in all_contigs if c == signal_contig)
+        b_dict = canonical_dictionary_array(branch_table.column("contig"), "contig")
+        total_sig = int(np.count_nonzero(_contig_code_mask(b_dict, signal_contig)))
         if total_sig > 0:
+            sig_mask = _contig_code_mask(c_dict, signal_contig)
             sig_metrics = compute_signal_contig_metrics(
-                contigs,
+                (),
                 signal_contig,
                 mean_d,
                 n_refs,
                 cutoff_outlier,
                 eff_min_refs,
                 total_bins=total_sig,
+                signal_mask=sig_mask,
             )
 
     metrics: dict[str, object] = {
@@ -617,6 +651,12 @@ def run_reference_qc_on_table(
         is_flat,
         table.num_rows,
     )
+    has_sex_branch = any(
+        b in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX) for b in cnv_branch_names
+    )
+    shared_auto_donors = (
+        _autosomal_prototype_donor_counts(table) if has_sex_branch else None
+    )
     for branch_name in cnv_branch_names:
         branch_rank = (
             0
@@ -634,6 +674,7 @@ def run_reference_qc_on_table(
             signal_contig=signal_contig,
             min_ref_bins=min_ref_bins,
             dist_scale=dist_scale,
+            auto_donors=shared_auto_donors,
         )
         if b_qc is not None:
             branches_qc[branch_name] = b_qc

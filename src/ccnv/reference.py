@@ -335,7 +335,11 @@ def build_reference_table(
             cohort_gc, cohort_n_mask, cohort_gc_q = load_gc_track(
                 gc_src, cohort.contigs, cohort.starts, cohort.ends
             )
-            if config.gc is not None and config.fasta is not None:
+            if (
+                config.gc is not None
+                and config.fasta is not None
+                and cohort_gc_q is None
+            ):
                 _, fasta_n_mask, _ = load_gc_track(
                     config.fasta, cohort.contigs, cohort.starts, cohort.ends
                 )

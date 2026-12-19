@@ -5,7 +5,7 @@ mod record;
 
 pub(crate) use self::motif::NUM_MOTIF_GROUPS;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -146,6 +146,7 @@ impl BamIndexData {
 struct CraiLandmark {
     span: Option<(usize, usize)>,
     offset: u64,
+    landmark: Option<usize>,
 }
 
 struct CramIndexData {
@@ -164,29 +165,49 @@ impl CramIndexData {
                 (s0, s0.saturating_add(entry.alignment_span().max(1)))
             });
             let offset = entry.offset();
-            by_ref
-                .entry(rid)
-                .or_default()
-                .push(CraiLandmark { span, offset });
+            let landmark = usize::try_from(entry.landmark()).ok();
+            by_ref.entry(rid).or_default().push(CraiLandmark {
+                span,
+                offset,
+                landmark,
+            });
         }
         Self { by_ref }
     }
 
-    fn container_offsets_for_tile(&self, ref_id: usize, start: usize, end: usize) -> Vec<u64> {
-        let mut offsets: Vec<u64> = self
+    fn container_slices_for_tile(
+        &self,
+        ref_id: usize,
+        start: usize,
+        end: usize,
+    ) -> Vec<(u64, Option<Vec<usize>>)> {
+        let mut grouped: BTreeMap<u64, Option<Vec<usize>>> = BTreeMap::new();
+        for lm in self
             .by_ref
             .get(&ref_id)
             .into_iter()
             .flatten()
-            .filter(|lm| {
-                lm.span
-                    .map_or(start == 0, |(s0, e0)| s0 < end && e0 > start)
+            .filter(|lm| lm.span.map_or(start == 0, |(s0, e0)| s0 < end && e0 > start))
+        {
+            grouped
+                .entry(lm.offset)
+                .and_modify(|slot| match (slot.as_mut(), lm.landmark) {
+                    (Some(vec), Some(l)) => vec.push(l),
+                    _ => *slot = None,
+                })
+                .or_insert_with(|| lm.landmark.map(|l| vec![l]));
+        }
+        grouped
+            .into_iter()
+            .map(|(offset, lms)| {
+                let normalized = lms.map(|mut vec| {
+                    vec.sort_unstable();
+                    vec.dedup();
+                    vec
+                });
+                (offset, normalized)
             })
-            .map(|lm| lm.offset)
-            .collect();
-        offsets.sort_unstable();
-        offsets.dedup();
-        offsets
+            .collect()
     }
 }
 
@@ -331,13 +352,26 @@ impl CramBackend<'_> {
         &self,
         container: &cram::io::reader::Container,
         repo: &noodles_fasta::Repository,
+        allowed_landmarks: Option<&[usize]>,
         mut after_slice: impl FnMut(bool, Option<usize>),
         mut on_record: impl for<'r> FnMut(Option<usize>, &cram::Record<'r>) -> Result<(), String>,
     ) -> Result<(), String> {
         let compression_header = container
             .compression_header()
             .map_err(|e| format!("CRAM compression header error: {e}"))?;
-        for slice_res in container.slices() {
+        let container_landmarks = container.header().landmarks();
+        let active_filter = allowed_landmarks.filter(|allowed| {
+            container_landmarks
+                .iter()
+                .any(|lm| allowed.binary_search(lm).is_ok())
+        });
+        for (slice_idx, slice_res) in container.slices().enumerate() {
+            if let Some(allowed) = active_filter
+                && let Some(&lm) = container_landmarks.get(slice_idx)
+                && allowed.binary_search(&lm).is_err()
+            {
+                continue;
+            }
             let slice = slice_res.map_err(|e| format!("CRAM slice error: {e}"))?;
             let (core_data_src, external_data_srcs) = slice
                 .decode_blocks()
@@ -390,6 +424,7 @@ impl AlignmentBackend for CramBackend<'_> {
             self.decode_container(
                 &container,
                 &seq_repo,
+                None,
                 |saw_any, last_rid| {
                     let Some(h) = handoff.as_ref() else { return };
                     if saw_any && last_rid.is_none() {
@@ -458,7 +493,9 @@ impl AlignmentBackend for CramBackend<'_> {
         mut on_record: impl for<'a> FnMut(&Self::Record<'a>) -> Result<(), String>,
     ) -> Result<(), String> {
         let tile_guard = self.acquire_tile_repo(ref_id)?;
-        for offset in index.container_offsets_for_tile(ref_id, tile.tile_start, tile.tile_end) {
+        for (offset, allowed_lms) in
+            index.container_slices_for_tile(ref_id, tile.tile_start, tile.tile_end)
+        {
             reader
                 .seek(SeekFrom::Start(offset))
                 .map_err(|e| format!("CRAM seek error: {e}"))?;
@@ -472,6 +509,7 @@ impl AlignmentBackend for CramBackend<'_> {
             self.decode_container(
                 container,
                 &tile_guard.repo,
+                allowed_lms.as_deref(),
                 |_, _| {},
                 |rid, rec| {
                     if rid == Some(ref_id) {
@@ -500,20 +538,23 @@ fn run_sequential<B: AlignmentBackend>(
     seq_reader: B::SeqReader,
     p: &ScanPlan<'_>,
 ) -> Result<GlobalScanOutput, String> {
-    let mut acc = TileAccumulator::new(
-        0,
-        0,
+    let mut genome = PreallocatedGenomeBins::new(
         p.total_bins,
         p.filters.collect_bands,
         p.filters.collect_motifs,
     )?;
-    backend.for_each_sequential(seq_reader, p.path, |rid, rec| {
-        if let Some(&Some(ti)) = p.ref_to_target.get(rid) {
-            process_record(rec, &p.targets[ti], p.bin_size, p.filters, None, &mut acc)?;
-        }
-        Ok(())
-    })?;
-    Ok(acc.into_global_output(p.filters.collect_bands, p.filters.collect_motifs))
+    let mut summary = WorkerSummary::default();
+    {
+        let mut acc = TileAccumulator::new(0, 0, genome.as_full_slices());
+        backend.for_each_sequential(seq_reader, p.path, |rid, rec| {
+            if let Some(&Some(ti)) = p.ref_to_target.get(rid) {
+                process_record(rec, &p.targets[ti], p.bin_size, p.filters, None, &mut acc)?;
+            }
+            Ok(())
+        })?;
+        summary.absorb(acc.into_scalar_summary());
+    }
+    Ok(genome.finalize(summary))
 }
 
 fn run_backend<B: AlignmentBackend>(
@@ -545,24 +586,18 @@ fn run_backend<B: AlignmentBackend>(
             .into_par_iter()
             .map_init(
                 || None::<B::TileState>,
-                |state_opt, (t, mut slices)| {
+                |state_opt, (t, slices)| {
                     let state = match state_opt {
                         Some(s) => s,
                         None => state_opt.insert(backend.open_tile_state(p.path)?),
                     };
                     let tgt = &p.targets[t.target_idx];
                     let bounds = Some((t.tile_start, t.tile_end));
-                    let mut acc = TileAccumulator::new(
-                        t.tile_idx,
-                        t.local_bin_start,
-                        t.local_n_bins,
-                        p.filters.collect_bands,
-                        p.filters.collect_motifs,
-                    )?;
+                    let mut acc = TileAccumulator::new(t.tile_idx, t.local_bin_start, slices);
                     backend.for_each_in_tile(state, &index, tgt.header_ref_id, &t, |rec| {
                         process_record(rec, tgt, p.bin_size, p.filters, bounds, &mut acc)
                     })?;
-                    Ok(acc.flush_bins_into(&mut slices))
+                    Ok(acc.into_scalar_summary())
                 },
             )
             .try_fold(
@@ -830,11 +865,23 @@ mod tests {
             crai::Record::new(None, None, 0, 999, 10, 100),
         ];
         let idx = CramIndexData::from_crai(&records);
-        assert_eq!(idx.container_offsets_for_tile(0, 0, 100), vec![150]);
-        assert_eq!(idx.container_offsets_for_tile(0, 100, 140), vec![200, 300]);
-        assert_eq!(idx.container_offsets_for_tile(0, 140, 200), vec![300]);
-        assert!(idx.container_offsets_for_tile(0, 200, 300).is_empty());
-        assert_eq!(idx.container_offsets_for_tile(1, 0, 100), vec![900]);
-        assert!(idx.container_offsets_for_tile(2, 0, 100).is_empty());
+        assert_eq!(
+            idx.container_slices_for_tile(0, 0, 100),
+            vec![(150, Some(vec![10]))]
+        );
+        assert_eq!(
+            idx.container_slices_for_tile(0, 100, 140),
+            vec![(200, Some(vec![10])), (300, Some(vec![10, 20]))]
+        );
+        assert_eq!(
+            idx.container_slices_for_tile(0, 140, 200),
+            vec![(300, Some(vec![10, 20]))]
+        );
+        assert!(idx.container_slices_for_tile(0, 200, 300).is_empty());
+        assert_eq!(
+            idx.container_slices_for_tile(1, 0, 100),
+            vec![(900, Some(vec![10]))]
+        );
+        assert!(idx.container_slices_for_tile(2, 0, 100).is_empty());
     }
 }
