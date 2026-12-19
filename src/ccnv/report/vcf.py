@@ -9,6 +9,7 @@ from itertools import repeat
 from pathlib import Path
 from typing import Final, Literal
 
+import numpy as np
 import pyarrow as pa
 
 from ccnv.models import (
@@ -118,10 +119,14 @@ def _merge_vcf_contig_bounds(
 
 
 def _validate_vcf_sample_name(sample_name: str) -> None:
-    """Validate that a VCF sample name is non-empty and free of tab/newline characters."""
-    if not sample_name or any(ch in sample_name for ch in ("\t", "\r", "\n")):
+    """Validate that a VCF sample name is non-empty and free of tab, newline, or NUL characters."""
+    if (
+        not sample_name
+        or not sample_name.strip()
+        or any(ch in sample_name for ch in ("\t", "\r", "\n", "\x00", "\v", "\f"))
+    ):
         raise ValueError(
-            "sample_name must be non-empty and must not contain tabs or newlines"
+            "sample_name must be non-empty and must not contain tabs, newlines, or NUL characters"
         )
 
 
@@ -188,10 +193,16 @@ def build_vcf_header(
                 '##INFO=<ID=ISCN,Number=1,Type=String,Description="ISCN 2020/2024 copy-number notation (spaces percent-encoded per VCFv4.2)">'
             )
         if prenatal_result is not None:
+            ff_val = prenatal_result.active_ff
+            ff_str = (
+                _fmt_vcf_fixed4(ff_val)
+                if ff_val is not None and math.isfinite(ff_val)
+                else "."
+            )
             lines.extend(
                 [
                     f"##fetalSex={prenatal_result.fetal_sex}",
-                    f"##fetalFraction={prenatal_result.active_ff:.4f}",
+                    f"##fetalFraction={ff_str}",
                     f"##scaCall={prenatal_result.sca.call}",
                 ]
             )
@@ -265,8 +276,7 @@ def write_bins_vcf(
     threads: int = 1,
 ) -> Path:
     """Write bin-level copy ratios to a compressed, indexed VCFv4.2 in 65,536-row chunks."""
-    if not sample_name:
-        raise ValueError("sample_name must be non-empty")
+    _validate_vcf_sample_name(sample_name)
     record_max = max_bin_end(results)
     contig_names, max_len = _merge_vcf_contig_bounds(
         header,
@@ -280,6 +290,14 @@ def write_bins_vcf(
         for chunk in iter_contig_bin_chunks(
             results, contig_names, chunk_rows=VCF_CHUNK_ROWS
         ):
+            bad_coords = (chunk.starts < 0) | (chunk.ends <= chunk.starts)
+            if bool(np.any(bad_coords)):
+                bad_i = int(np.flatnonzero(bad_coords)[0])
+                raise ValueError(
+                    f"Invalid VCF bin coordinates [{int(chunk.starts[bad_i])}, "
+                    f"{int(chunk.ends[bad_i])}) on contig {chunk.contig!r}: "
+                    "require 0 <= start < end"
+                )
             tbl = bin_chunk_to_table(chunk)
             c_str = chunk.contig
             starts = tbl.column("start").to_pylist()
@@ -290,10 +308,10 @@ def write_bins_vcf(
             ref_sizes = tbl.column("reference_size").to_pylist()
             masked_vals = tbl.column("masked").to_pylist()
             branches: Iterable[str] = (
-                repeat(escape_vcf_info_str(chunk.branch), tbl.num_rows)
+                repeat(escape_vcf_info_str(chunk.branch) or ".", tbl.num_rows)
                 if isinstance(chunk.branch, str)
                 else (
-                    escape_vcf_info_str(str(b))
+                    escape_vcf_info_str(str(b)) or "."
                     for b in tbl.column("branch").to_pylist()
                 )
             )
@@ -381,6 +399,13 @@ def _format_segment_vcf_batch(
 
     lines: list[str] = []
     for idx in range(n):
+        s_val = starts[idx]
+        e_val = ends[idx]
+        if s_val is None or e_val is None or int(s_val) < 0 or int(e_val) <= int(s_val):
+            raise ValueError(
+                f"Invalid VCF segment coordinates [{s_val}, {e_val}) on contig "
+                f"{contigs[idx]!r}: require 0 <= start < end"
+            )
         call = calls[idx]
         if call == "gain":
             svtype, alt, flt = "DUP", "<DUP>", "PASS"
@@ -389,7 +414,7 @@ def _format_segment_vcf_batch(
         else:
             svtype, alt, flt = "CNV", "<CNV>", "."
 
-        info_tokens: list[str] = [f"END={ends[idx]}", f"SVTYPE={svtype}", "IMPRECISE"]
+        info_tokens: list[str] = [f"END={int(e_val)}", f"SVTYPE={svtype}", "IMPRECISE"]
         mfrac = mosaic_fracs[idx]
         if mfrac is not None and math.isfinite(mfrac):
             info_tokens.append(f"MOSAIC_FRAC={_fmt_vcf_fixed4(mfrac)}")
@@ -438,7 +463,7 @@ def _format_segment_vcf_batch(
             )
 
         lines.append(
-            f"{contigs[idx]}\t{int(starts[idx]) + 1}\t.\tN\t{alt}\t.\t{flt}\t"
+            f"{contigs[idx]}\t{int(s_val) + 1}\t.\tN\t{alt}\t.\t{flt}\t"
             f"{';'.join(info_tokens)}\t{fmt_str}\t{sample_str}\n"
         )
     return "".join(lines).encode("utf-8")
@@ -457,8 +482,7 @@ def write_segments_vcf(
     segments_table: pa.Table | None = None,
 ) -> Path:
     """Write segment-level calls and metrics to a compressed, indexed VCFv4.2."""
-    if not sample_name:
-        raise ValueError("sample_name must be non-empty")
+    _validate_vcf_sample_name(sample_name)
     for seg in results:
         validate_contig_name(seg.contig)
     if segments_table is not None and "contig" in segments_table.column_names:

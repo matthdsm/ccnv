@@ -22,6 +22,7 @@ __all__ = [
     "format_iscn_notation",
     "infer_contig_ploidies",
     "resolve_cytoband_bounds",
+    "resolve_segment_ploidies",
 ]
 
 
@@ -98,6 +99,52 @@ def infer_contig_ploidies(
             else:
                 ploidies[contig] = branch_ploidy
     return ploidies
+
+
+def resolve_segment_ploidies(
+    segments: Sequence[SegmentResult],
+    bins: Sequence[BinResult],
+    prenatal_result: FetalFractionResult | None = None,
+    *,
+    contig_ploidy_map: Mapping[str, int] | None = None,
+) -> tuple[int, ...]:
+    """Resolve per-segment baseline ploidies consistently for ISCN, BED/VCF, and HTML."""
+    if not segments:
+        return ()
+    ploidies = (
+        contig_ploidy_map
+        if contig_ploidy_map is not None
+        else infer_contig_ploidies(bins, prenatal_result)
+    )
+    is_mm_twin = (
+        prenatal_result is not None
+        and prenatal_result.gestation == "twin"
+        and prenatal_result.fetal_sexes == ("M", "M")
+    )
+    haploid_branch_contigs = {
+        contig
+        for result in bins
+        if result.branch == BRANCH_MALE_SEX
+        or (result.branch == BRANCH_PRENATAL_FFY and not is_mm_twin)
+        for contig in dict.fromkeys(result.contigs)
+    }
+    resolved: list[int] = []
+    for seg in segments:
+        is_y = normalize_chr(seg.contig) == "Y"
+        is_maternal_or_sca = (seg.origin_call or "").startswith(
+            "MATERNAL_"
+        ) or seg.discordance_reason == "SCA_DISCORDANT"
+        if is_maternal_or_sca and not is_y:
+            resolved.append(2)
+        elif seg.baseline_ploidy != 2:
+            resolved.append(int(seg.baseline_ploidy))
+        elif seg.contig in haploid_branch_contigs:
+            resolved.append(int(ploidies.get(seg.contig, 1)))
+        elif seg.origin_call in ("FETAL_CONSTITUTIONAL", "PLACENTAL_MOSAIC"):
+            resolved.append(int(ploidies.get(seg.contig, seg.baseline_ploidy)))
+        else:
+            resolved.append(int(seg.baseline_ploidy))
+    return tuple(resolved)
 
 
 def format_iscn_notation(

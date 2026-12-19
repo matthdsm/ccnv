@@ -23,7 +23,7 @@ from ccnv.models import BinResult, SegmentResult, iter_contig_runs, natural_sort
 type BinResults = Sequence[BinResult]
 
 STREAM_CHUNK_ROWS: Final[int] = 65_536
-_INVALID_CONTIG_RE: Final[re.Pattern[str]] = re.compile(r"[\s,><=;]")
+_INVALID_CONTIG_RE: Final[re.Pattern[str]] = re.compile(r"(?:^[#*]|[\s,><=;\x00])")
 _BED_TEXT_TRANS: Final[dict[int, str]] = str.maketrans(
     {"\t": " ", "\r": " ", "\n": " "}
 )
@@ -99,10 +99,11 @@ __all__ = [
 
 
 def validate_contig_name(name: str) -> None:
-    """Validate that a contig name is non-empty and free of whitespace or VCF/BED delimiters."""
+    """Validate that a contig name is non-empty and safe for VCF/BED/Tabix records."""
     if not name or _INVALID_CONTIG_RE.search(name) is not None:
         raise ValueError(
-            f"Invalid contig name {name!r}: must be non-empty and free of whitespace and ',><=;'"
+            f"Invalid contig name {name!r}: must be non-empty, must not start with '#' or '*', "
+            "and must be free of whitespace, NUL, and ',><=;'"
         )
 
 

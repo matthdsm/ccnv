@@ -277,59 +277,104 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
   let lastDrawWidth = NaN;
   let lastDrawHeight = NaN;
   let activeAxisName = "y3";
+  let cachedSegSig = null;
+  let cachedGeneLayers = null;
 
   const buildGeneTraces = (activeSegByContig, xRange, axisName, plotEl) => {
     activeAxisName = axisName;
-    for (const segs of activeSegByContig.values()) {
+    const sortedContigs = Array.from(activeSegByContig.keys()).sort((a, b) => a - b);
+    const sigParts = [axisName];
+    for (let c = 0; c < sortedContigs.length; c++) {
+      const ci = sortedContigs[c];
+      const segs = activeSegByContig.get(ci);
+      if (!segs || segs.length === 0) continue;
       if (segs.length > 1) segs.sort((a, b) => a.s - b.s);
+      sigParts.push(`#${ci}`);
+      for (let k = 0; k < segs.length; k++) {
+        const seg = segs[k];
+        sigParts.push(`${seg.s}:${seg.e}:${seg.activeCall || ""}:${seg.isDisc ? 1 : 0}`);
+      }
     }
-    const buckets = {
-      neutral: { x: [], y: [], t: [] },
-      gain: { x: [], y: [], t: [] },
-      loss: { x: [], y: [], t: [] },
-      disc: { x: [], y: [], t: [] }
-    };
-    for (let i = 0; i < allGenes.length; i++) {
-      const g = allGenes[i];
-      let state = "neutral";
-      const segs = activeSegByContig.get(g.ci);
-      if (segs) {
-        let bestOv = 0;
+    const segSig = sigParts.join("|");
+
+    if (cachedGeneLayers === null || segSig !== cachedSegSig) {
+      const segPrefMaxByContig = new Map();
+      for (let c = 0; c < sortedContigs.length; c++) {
+        const ci = sortedContigs[c];
+        const segs = activeSegByContig.get(ci);
+        if (!segs || segs.length === 0) continue;
+        const pref = new Float64Array(segs.length);
+        let runMax = -Infinity;
         for (let k = 0; k < segs.length; k++) {
-          const seg = segs[k];
-          if (seg.s >= g.e) break;
-          if (seg.e <= g.s) continue;
-          if (seg.isDisc) {
-            state = "disc";
-            break;
+          if (segs[k].e > runMax) runMax = segs[k].e;
+          pref[k] = runMax;
+        }
+        segPrefMaxByContig.set(ci, pref);
+      }
+
+      const buckets = {
+        neutral: { x: [], y: [], t: [] },
+        gain: { x: [], y: [], t: [] },
+        loss: { x: [], y: [], t: [] },
+        disc: { x: [], y: [], t: [] }
+      };
+      for (let i = 0; i < allGenes.length; i++) {
+        const g = allGenes[i];
+        let state = "neutral";
+        const segs = activeSegByContig.get(g.ci);
+        const pref = segPrefMaxByContig.get(g.ci);
+        if (segs && pref && segs.length > 0) {
+          let lo = 0, hi = pref.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (pref[mid] <= g.s) lo = mid + 1;
+            else hi = mid;
           }
-          const ov = Math.min(g.e, seg.e) - Math.max(g.s, seg.s);
-          if (ov > bestOv) {
-            bestOv = ov;
-            state = seg.activeCall;
+          let bestOv = 0;
+          for (let k = lo; k < segs.length; k++) {
+            const seg = segs[k];
+            if (seg.s >= g.e) break;
+            if (seg.e <= g.s) continue;
+            if (seg.isDisc) {
+              state = "disc";
+              break;
+            }
+            const ov = Math.min(g.e, seg.e) - Math.max(g.s, seg.s);
+            if (ov > bestOv) {
+              bestOv = ov;
+              state = seg.activeCall;
+            }
           }
         }
+        g.state = state;
+        const b = buckets[state];
+        b.x.push(g.x0, g.xMid, g.x1, null);
+        b.y.push(g.y, g.y, g.y, null);
+        b.t.push(g.hoverHtml, g.hoverHtml, g.hoverHtml, "");
       }
-      g.state = state;
-      const b = buckets[state];
-      b.x.push(g.x0, g.xMid, g.x1, null);
-      b.y.push(g.y, g.y, g.y, null);
-      b.t.push(g.hoverHtml, g.hoverHtml, g.hoverHtml, "");
-    }
 
-    const mkGeneLayer = (label, key) => ({
-      type: "scattergl",
-      mode: "lines+markers",
-      name: label,
-      yaxis: axisName,
-      x: buckets[key].x,
-      y: buckets[key].y,
-      text: buckets[key].t,
-      hoverinfo: "text",
-      line: { color: STATE_COLOR[key], width: 3.5 },
-      marker: { color: STATE_COLOR[key], size: 3.5, opacity: 0.85 },
-      showlegend: false
-    });
+      const mkGeneLayer = (label, key) => ({
+        type: "scattergl",
+        mode: "lines+markers",
+        name: label,
+        yaxis: axisName,
+        x: buckets[key].x,
+        y: buckets[key].y,
+        text: buckets[key].t,
+        hoverinfo: "text",
+        line: { color: STATE_COLOR[key], width: 3.5 },
+        marker: { color: STATE_COLOR[key], size: 3.5, opacity: 0.85 },
+        showlegend: false
+      });
+
+      cachedSegSig = segSig;
+      cachedGeneLayers = [
+        mkGeneLayer("Genes (Neutral)", "neutral"),
+        mkGeneLayer("Genes (Gain)", "gain"),
+        mkGeneLayer("Genes (Loss)", "loss"),
+        mkGeneLayer("Genes (Discordant)", "disc")
+      ];
+    }
 
     const dims = measureTrackDims(plotEl, axisName);
     const lbl = computeGeneLabels(xRange, dims.xLen, dims.yLen);
@@ -340,10 +385,10 @@ const initGeneTrack = ({ D, b64, offsets, escHtml, stripChr, contigMap, fmtInt, 
     lastDrawHeight = dims.yLen;
 
     return [
-      mkGeneLayer("Genes (Neutral)", "neutral"),
-      mkGeneLayer("Genes (Gain)", "gain"),
-      mkGeneLayer("Genes (Loss)", "loss"),
-      mkGeneLayer("Genes (Discordant)", "disc"),
+      { ...cachedGeneLayers[0] },
+      { ...cachedGeneLayers[1] },
+      { ...cachedGeneLayers[2] },
+      { ...cachedGeneLayers[3] },
       {
         type: "scatter",
         mode: "text",
