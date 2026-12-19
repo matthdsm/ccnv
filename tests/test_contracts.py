@@ -130,9 +130,32 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("2_28", ci)
         self.assertIn("pixi run cargo test --no-default-features", ci)
         self.assertIn("pixi run cargo clippy --no-default-features -- -D warnings", ci)
-        self.assertIn("pixi run docs-build", ci)
+        self.assertNotIn("docs-build", ci)
 
         ci_yaml = yaml.safe_load(ci)
+        ci_on = ci_yaml.get("on", ci_yaml.get(True))
+        expected_ci_ignores = {
+            "docs/**",
+            "README.md",
+            "CHANGELOG.md",
+            "AGENTS.md",
+            ".agents/**",
+            "scripts/render_metro_diagrams.py",
+            ".github/workflows/docs.yml",
+        }
+        for trigger in ("push", "pull_request"):
+            self.assertTrue(
+                expected_ci_ignores <= set(ci_on[trigger].get("paths-ignore", []))
+            )
+        self.assertNotIn("paths", ci_on["release"])
+        self.assertNotIn("paths-ignore", ci_on["release"])
+        checks_pixi = [
+            step
+            for step in ci_yaml["jobs"]["checks"].get("steps", [])
+            if str(step.get("uses", "")).startswith("prefix-dev/setup-pixi@")
+        ]
+        self.assertEqual(len(checks_pixi), 1)
+        self.assertEqual(checks_pixi[0]["with"]["environments"], "default")
         for job_name in ("wheel", "docker"):
             verify_steps = [
                 step
@@ -188,6 +211,25 @@ class TestPackagingContracts(unittest.TestCase):
         self.assertIn("actions/deploy-pages@v5", docs_wf)
         self.assertIn("path: docs/dist", docs_wf)
         self.assertNotIn("path: site", docs_wf)
+        self.assertIn("pixi run -e docs docs-build", docs_wf)
+        self.assertIn(
+            "pixi run -e docs python -m unittest tests/test_docs_markdown.py tests/test_starlight_docs_plugins.py tests/test_api_docs_contracts.py",
+            docs_wf,
+        )
+
+        docs_yaml = yaml.safe_load(docs_wf)
+        docs_on = docs_yaml.get("on", docs_yaml.get(True))
+        expected_docs_paths = {
+            "docs/**",
+            "scripts/render_metro_diagrams.py",
+            ".github/workflows/docs.yml",
+        }
+        for trigger in ("push", "pull_request"):
+            docs_paths = set(docs_on[trigger].get("paths", []))
+            self.assertTrue(expected_docs_paths <= docs_paths)
+            self.assertNotIn("CHANGELOG.md", docs_paths)
+            self.assertNotIn("src/**", docs_paths)
+        self.assertIn("workflow_dispatch", docs_on)
 
     def test_tracked_files_readable_and_obsolete_schemas_removed(self) -> None:
         from ccnv.io.parquet import write_text_atomic

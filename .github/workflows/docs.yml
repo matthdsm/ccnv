@@ -4,7 +4,16 @@ on:
     branches:
       - master
       - main
+    paths:
+      - "docs/**"
+      - "scripts/render_metro_diagrams.py"
+      - ".github/workflows/docs.yml"
   pull_request:
+    paths:
+      - "docs/**"
+      - "scripts/render_metro_diagrams.py"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,8 +40,12 @@ jobs:
             npm-docs-${{ runner.os }}-
       - name: Build documentation site
         run: pixi run -e docs docs-build
+      - name: Verify docs contracts
+        env:
+          PYTHONPATH: tests
+        run: pixi run -e docs python -m unittest tests/test_docs_markdown.py tests/test_starlight_docs_plugins.py tests/test_api_docs_contracts.py
       - name: Upload artifact
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs/dist
@@ -43,7 +56,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
