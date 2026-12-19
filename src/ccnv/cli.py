@@ -174,7 +174,8 @@ GcOption = Annotated[
         dir_okay=False,
         readable=True,
         help=(
-            "GC content track (.gc.ccnv/.ccnv, .bw/.bigWig, .bed/.bed.gz, or "
+            "GC content track (.gc.ccnv/.ccnv, .bw/.bigWig, "
+            ".bed/.bedgraph/.tsv/.txt (plain or .gz/.bgz/.bgzf), or "
             ".fa/.fasta/.fna)"
         ),
     ),
