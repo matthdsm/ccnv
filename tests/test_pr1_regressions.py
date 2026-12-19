@@ -8,8 +8,10 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+import pyarrow as pa
 import ruptures as rpt
 from helpers import make_sample_buffers, metadata_for
+from scipy.stats import norm
 from test_qc import _make_predict_sample_table
 from test_stats_segmentation import WeightedL2Cost
 
@@ -35,12 +37,15 @@ from ccnv.models import (
     SCAResult,
     SegmentResult,
 )
+from ccnv.predict import _sample_gc_from_inputs
 from ccnv.qc.predict import build_predict_qc_payload
 from ccnv.reference import assemble_reference_table
+from ccnv.stats.mosaic import integrate_bounded_loglik_gl16_summary
 from ccnv.stats.prenatal_sca import (
     DEFAULT_SCA_ANEUPLOID_PRIOR,
     SCA_ANEUPLOID_PRIOR_ENV,
     _truncated_normal_lower_mean,
+    classify_sca_ray_4d,
     classify_twin_pregnancy,
     fuse_active_fetal_fraction_student_t4,
     resolve_sca_priors,
@@ -547,6 +552,126 @@ class TestPR1NumericalRegressions(unittest.TestCase):
             bin_gc=gc_vals,
         )
         self.assertEqual(ann_gc[1].origin_call, "MATERNAL_UNINHERITED")
+
+    def test_sample_gc_from_inputs_rejects_negative_sentinel(self) -> None:
+        raw_sample = make_sample_buffers(
+            {"chr1": 10000},
+            bin_size=5000,
+            counts=[100, 100],
+            frag_gc_sums=[45.0, 55.0],
+        )
+        ref_table = pa.table(
+            {
+                "contig": pa.array(["chr1", "chr1"]).dictionary_encode(),
+                "start": pa.array([0, 5000], type=pa.int64()),
+                "end": pa.array([5000, 10000], type=pa.int64()),
+                "gc": pa.array([-1.0, 0.42], type=pa.float64()),
+            }
+        )
+        gc = _sample_gc_from_inputs(raw_sample, ref_table)
+        self.assertIsNotNone(gc)
+        assert gc is not None
+        self.assertAlmostEqual(float(gc[0]), 0.45, places=12)
+        self.assertAlmostEqual(float(gc[1]), 0.42, places=12)
+
+    def test_gl16_summary_inverts_posterior_cdf_quantiles(self) -> None:
+        mu, sig = 0.28, 0.004
+        _, _, _, ci_lo, ci_hi = integrate_bounded_loglik_gl16_summary(
+            lambda x: -0.5 * np.square((x - mu) / sig),
+            0.15,
+            0.90,
+            mode_hint=0.28,
+            peak_half_width=0.032,
+        )
+        dist = norm(mu, sig)
+        p_lo, p_hi = dist.cdf(0.15), dist.cdf(0.90)
+        exp_lo = float(dist.ppf(p_lo + 0.025 * (p_hi - p_lo)))
+        exp_hi = float(dist.ppf(p_lo + 0.975 * (p_hi - p_lo)))
+        self.assertAlmostEqual(ci_lo, exp_lo, delta=1e-5)
+        self.assertAlmostEqual(ci_hi, exp_hi, delta=1e-5)
+
+        _, _, _, u_lo, u_hi = integrate_bounded_loglik_gl16_summary(
+            lambda x: np.zeros_like(x),
+            0.0,
+            1.0,
+        )
+        self.assertAlmostEqual(u_lo, 0.025, delta=1e-6)
+        self.assertAlmostEqual(u_hi, 0.975, delta=1e-6)
+
+        mu_b, sig_b = 0.15, 0.01
+        _, _, _, b_lo, b_hi = integrate_bounded_loglik_gl16_summary(
+            lambda x: -0.5 * np.square((x - mu_b) / sig_b),
+            0.15,
+            0.90,
+            mode_hint=0.15,
+            peak_half_width=0.08,
+        )
+        dist_b = norm(mu_b, sig_b)
+        pb_lo, pb_hi = dist_b.cdf(0.15), dist_b.cdf(0.90)
+        exp_b_lo = float(dist_b.ppf(pb_lo + 0.025 * (pb_hi - pb_lo)))
+        exp_b_hi = float(dist_b.ppf(pb_lo + 0.975 * (pb_hi - pb_lo)))
+        self.assertAlmostEqual(b_lo, exp_b_lo, delta=1e-5)
+        self.assertAlmostEqual(b_hi, exp_b_hi, delta=1e-5)
+
+    def test_resolve_sca_priors_enforces_shared_lower_bound(self) -> None:
+        with self.assertRaisesRegex(ValueError, "1e-12"):
+            resolve_sca_priors("F", env={"CCNV_SCA_PRIOR_XO": "1e-20"})
+        priors = resolve_sca_priors("F", env={"CCNV_SCA_PRIOR_XO": "1e-12"})
+        self.assertEqual(priors["XO"], 1e-12)
+        res = classify_sca_ray_4d(
+            0.0,
+            0.01,
+            None,
+            0.01,
+            0.10,
+            0.02,
+            clinical_priors=priors,
+        )
+        self.assertTrue(math.isfinite(res.posterior))
+        priors_higher = dict(priors)
+        priors_higher["XO"] = 1e-11
+        res_hi = classify_sca_ray_4d(
+            0.0,
+            0.01,
+            None,
+            0.01,
+            0.10,
+            0.02,
+            clinical_priors=priors_higher,
+        )
+        self.assertGreater(res_hi.posteriors["XO"], res.posteriors["XO"])
+
+    def test_classify_twin_pregnancy_caps_ffy_above_max_total_ff(self) -> None:
+        res = classify_twin_pregnancy(
+            "M",
+            0.70,
+            0.02,
+            0.70,
+            0.01,
+            -0.35,
+            0.01,
+            0.90,
+            0.01,
+            None,
+            0.02,
+            0.70,
+            0.01,
+            "FFY",
+            twins=True,
+            ffa_cal=(0.0, 1.0),
+        )
+        self.assertEqual(res.twin.call, "FM")
+        self.assertGreaterEqual(res.twin.male_ff, 0.0)
+        self.assertLessEqual(res.twin.male_ff, res.active_ff)
+        self.assertLessEqual(res.active_ff, 0.60)
+        self.assertGreaterEqual(res.twin.female_ff, 0.0)
+        self.assertTrue(
+            math.isclose(
+                res.twin.male_ff + res.twin.female_ff,
+                res.active_ff,
+                abs_tol=1e-12,
+            )
+        )
 
 
 if __name__ == "__main__":

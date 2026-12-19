@@ -45,6 +45,8 @@ _SCA_STATE_PRIOR_ENVS: Final[dict[SCACall, str]] = {
     "XYY": "CCNV_SCA_PRIOR_XYY",
 }
 _OPPOSITE_SEX_SCA_PRIOR: Final[float] = 1e-6
+_MIN_SCA_PRIOR: Final[float] = 1e-12
+_MAX_TOTAL_FF: Final[float] = 0.60
 
 
 def _parse_prior_env(name: str, raw: str, *, upper: float) -> float:
@@ -52,11 +54,11 @@ def _parse_prior_env(name: str, raw: str, *, upper: float) -> float:
         val = float(raw.strip())
     except ValueError as err:
         raise ValueError(
-            f"environment variable {name} must be a finite float in (0, {upper}), got {raw!r}"
+            f"environment variable {name} must be a finite float in [{_MIN_SCA_PRIOR:g}, {upper}), got {raw!r}"
         ) from err
-    if not math.isfinite(val) or not (0.0 < val < upper):
+    if not math.isfinite(val) or not (_MIN_SCA_PRIOR <= val < upper):
         raise ValueError(
-            f"environment variable {name} must be a finite float in (0, {upper}), got {raw!r}"
+            f"environment variable {name} must be a finite float in [{_MIN_SCA_PRIOR:g}, {upper}), got {raw!r}"
         )
     return val
 
@@ -496,7 +498,7 @@ def classify_sca_ray_4d(
             if clinical_priors is not None
             else _SCA_DEFAULT_PRIORS[k]
         )
-        log_joints[k] = log_lik + math.log(max(prior_val, 1e-12))
+        log_joints[k] = log_lik + math.log(max(prior_val, _MIN_SCA_PRIOR))
 
     max_log = max(log_joints.values())
     unnorm = {k: math.exp(v - max_log) for k, v in log_joints.items()}
@@ -815,18 +817,18 @@ def classify_twin_pregnancy(
         has_sex_split = has_male_meas
 
         if call == "FM":
+            m_ff = min(hat_fy, _MAX_TOTAL_FF)
             if is_twin:
                 out_act_ff = float(
                     np.clip(
-                        _truncated_normal_lower_mean(f_auto, sigma_auto, hat_fy),
-                        hat_fy,
-                        0.60,
+                        _truncated_normal_lower_mean(f_auto, sigma_auto, m_ff),
+                        m_ff,
+                        _MAX_TOTAL_FF,
                     )
                 )
                 out_se = sigma_auto
                 out_src = _join_ff_sources(auto_srcs, fallback=active_ff_source)
-            m_ff = hat_fy
-            f_ff = max(0.0, (out_act_ff if is_twin else max(f_auto, f_lik)) - hat_fy)
+            f_ff = max(0.0, (out_act_ff if is_twin else max(f_auto, f_lik)) - m_ff)
             conf = (
                 float(np.clip(posteriors["FM"], 0.50, 0.999))
                 if is_twin

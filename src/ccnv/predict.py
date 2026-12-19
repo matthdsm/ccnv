@@ -327,7 +327,7 @@ def _sample_gc_from_inputs(
         s_idx = align_sample_to_grid_indices(
             raw_sample.meta, ref_contigs, ref_starts, ref_ends, allow_alias=True
         )
-        hit = (s_idx >= 0) & np.isfinite(ref_gc)
+        hit = (s_idx >= 0) & np.isfinite(ref_gc) & (ref_gc >= 0.0)
         gc_out[s_idx[hit]] = ref_gc[hit]
     if raw_sample.frag_gc_sum is not None:
         c_arr = np.asarray(raw_sample.count, dtype=np.float64)

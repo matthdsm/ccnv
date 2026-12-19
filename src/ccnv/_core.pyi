@@ -43,6 +43,10 @@ def pelt_weighted_l2(
 ) -> list[int]:
     """Run compiled Rust weighted L2 PELT change-point segmentation.
 
+    Guarantees exact global Optimal Partitioning optimality on the configured
+    ``jump`` breakpoint grid for all ``min_size >= 1`` and first-minimum
+    tie-breaking via delayed Killick pruning.
+
     Args:
         signal: ``(N, 2)`` float64 matrix of ``(values, weights)``.
         penalty: Per-changepoint penalty constant (e.g. mBIC).
@@ -50,7 +54,8 @@ def pelt_weighted_l2(
         jump: Candidate breakpoint stride in bins.
 
     Returns:
-        Sorted 0-based right-endpoint breakpoints ending at ``N`` (or ``[]`` when ``N == 0``).
+        Sorted 0-based right-endpoint breakpoints ending at ``N``, returning
+        ``[]`` for ``N == 0`` and ``[N]`` for ``0 < N < 2 * min_size``.
     """
 
 def read_alignment_header(
