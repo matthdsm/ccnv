@@ -27,12 +27,11 @@ from ccnv.models import (
     ReferenceQCOutputs,
     SchemaError,
     canonical_dictionary_array,
-    decode_dictionary_contigs,
     fixed_size_list_to_numpy,
     normalize_chr,
     qc_json_path,
 )
-from ccnv.qc.sample import write_qc_json
+from ccnv.qc.sample import _metric_float, _metric_int, write_qc_json
 from ccnv.stats.neighbors import compute_loco_prototype_support
 
 DEFAULT_MIN_REF_BINS: Final[int] = 150
@@ -43,8 +42,15 @@ CHRY_MIN_USABLE_PCT_FAIL: Final[float] = 20.0
 CHRY_MEAN_DIST_WARN: Final[float] = 5.0
 CHRY_MEAN_DIST_FAIL: Final[float] = 100.0
 COHORT_EXCLUDED_PCT_WARN: Final[float] = 20.0
+
+
+class _AutoDonorsUnset:
+    pass
+
+
 GERMLINE_SYS_VAR_WARN: Final[float] = 4e-4
 PRENATAL_SYS_VAR_WARN: Final[float] = 4e-5
+_AUTO_DONORS_UNSET: Final[_AutoDonorsUnset] = _AutoDonorsUnset()
 
 logger = logging.getLogger(__name__)
 
@@ -77,27 +83,10 @@ __all__ = [
     "compute_signal_contig_metrics",
     "evaluate_autosomal_or_female_verdict",
     "evaluate_male_verdict",
+    "finalize_reference_qc_outputs",
     "run_reference_qc_on_table",
     "write_reference_qc_json",
 ]
-
-
-def _metric_int(m: Mapping[str, object], key: str, default: int = 0) -> int:
-    val = m.get(key, default)
-    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
-        val, bool
-    ):
-        return int(val)
-    return default
-
-
-def _metric_float(m: Mapping[str, object], key: str, default: float = 0.0) -> float:
-    val = m.get(key, default)
-    if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(
-        val, bool
-    ):
-        return float(val)
-    return default
 
 
 def _escalate(current: tuple[str, str], candidate: tuple[str, str]) -> tuple[str, str]:
@@ -169,9 +158,14 @@ def compute_signal_contig_metrics(
     min_ref_bins: int,
     *,
     total_bins: int | None = None,
+    signal_mask: NDArray[np.bool_] | None = None,
 ) -> dict[str, object] | None:
     """Compute sex-signal contig (e.g. chrY) specific metrics for male branch."""
-    mask = np.asarray(contigs) == signal_contig
+    mask = (
+        signal_mask
+        if signal_mask is not None
+        else (np.asarray(contigs) == signal_contig)
+    )
     if not np.any(mask):
         if total_bins is None or total_bins <= 0:
             return None
@@ -370,12 +364,30 @@ def _anchored_prototype_support(
     return np.sum(np.where(first_active, p_cnt, 0), axis=1, dtype=np.int64)
 
 
+def _contig_code_mask(
+    contig_dict: pa.DictionaryArray,
+    target: str,
+) -> NDArray[np.bool_]:
+    codes = contig_dict.indices.to_numpy(zero_copy_only=False)
+    vocab = contig_dict.dictionary.to_pylist()
+    matches = [i for i, name in enumerate(vocab) if name == target]
+    if not matches:
+        return np.zeros(len(codes), dtype=np.bool_)
+    if len(matches) == 1:
+        return np.asarray(codes == matches[0], dtype=np.bool_)
+    return np.isin(codes, matches)
+
+
 def compute_branch_qc(
     table: pa.Table,
     branch_name: str,
     signal_contig: str | None,
     min_ref_bins: int,
     dist_scale: float = 1.0,
+    *,
+    auto_donors: tuple[NDArray[np.int64], int] | None | _AutoDonorsUnset = (
+        _AUTO_DONORS_UNSET
+    ),
 ) -> dict[str, object] | None:
     """Extract metrics and verdict for one reference branch."""
     branch_table = table.filter(pc.equal(table["branch"], branch_name))
@@ -412,15 +424,18 @@ def compute_branch_qc(
     )
     c_dict = canonical_dictionary_array(unmasked_table.column("contig"), "contig")
     c_codes = c_dict.indices.to_numpy(zero_copy_only=False)
-    contigs = list(decode_dictionary_contigs(c_dict))
 
-    auto_donors = (
-        _autosomal_prototype_donor_counts(table)
-        if branch_name in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX)
-        else None
-    )
-    if auto_donors is not None:
-        donor_counts, n_auto_donors = auto_donors
+    resolved_auto_donors: tuple[NDArray[np.int64], int] | None
+    if branch_name in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX):
+        resolved_auto_donors = (
+            _autosomal_prototype_donor_counts(table)
+            if isinstance(auto_donors, _AutoDonorsUnset)
+            else auto_donors
+        )
+    else:
+        resolved_auto_donors = None
+    if resolved_auto_donors is not None:
+        donor_counts, n_auto_donors = resolved_auto_donors
         n_refs = _anchored_prototype_support(pids, pweights, donor_counts)
         eff_min_refs = min(min_ref_bins, max(1, n_auto_donors // 2))
     else:
@@ -456,17 +471,19 @@ def compute_branch_qc(
 
     sig_metrics = None
     if branch_name == BRANCH_MALE_SEX and signal_contig:
-        all_contigs = decode_dictionary_contigs(branch_table.column("contig"))
-        total_sig = sum(1 for c in all_contigs if c == signal_contig)
+        b_dict = canonical_dictionary_array(branch_table.column("contig"), "contig")
+        total_sig = int(np.count_nonzero(_contig_code_mask(b_dict, signal_contig)))
         if total_sig > 0:
+            sig_mask = _contig_code_mask(c_dict, signal_contig)
             sig_metrics = compute_signal_contig_metrics(
-                contigs,
+                (),
                 signal_contig,
                 mean_d,
                 n_refs,
                 cutoff_outlier,
                 eff_min_refs,
                 total_bins=total_sig,
+                signal_mask=sig_mask,
             )
 
     metrics: dict[str, object] = {
@@ -570,6 +587,56 @@ def _evaluate_cohort_screening(
     return screening_data, 0, None
 
 
+def finalize_reference_qc_outputs(
+    qc: ReferenceQCOutputs,
+    *,
+    prefix: Path | str | None = None,
+    stage: Literal["reference", "ref-qc"] = "reference",
+    write_json: bool = True,
+    emit_stderr: bool = True,
+    run: Mapping[str, object] | None = None,
+) -> ReferenceQCOutputs:
+    """Attach optional run provenance, write QC JSON, and emit stderr summary for a precomputed QC result."""
+    qc_data = dict(qc.data)
+    if run is not None:
+        qc_data["run"] = dict(run)
+
+    json_path: Path | None = (
+        qc_json_path(prefix, stage) if (prefix is not None and write_json) else None
+    )
+    if json_path is not None:
+        write_reference_qc_json(json_path, qc_data)
+
+    if emit_stderr:
+        branches_qc = qc_data.get("branches")
+        auto_qc = (
+            branches_qc.get("autosomal") if isinstance(branches_qc, Mapping) else None
+        )
+        mask_info = ""
+        if isinstance(auto_qc, Mapping) and "mask_pct" in auto_qc:
+            mask_info = f", {_metric_float(auto_qc, 'mask_pct'):.1f}% masked"
+        params = qc_data.get("parameters")
+        is_flat = bool(params.get("flat")) if isinstance(params, Mapping) else False
+        cohort = qc_data.get("cohort")
+        sample_count = (
+            _metric_int(cohort, "sample_count") if isinstance(cohort, Mapping) else 0
+        )
+        cohort_info = "flat FASTA" if is_flat else f"{sample_count} samples"
+        suffix = f" -> {json_path}" if json_path is not None else ""
+        summary_line = (
+            f"Reference QC: {qc.overall_verdict} ({cohort_info}{mask_info}){suffix}"
+        )
+        sys.stderr.write(f"{summary_line}\n")
+        sys.stderr.flush()
+
+    return ReferenceQCOutputs(
+        json_path=json_path,
+        overall_verdict=qc.overall_verdict,
+        worst_severity=qc.worst_severity,
+        data=qc_data,
+    )
+
+
 def run_reference_qc_on_table(
     table: pa.Table,
     prefix: Path | str | None = None,
@@ -617,6 +684,12 @@ def run_reference_qc_on_table(
         is_flat,
         table.num_rows,
     )
+    has_sex_branch = any(
+        b in (BRANCH_FEMALE_SEX, BRANCH_MALE_SEX) for b in cnv_branch_names
+    )
+    shared_auto_donors = (
+        _autosomal_prototype_donor_counts(table) if has_sex_branch else None
+    )
     for branch_name in cnv_branch_names:
         branch_rank = (
             0
@@ -634,6 +707,7 @@ def run_reference_qc_on_table(
             signal_contig=signal_contig,
             min_ref_bins=min_ref_bins,
             dist_scale=dist_scale,
+            auto_donors=shared_auto_donors,
         )
         if b_qc is not None:
             branches_qc[branch_name] = b_qc
@@ -810,10 +884,6 @@ def run_reference_qc_on_table(
     sample_count = ref_meta.sample_count
     mode = str(ref_meta.mode)
 
-    json_path: Path | None = (
-        qc_json_path(prefix, stage) if (prefix is not None and write_json) else None
-    )
-
     qc_data: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "overall_verdict": overall_verdict,
@@ -854,28 +924,17 @@ def run_reference_qc_on_table(
         qc_data["prenatal"] = prenatal_qc
     if reference_path is not None:
         qc_data["reference_path"] = str(reference_path)
-    if run is not None:
-        qc_data["run"] = dict(run)
 
-    if json_path is not None:
-        write_reference_qc_json(json_path, qc_data)
-
-    if emit_stderr:
-        auto_qc = branches_qc.get("autosomal")
-        mask_info = ""
-        if isinstance(auto_qc, Mapping) and "mask_pct" in auto_qc:
-            mask_info = f", {_metric_float(auto_qc, 'mask_pct'):.1f}% masked"
-        cohort_info = "flat FASTA" if is_flat else f"{sample_count} samples"
-        suffix = f" -> {json_path}" if json_path is not None else ""
-        summary_line = (
-            f"Reference QC: {overall_verdict} ({cohort_info}{mask_info}){suffix}"
-        )
-        sys.stderr.write(f"{summary_line}\n")
-        sys.stderr.flush()
-
-    return ReferenceQCOutputs(
-        json_path=json_path,
-        overall_verdict=overall_verdict,
-        worst_severity=worst,
-        data=qc_data,
+    return finalize_reference_qc_outputs(
+        ReferenceQCOutputs(
+            json_path=None,
+            overall_verdict=overall_verdict,
+            worst_severity=worst,
+            data=qc_data,
+        ),
+        prefix=prefix,
+        stage=stage,
+        write_json=write_json,
+        emit_stderr=emit_stderr,
+        run=run,
     )

@@ -372,18 +372,6 @@ def _weighted_sample_with_dm(
     return moments, dm_summary
 
 
-def _weighted_sample_summary(
-    bufs: SampleBuffers,
-    target_bin_size: int,
-    w_24: NDArray[np.float64],
-    w_sq_24: NDArray[np.float64],
-    w_mid_24: NDArray[np.float64],
-) -> _FisherMoments:
-    return _weighted_sample_with_dm(
-        bufs, target_bin_size, w_24, w_sq_24, w_mid_24, None
-    )[0]
-
-
 def _read_pruned_fisher_with_dm(
     path: Path,
     target_bin_size: int,
@@ -469,27 +457,6 @@ def _read_pruned_fisher_with_dm(
         _summarize_sample_dm(bands, motifs, dm_plan) if dm_plan is not None else None
     )
     return moments, dm_summary
-
-
-def _read_pruned_fisher_summary(
-    path: Path,
-    target_bin_size: int,
-    expected_bins: int,
-    cohort_contig_lengths: Mapping[str, int],
-    w_24: NDArray[np.float64],
-    w_sq_24: NDArray[np.float64],
-    w_mid_24: NDArray[np.float64],
-) -> _FisherMoments:
-    return _read_pruned_fisher_with_dm(
-        path,
-        target_bin_size,
-        expected_bins,
-        cohort_contig_lengths,
-        w_24,
-        w_sq_24,
-        w_mid_24,
-        None,
-    )[0]
 
 
 @overload

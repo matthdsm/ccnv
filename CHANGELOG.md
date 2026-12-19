@@ -8,28 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **Schema `3.0.0` MAPQ & 8-Channel Cleavage Motifs**: Extended sample Parquet files to 9 columns (`mapq_sum`, `motif_groups`) and references to 18 columns (`ref_mean_mapq`) with continuous MAPQ precision weighting and single-end 5' cleavage motif origin calling.
-- **Default-On Germline Continuous Mosaic Calling**: Added `--mosaic/--no-mosaic` and `--min-mosaic-fraction` (default `0.15`) to `ccnv predict` with mosaic fractions/CIs across BED, VCF (`INFO/MOSAIC_FRAC`, `INFO/MOSAIC_CI`), ISCN, HTML reports, and `predict_qc.json`.
-- **Pre-EB Repeat Auto-Masking & Arm Systematic Variance**: Added 1%-trimmed polymorphic-repeat masking (`repeat_mask_summary`) and per-branch 16 Mb arm-scale systematic variance (`branch_sys_var_log2`) calibrated in `ccnv reference` and audited by `ccnv ref-qc`.
-- **Chaotic-Genome Malignancy Guard & Sample-Adaptive `LoD_FF`**: Added multi-chromosome chaotic-genome detection (`WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY`) overriding prenatal origin calls to `INDETERMINATE`, plus sample-adaptive 99%-power `35 Mb`/`3 Mb` `LoD_FF`.
+- **MAPQ Precision Weighting & 8-Channel Cleavage Motifs**: Extended sample Parquet files with `mapq_sum` and `motif_groups` and references with `ref_mean_mapq`, enabling continuous MAPQ weighting and single-end 5' cleavage motif origin calling.
+- **Default-On Germline Continuous Mosaic Calling**: Added `--mosaic/--no-mosaic` and `--min-mosaic-fraction` (default `0.15`) to `ccnv predict`, reporting mosaic fractions and CDF credible intervals in BED, VCF (`INFO/MOSAIC_FRAC`, `INFO/MOSAIC_CI`), ISCN, HTML, and `predict_qc.json`.
+- **Repeat Auto-Masking, Tail Dispersion & Arm Variance**: Added pre-PCA/pre-EB polymorphic-repeat masking (`repeat_mask_summary`), prototype-distance variance inflation, and 16 Mb arm systematic variance (`branch_sys_var_log2`) calibrated in `ccnv reference` and audited by `ccnv ref-qc`.
+- **Malignancy Guard, Adaptive `LoD_FF` & Configurable SCA Priors**: Added chaotic-genome detection (`WARN_CHAOTIC_GENOME_SUSPECTED_MALIGNANCY`), 99%-power `35 Mb`/`3 Mb` `LoD_FF`, and env-configurable SCA priors (`CCNV_SCA_ANEUPLOID_PRIOR`, `CCNV_SCA_PRIOR_*`) recorded in `predict_qc.json`.
 
 ### Changed
 
-- **Breaking Parquet Schema `3.0.0` Upgrade**: Bumped `SCHEMA_VERSION` from `2.0.0` to `3.0.0` with actionable regeneration errors for legacy `2.0.0` sample, GC track, and reference artifacts.
-- **Autosomal-Anchored Gonosome Reference & Prediction**: Anchored `female_sex` and `male_sex` (with `PAR1`/`PAR2`/`XTR` masking and female-ceiling `chrY` routing) strictly to diploid autosomes so `45,X`, `47,XXX`, `47,XXY`, `47,XYY`, and mosaic sex aneuploidies stay unbiased.
-- **Advisory-Only Twin Detection Under `--no-twins`**: Locked `twins=False` so singleton `gestation` and `active_ff` are never silently mutated, emitting `"suspected_twin_discordance"` when opposite-sex twin posterior exceeds `0.80`.
-- **Prenatal Calibration & Origin Model Upgrade**: Unified `100 kb` `FFA`/`FFX` exogenous GLMs, moved `FF_size` to 35 shift-invariant nested-CV features, calibrated within-sample 10 Mb DM concentrations, and switched 5-state origin depth scoring to Student-t4 with span priors.
-- **Ultra-HMW Leukocyte Lysis QC & Ungated Calling**: Gated `WARN_HIGH_LEUKOCYTE_DNA` strictly on `(380, 600] bp` `ultra_hmw_fraction > 0.03` to avoid physiological dinucleosome false alarms, and removed post-PELT `q <= 0.05` call gating.
-- **Generative Prenatal FF Calibration & Primary Ensemble `FF_size`**: Replaced step-threshold `FFA` variance inflation with linear Gaussian out-of-fold forward calibrations (`ffa_cal_*`, `ff_size_cal_*`) and switched `FF_size` to the 35-feature ensemble directly (`f_kl` fallback only).
-- **Prenatal Branch Cleanup & Symmetric Mode Matching**: Omitted the unused `male_sex` branch from `--mode prenatal` references to prevent false `ref-qc` failures, surfaced calibration diagnostics in `ref-qc`, and rejected mismatched `--mode` vs. reference runs in both directions.
-- **Germline Mosaic Multiplicity & Dispersion Control**: Tightened pre-EB repeat masking (`0.01 log2^2`), added biological prototype-distance tail variance inflation, and separated genome-wide mosaic discovery multiplicity from within-locus integer-vs-mosaic arbitration.
+- **Breaking Parquet Schema `3.0.0` Upgrade**: Bumped `SCHEMA_VERSION` from `2.0.0` to `3.0.0` (9 sample and 18 reference columns) with actionable regeneration errors for legacy `2.0.0` sample, GC track, and reference artifacts.
+- **Autosomal-Anchored Gonosome Modeling & PAR/XTR Masking**: Anchored `female_sex` and `male_sex` references to diploid autosomes with build-gated `PAR1`/`PAR2`/`XTR` masking and female-ceiling `chrY` routing so whole-chromosome and mosaic sex aneuploidies stay unbiased.
+- **Prenatal Fetal Fraction Calibration & Fusion**: Unified `100 kb` `FFA`/`FFX` Huber-gated GLMs, switched `FF_size` directly to the 35-feature ensemble with OOF forward calibrations, and fused active FF via variance-matched Student-t4 IRLS with a diffuse indirect precision floor.
+- **Prenatal SCA, Twin & Anchored Origin Models**: Added 4x4 whitened affine SCA rays with vote-safe `chrX` `45,X` splitting, made `--no-twins` advisory-only (`"suspected_twin_discordance"`), and anchored origin calling to neutral autosomes with smooth `10 Mb` priors and GC motif raking.
+- **Prenatal Branch Cleanup, Lysis QC & Call Gating**: Omitted `male_sex` from prenatal references, enforced symmetric `--mode` checks, gated `WARN_HIGH_LEUKOCYTE_DNA` on `(380, 600] bp` `ultra_hmw_fraction > 0.03`, removed `q <= 0.05` gating, and decoupled mosaic discovery from arbitration.
 
 ### Fixed
 
-- **Reference Training & Feature Fixes**: Switched MSY mixture to NB, added FFA Huber OOF gating, compound-Poisson Jensen bias and `null_mean`-before-HSM, 4x4 SCA whitening, unified EM, Hann taper, pre-PCA repeat masking, trimmed-var debiasing, and human PAR/XTR length gating.
-- **Prediction Segmentation, SCA & Origin Fixes**: Restored exact multi-bin PELT optimality, added env-configurable screening SCA priors (`0.002` default) in QC, and fixed posterior mosaic CIs, twin/FF fusion, smooth `10 Mb` origin priors, GC motif raking, LoD fallback, and rebinning dispersion.
-- **Prenatal SCA & Origin Edge Cases**: Fixed diagonal 4D SCA ray normalization and vote-safe `chrX` `45,X` splitting, corrected `5/4` Student-t4 active-FF curvature, and fixed GL16 quadrature aliasing and `100 kb` empty-slice warnings during prenatal reference fitting.
-- **Prenatal SCA, Twin & Origin Calibration**: Oriented affine 4D SCA rays and Student-t4 fusion with a diffuse indirect precision floor to stop shrinkage-driven discordance, and anchored fragmentomic/motif origin and `frag_llr_size` to each sample's neutral autosomes.
+- **Reference Training & Rebinning Stability**: Fixed MSY mixture overdispersion (Negative Binomial), compound-Poisson Jensen bias and mode baselines, unified fragmentomic EM and Hann periodicity, trimmed-variance debiasing, empty `100 kb` slices, and rebinned dispersion/MAPQ scaling.
+- **Prediction Segmentation, Twin & Origin Edge Cases**: Restored exact multi-bin PELT optimality, capped out-of-range twin FF with FM co-twin SCA ambiguity warnings, fixed boundary-peaked mosaic CDF integrals, honored `--gc` in motif raking, and added unscaled `LoD_FF` fallbacks.
+- **CLI, CRAM/FASTA, Track Parser & Report Hardening**: Fixed ~ path expansion, reference native bin-size default, multi-ref CRAM slices, short FASTA tails, strict BED/GTF/YAML/Parquet parsing, rebinned MAPQ scaling, mosaic/chrX edge cases, and BED/VCF/ISCN/HTML escaping.
+
+### Performance
+
+- **CRAM Streaming, Cohort Memory & HTML Gene Track Scaling**: Skipped redundant R2 CRAM decoding, fixed cohort chunk sizing and memmap cleanup, eliminated multi-gigabyte sex-branch copies, and added binary-search gene filtering for faster HTML zooming.
 
 ## [1.4.0] - 2026-12-10
 

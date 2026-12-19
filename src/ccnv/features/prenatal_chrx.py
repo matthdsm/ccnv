@@ -174,6 +174,7 @@ def _coarsen_weighted(
             s_s[0] == d_s[0]
             and s_e[-1] == d_e[-1]
             and bool(np.array_equal(s_s[1:], s_e[:-1]))
+            and bool(np.array_equal(d_s[1:], d_e[:-1]))
         ):
             den = rebin_counts(s_s, s_e, w_bp, d_s, d_e)
             pos = den > 0.0
@@ -182,20 +183,23 @@ def _coarsen_weighted(
                     num = rebin_counts(s_s, s_e, v_clean[s_idx, j] * w_bp, d_s, d_e)
                     out[d_idx[pos], j] = num[pos] / den[pos]
         else:
-            for k_pos, dst_row in enumerate(d_idx):
-                lo = int(np.searchsorted(s_e, d_s[k_pos], side="right"))
-                hi = int(np.searchsorted(s_s, d_e[k_pos], side="left"))
-                if lo >= hi:
+            los = np.searchsorted(s_e, d_s, side="right")
+            his = np.searchsorted(s_s, d_e, side="left")
+            for k_pos, (dst_row, lo_i, hi_i) in enumerate(
+                zip(d_idx.tolist(), los.tolist(), his.tolist(), strict=True)
+            ):
+                if lo_i >= hi_i:
                     continue
+                d_sk = d_s[k_pos]
+                d_ek = d_e[k_pos]
                 ov_len = np.maximum(
                     0,
-                    np.minimum(s_e[lo:hi], d_e[k_pos])
-                    - np.maximum(s_s[lo:hi], d_s[k_pos]),
+                    np.minimum(s_e[lo_i:hi_i], d_ek) - np.maximum(s_s[lo_i:hi_i], d_sk),
                 ).astype(np.float64)
-                ov = ov_len * w_f[lo:hi]
+                ov = ov_len * w_f[lo_i:hi_i]
                 den_k = float(np.sum(ov))
                 if den_k > 0.0:
-                    out[dst_row] = (ov @ v_clean[s_idx[lo:hi]]) / den_k
+                    out[dst_row] = (ov @ v_clean[s_idx[lo_i:hi_i]]) / den_k
     return out[:, 0] if is_1d else out
 
 

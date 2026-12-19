@@ -652,6 +652,60 @@ class TestAlignmentsIO(unittest.TestCase):
             self.assertEqual(res_t1["qc_counts"], res_t4["qc_counts"])
             self.assertEqual(int(res_t4["count"].sum()), len(populated_indices) * 2)
 
+    def test_cram_multiref_crai_falls_back_sequentially_and_rejects_corrupt(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            fa_path = root / "ref.fa"
+            fa_path.write_text(">chr1\n" + "ACGT" * 2500 + "\n", encoding="utf-8")
+            pysam.faidx(str(fa_path))
+            header = {
+                "HD": {"VN": "1.6", "SO": "coordinate"},
+                "SQ": [{"SN": "chr1", "LN": 10_000}],
+            }
+            rec = pysam.AlignedSegment()
+            rec.query_name = "r1"
+            rec.query_sequence = "ACGT" * 12
+            rec.flag = 0
+            rec.reference_id = 0
+            rec.reference_start = 100
+            rec.mapping_quality = 60
+            rec.cigarstring = "48M"
+            rec.query_qualities = pysam.qualitystring_to_array("I" * 48)
+            bam_path = root / "s.bam"
+            write_test_bam(bam_path, [rec], header=header, index=False)
+            cram_path = root / "s.cram"
+            with (
+                pysam.AlignmentFile(str(bam_path), "rb") as in_bam,
+                pysam.AlignmentFile(
+                    str(cram_path),
+                    "wc",
+                    template=in_bam,
+                    reference_filename=str(fa_path),
+                ) as out_cram,
+            ):
+                for r in in_bam:
+                    out_cram.write(r)
+            crai_path = Path(f"{cram_path}.crai")
+            with gzip.open(crai_path, "wt", encoding="ascii") as gz:
+                gz.write("-2\t0\t0\t0\t0\t10\n")
+            targets = [("chr1", 10_000)]
+            t1 = scan_alignment_bins_core(
+                str(cram_path), targets, 5_000, 20, False, 1, str(fa_path)
+            )
+            t2 = scan_alignment_bins_core(
+                str(cram_path), targets, 5_000, 20, False, 2, str(fa_path)
+            )
+            self._assert_scan_parity(t1, t2)
+            self.assertEqual(int(t2["count"].sum()), 1)
+
+            crai_path.write_bytes(b"not-valid-gzip")
+            with self.assertRaises(AlignmentError):
+                scan_alignment_bins_core(
+                    str(cram_path), targets, 5_000, 20, False, 2, str(fa_path)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

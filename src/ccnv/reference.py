@@ -63,7 +63,8 @@ from ccnv.models import (
     assemble_reference_table,
     parquet_path,
 )
-from ccnv.qc.reference import run_reference_qc_on_table
+from ccnv.models.results import ReferenceQCOutputs
+from ccnv.qc.reference import finalize_reference_qc_outputs, run_reference_qc_on_table
 from ccnv.qc.sample import (
     compute_stage_fingerprints,
     resolve_run_metadata,
@@ -110,10 +111,41 @@ def run(config: ReferenceConfig) -> Path:
     """Validate a cohort and write a versioned Schema v3.0.0 reference Parquet file."""
     started_at, started = start_run_timer()
     _validate_config(config)
+    prefix = config.prefix.expanduser()
     if config.samplesheet_path is not None:
         config = replace(config, entries=load_samplesheet(config.samplesheet_path))
     table = build_reference_table(_load_cohort(config), config)
-    path = parquet_path(config.prefix)
+    path = parquet_path(prefix)
+    inputs_fp: dict[str, object] = {}
+    pre_qc: ReferenceQCOutputs | None = None
+    if config.qc_report:
+        try:
+            inputs_fp, _ = compute_stage_fingerprints(
+                {
+                    "samplesheet": config.samplesheet_path,
+                    "fasta": config.fasta,
+                    "gc": config.gc,
+                    "mappability": config.mappability,
+                },
+                cohort_paths=[entry.filepath for entry in config.entries],
+                checksum=config.checksum,
+                threads=config.threads,
+            )
+            pre_qc = run_reference_qc_on_table(
+                table,
+                prefix=prefix,
+                reference_path=path,
+                write_json=False,
+                emit_stderr=False,
+                stage="reference",
+                cohort_sample_names=(
+                    [entry.filepath.name for entry in config.entries]
+                    if config.entries
+                    else None
+                ),
+            )
+        except (ReferenceQCError, OSError) as err:
+            raise ReferenceError(str(err)) from err
     logger.debug("writing reference parquet %s (%d rows)", path, table.num_rows)
     try:
         written = write_reference_parquet(table, path)
@@ -128,32 +160,20 @@ def run(config: ReferenceConfig) -> Path:
         size_kb,
         table.num_rows,
     )
-    if config.qc_report:
+    if config.qc_report and pre_qc is not None:
         try:
-            inputs_fp, outputs_fp = compute_stage_fingerprints(
-                {
-                    "samplesheet": config.samplesheet_path,
-                    "fasta": config.fasta,
-                    "gc": config.gc,
-                    "mappability": config.mappability,
-                },
-                {"reference_parquet": path},
-                cohort_paths=[entry.filepath for entry in config.entries],
+            _, outputs_fp = compute_stage_fingerprints(
+                {},
+                {"reference_parquet": parquet_path(config.prefix)},
                 checksum=config.checksum,
                 threads=config.threads,
             )
-            run_reference_qc_on_table(
-                table,
-                prefix=config.prefix,
-                reference_path=path,
+            finalize_reference_qc_outputs(
+                pre_qc,
+                prefix=prefix,
+                stage="reference",
                 write_json=True,
                 emit_stderr=True,
-                stage="reference",
-                cohort_sample_names=(
-                    [entry.filepath.name for entry in config.entries]
-                    if config.entries
-                    else None
-                ),
                 run=resolve_run_metadata(
                     "reference",
                     config,
@@ -192,6 +212,17 @@ def _compute_cohort_usable(
     )
 
 
+def _explicit_sexes(
+    entries: Sequence[SamplesheetEntry], n_samples: int
+) -> tuple[SexLabel | None, ...] | None:
+    if not entries or len(entries) != n_samples:
+        return None
+    return tuple(
+        "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
+        for e in entries
+    )
+
+
 def _apply_cohort_screening(
     cohort: Cohort,
     config: ReferenceConfig,
@@ -213,14 +244,7 @@ def _apply_cohort_screening(
         cohort_n_mask=cohort_n_mask,
         min_mappability=config.min_mappability,
     )
-    explicit_sexes: tuple[SexLabel | None, ...] | None = (
-        tuple(
-            "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
-            for e in config.entries
-        )
-        if config.entries and len(config.entries) == n_samples
-        else None
-    )
+    explicit_sexes = _explicit_sexes(config.entries, n_samples)
     screening = screen_cohort_samples(
         cohort,
         usable=cohort_usable,
@@ -311,7 +335,12 @@ def build_reference_table(
             cohort_gc, cohort_n_mask, cohort_gc_q = load_gc_track(
                 gc_src, cohort.contigs, cohort.starts, cohort.ends
             )
-            if config.gc is not None and config.fasta is not None:
+            if (
+                config.gc is not None
+                and config.fasta is not None
+                and config.gc.expanduser().resolve()
+                != config.fasta.expanduser().resolve()
+            ):
                 _, fasta_n_mask, _ = load_gc_track(
                     config.fasta, cohort.contigs, cohort.starts, cohort.ends
                 )
@@ -611,6 +640,15 @@ def _validate_config(config: ReferenceConfig) -> None:
                 f"prenatal_bin_size ({config.prenatal_bin_size}) must be >= "
                 f"bin_size ({config.bin_size})"
             )
+    if config.samplesheet_path is not None and config.entries:
+        raise ReferenceError("provide either samplesheet_path or entries, not both")
+    if config.entries:
+        seen_paths: set[Path] = set()
+        for entry in config.entries:
+            resolved_entry = entry.filepath.expanduser().resolve()
+            if resolved_entry in seen_paths:
+                raise ReferenceError(f"duplicate sample entry path: {entry.filepath}")
+            seen_paths.add(resolved_entry)
     has_samples, has_fasta = (
         bool(config.entries or config.samplesheet_path),
         config.fasta is not None,
@@ -693,14 +731,7 @@ def _resolve_sexes(
     """Resolve sample sex assignments, 2D outlier quarantine, and signal cutoff."""
     if not sex_contigs:
         return None, "none", None
-    explicit: tuple[SexLabel | None, ...] | None = (
-        tuple(
-            "male" if e.sex == "M" else ("female" if e.sex == "F" else None)
-            for e in config.entries
-        )
-        if config.entries and len(config.entries) == cohort.counts.shape[1]
-        else None
-    )
+    explicit = _explicit_sexes(config.entries, cohort.counts.shape[1])
     all_labeled = explicit is not None and all(x is not None for x in explicit)
     if signal is None:
         if all_labeled and explicit is not None:

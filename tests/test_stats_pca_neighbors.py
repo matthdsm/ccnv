@@ -779,8 +779,6 @@ class TestPrototypeNeighbors(unittest.TestCase):
     ) -> None:
         from unittest.mock import patch
 
-        import ccnv.stats.neighbors as nbr_mod
-
         rng = np.random.default_rng(71)
         n_bins, n_samples = 60, 8
         contigs = np.repeat(np.arange(3, dtype=np.int32), 20)
@@ -793,7 +791,9 @@ class TestPrototypeNeighbors(unittest.TestCase):
         ref_null, ref_disp, _, _ = calibrate_prototype_dispersion(
             counts, exp, contigs, usable, pids, pw, pca_rank=0, max_batch_memory_mb=64
         )
-        seen_spills: list[set[str]] = []
+        from ccnv.models.buffers import alloc_f32_matrix as real_alloc
+
+        seen_spills: list[np.memmap] = []
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ro_tmp = Path(tmpdir) / "ro_tmp"
@@ -802,26 +802,17 @@ class TestPrototypeNeighbors(unittest.TestCase):
             scratch = Path(tmpdir) / "nested" / "disp_scratch"
             try:
 
-                def _observe(
-                    values: np.ndarray,
-                    contig_ids: np.ndarray,
-                    proto_ids: np.ndarray,
-                    proto_weights: np.ndarray,
-                ) -> tuple[np.ndarray, np.ndarray]:
-                    if scratch.is_dir():
-                        files = {p.name for p in scratch.glob(".ccnv_disp_*/*")}
-                        if files:
-                            seen_spills.append(files)
-                    return evaluate_loco_prototype_baseline(
-                        values, contig_ids, proto_ids, proto_weights
-                    )
+                def _tracking_alloc(*args: object, **kwargs: object) -> np.ndarray:
+                    arr = real_alloc(*args, **kwargs)
+                    if isinstance(arr, np.memmap):
+                        seen_spills.append(arr)
+                    return arr
 
                 with (
                     patch.object(tempfile, "tempdir", str(ro_tmp)),
-                    patch.object(
-                        nbr_mod,
-                        "evaluate_loco_prototype_baseline",
-                        side_effect=_observe,
+                    patch(
+                        "ccnv.stats.neighbors.alloc_f32_matrix",
+                        side_effect=_tracking_alloc,
                     ),
                 ):
                     sp_null, sp_disp, _, _ = calibrate_prototype_dispersion(
@@ -837,8 +828,10 @@ class TestPrototypeNeighbors(unittest.TestCase):
                     )
 
                 self.assertTrue(scratch.is_dir())
-                self.assertIn({"loco_ratios.f32", "loco_lams.f32"}, seen_spills)
-                self.assertEqual(list(scratch.glob(".ccnv_disp_*")), [])
+                self.assertEqual(len(seen_spills), 2)
+                for mm in seen_spills:
+                    self.assertTrue(mm._mmap.closed)
+                self.assertEqual(list(scratch.iterdir()), [])
                 np.testing.assert_allclose(sp_null, ref_null, atol=1e-6)
                 np.testing.assert_allclose(sp_disp, ref_disp, atol=1e-6)
             finally:

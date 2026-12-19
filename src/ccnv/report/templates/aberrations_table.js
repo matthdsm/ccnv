@@ -340,31 +340,35 @@ const initAberrationsTable = ({
       else if (activeCall === "loss") nLoss++;
       if (isDisc) nDisc++;
       const rowType = activeCall || "discordant";
-      const cnValid = seg.rawCn !== null && activeCall !== null && (useInitialCalls || seg.origCall === activeCall);
-      const mosaicValid = !cnValid && seg.rawCn === null && seg.mosaicFrac !== null && seg.mosaicFrac !== undefined
-        && Number.isFinite(Number(seg.mosaicFrac)) && activeCall !== null && (useInitialCalls || seg.origCall === activeCall);
+      const callMatched = activeCall !== null && (useInitialCalls || seg.origCall === activeCall);
+      const cnValid = seg.rawCn !== null && callMatched;
+      const rawMosaic = seg.mosaicFrac !== null && seg.mosaicFrac !== undefined && Number.isFinite(Number(seg.mosaicFrac))
+        ? Number(seg.mosaicFrac)
+        : null;
+      const matchedMosaic = callMatched ? rawMosaic : null;
+      const mosaicValid = !cnValid && seg.rawCn === null && matchedMosaic !== null;
       const intCnVal = cnValid ? Number(seg.rawCn) : null;
       const cnDisp = cnValid
         ? (seg.rawCn >= 4 ? "4+" : String(seg.rawCn))
-        : (mosaicValid ? `mos (${(Number(seg.mosaicFrac) * 100).toFixed(1)}%)` : "\u2014");
+        : (mosaicValid ? `mos (${(matchedMosaic * 100).toFixed(1)}%)` : "\u2014");
       const cnVal = cnValid
         ? intCnVal
-        : (mosaicValid ? (seg.baselinePloidy ?? 2) + (activeCall === "gain" ? 1 : -1) * Number(seg.mosaicFrac) : null);
+        : (mosaicValid ? (seg.baselinePloidy ?? 2) + (activeCall === "gain" ? 1 : -1) * matchedMosaic : null);
       let iscnVal = null;
       if (hasCyto && activeCall !== null) {
         if (useInitialCalls && seg.origIscn) iscnVal = seg.origIscn;
         else {
           iscnVal = formatIscnNotation(
             seg.chrom, seg.cytoFirst, seg.cytoLast, seg.s, seg.e,
-            activeCall, intCnVal, seg.mosaicFrac, D.genome_build || null, seg.baselinePloidy
+            activeCall, intCnVal, matchedMosaic, D.genome_build || null, seg.baselinePloidy
           );
         }
       }
       const iscnDisp = iscnVal || "\u2014";
       const iscnTsv = iscnVal || "";
       const originDisp = seg.originCall
-        ? (seg.mosaicFrac !== null && seg.mosaicFrac !== undefined
-            ? `${seg.originCall} (${(Number(seg.mosaicFrac) * 100).toFixed(1)}%)`
+        ? (matchedMosaic !== null
+            ? `${seg.originCall} (${(matchedMosaic * 100).toFixed(1)}%)`
             : String(seg.originCall))
         : "\u2014";
       const ffDisp = seg.impliedFF !== null && seg.impliedFF !== undefined
@@ -404,7 +408,7 @@ const initAberrationsTable = ({
         qval: seg.qval,
         bc: seg.bc,
         originCall: seg.originCall,
-        mosaicFrac: seg.mosaicFrac,
+        mosaicFrac: matchedMosaic,
         originDisp,
         impliedFF: seg.impliedFF,
         expR: seg.expR,
@@ -510,7 +514,7 @@ const initAberrationsTable = ({
       const lines = [hdr.join("\t")];
       for (let i = 0; i < abVisibleRows.length; i++) {
         const rec = abVisibleRows[i];
-        const mosaicTsv = rec.mosaicFrac !== null && rec.mosaicFrac !== undefined
+        const mosaicTsv = rec.mosaicFrac !== null && rec.mosaicFrac !== undefined && Number.isFinite(Number(rec.mosaicFrac))
           ? Number(rec.mosaicFrac).toFixed(4)
           : "";
         const cols = [

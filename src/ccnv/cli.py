@@ -4,7 +4,7 @@ import json
 import logging
 import math
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -20,6 +20,7 @@ from ccnv.models.config import (
     DEFAULT_BIN_SIZE,
     DEFAULT_MIN_MAPPABILITY,
     DEFAULT_THREADS,
+    MAX_SCHEMA_COORD,
     AnalysisMode,
     CohortQcAction,
     ExtractConfig,
@@ -244,7 +245,7 @@ def extract(
         ),
     ] = None,
     bin_size: Annotated[
-        int, typer.Option(min=1, help="Target bin size in bases")
+        int, typer.Option(min=1, max=MAX_SCHEMA_COORD, help="Target bin size in bases")
     ] = DEFAULT_BIN_SIZE,
     fasta: FastaOption = None,
     min_mapq: Annotated[
@@ -362,8 +363,13 @@ def reference(
         ),
     ] = 100_000,
     bin_size: Annotated[
-        int, typer.Option(min=1, help="Target bin size in bases")
-    ] = DEFAULT_BIN_SIZE,
+        int | None,
+        typer.Option(
+            min=1,
+            max=MAX_SCHEMA_COORD,
+            help="Target bin size in bases (default: cohort native size, or 5000 for --fasta)",
+        ),
+    ] = None,
     all_contigs: Annotated[
         bool,
         typer.Option(
@@ -456,11 +462,15 @@ def reference(
     if samplesheet is not None and fasta is not None:
         _fail(ValueError("provide either --samplesheet or --fasta, not both"), 2)
 
+    effective_bin_size = (
+        DEFAULT_BIN_SIZE if (bin_size is None and fasta is not None) else bin_size
+    )
     with _cli_run_context(
         ctx,
         command="reference",
         prefix=prefix,
         loglevel=loglevel,
+        param_overrides={"bin_size": effective_bin_size},
     ):
         from ccnv.reference import run as run_reference
 
@@ -470,7 +480,7 @@ def reference(
                 autosomal_contigs=(
                     tuple(autosomal_contig) if autosomal_contig else None
                 ),
-                bin_size=bin_size,
+                bin_size=effective_bin_size,
                 checksum=checksum,
                 cohort_qc_action=cohort_qc_action,
                 fasta=fasta,
@@ -519,7 +529,9 @@ def ref_gc(
     bin_size: Annotated[
         int,
         typer.Option(
-            min=1, help="Base bin size in bases (coarsenable to integer multiples)"
+            min=1,
+            max=MAX_SCHEMA_COORD,
+            help="Base bin size in bases (coarsenable to integer multiples)",
         ),
     ] = DEFAULT_BIN_SIZE,
     all_contigs: Annotated[
@@ -836,10 +848,13 @@ def _cli_run_context(
     command: QCStage,
     prefix: Path,
     loglevel: LogLevel,
+    param_overrides: Mapping[str, object] | None = None,
 ) -> Iterator[None]:
     configure_logging(loglevel)
     started = perf_counter()
     params: dict[str, object] = dict(ctx.params)
+    if param_overrides:
+        params.update(param_overrides)
     if "prefix" in params:
         params["prefix"] = prefix
     try:

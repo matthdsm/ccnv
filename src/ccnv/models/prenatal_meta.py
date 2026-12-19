@@ -16,6 +16,8 @@ PRENATAL_METADATA_KEY: Final[bytes] = b"ccnv.prenatal"
 
 _MISSING: Final[object] = object()
 _NUM_MOTIF_GROUPS: Final[int] = 8
+_NUM_FRAG_BANDS: Final[int] = 24
+_FRAG_DENSITY_LEN: Final[int] = 571
 _FF_FRAG_DIM: Final[int] = 35
 _SIMPLEX_SUM_TOL: Final[float] = 1e-3
 
@@ -223,10 +225,52 @@ class PrenatalModelMetadata:
             )
         for attr in ("female_chrx_ratio_mean", "female_chrx_ratio_std", "alpha_1"):
             _as_float(getattr(self, attr), attr, finite=True)
-        if self.female_chrx_ratio_std < 0.0:
-            raise ValueError(
-                f"female_chrx_ratio_std must be non-negative, got {self.female_chrx_ratio_std!r}"
-            )
+        yfrac_val = _as_float(self.yfrac_threshold, "yfrac_threshold", finite=True)
+        if yfrac_val < 0.0:
+            raise ValueError(f"yfrac_threshold must be non-negative, got {yfrac_val!r}")
+        ffy_slope_val = _as_float(self.ffy_slope, "ffy_slope", finite=True)
+        if ffy_slope_val <= 0.0:
+            raise ValueError(f"ffy_slope must be positive, got {ffy_slope_val!r}")
+        for attr in ("female_chrx_ratio_std", "ffy_std", "ffa_std", "ff_size_std"):
+            std_val = _as_float(getattr(self, attr), attr, finite=True)
+            if std_val < 0.0:
+                raise ValueError(f"{attr} must be non-negative, got {std_val!r}")
+        for attr in ("mu_fetal_w", "mu_maternal_w"):
+            mu_val = getattr(self, attr)
+            if mu_val is not None:
+                parsed_mu = _as_float(mu_val, attr, finite=True)
+                if parsed_mu <= 0.0:
+                    raise ValueError(f"{attr} must be positive, got {parsed_mu!r}")
+        if self.band_fisher_weights is not None:
+            if (
+                not isinstance(self.band_fisher_weights, (list, tuple))
+                or len(self.band_fisher_weights) != _NUM_FRAG_BANDS
+            ):
+                raise ValueError(
+                    f"band_fisher_weights must contain {_NUM_FRAG_BANDS} elements"
+                )
+            for item in self.band_fisher_weights:
+                w_val = _as_float(item, "band_fisher_weights", finite=True)
+                if w_val < 0.0:
+                    raise ValueError(
+                        f"band_fisher_weights entries must be non-negative, got {w_val!r}"
+                    )
+        for attr in ("p_fetal_density", "p_maternal_density"):
+            dens = getattr(self, attr)
+            if dens is not None:
+                if not isinstance(dens, (list, tuple)) or len(dens) not in (
+                    _NUM_FRAG_BANDS,
+                    _FRAG_DENSITY_LEN,
+                ):
+                    raise ValueError(
+                        f"{attr} must contain {_NUM_FRAG_BANDS} or {_FRAG_DENSITY_LEN} elements"
+                    )
+                for item in dens:
+                    d_val = _as_float(item, attr, finite=True)
+                    if d_val < 0.0:
+                        raise ValueError(
+                            f"{attr} entries must be non-negative, got {d_val!r}"
+                        )
         if self.alpha_1 >= 0.0:
             raise ValueError(f"alpha_1 must be negative, got {self.alpha_1!r}")
         if self.ffa_oof_r2 is not None:

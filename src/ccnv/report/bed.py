@@ -15,7 +15,8 @@ from ccnv.report._common import (
     STREAM_CHUNK_ROWS,
     BinResults,
     ContigBinChunk,
-    bin_chunk_to_table,
+    _unpack_segment_batch,
+    _validate_segment_contigs,
     iter_contig_bin_chunks,
     max_bin_end,
     max_table_end,
@@ -168,21 +169,19 @@ def write_bins_bed_streaming(
         for chunk in iter_contig_bin_chunks(
             bin_results, contig_names, chunk_rows=BED_CHUNK_ROWS
         ):
-            tbl = bin_chunk_to_table(chunk)
             c_str = chunk.contig
-            starts = tbl.column("start").to_pylist()
-            ends = tbl.column("end").to_pylist()
-            ratios = tbl.column("ratio").to_pylist()
-            zscores = tbl.column("zscore").to_pylist()
-            weights = tbl.column("weight").to_pylist()
-            ref_sizes = tbl.column("reference_size").to_pylist()
-            masked_vals = tbl.column("masked").to_pylist()
+            n_rows = int(chunk.starts.size)
+            starts = chunk.starts.tolist()
+            ends = chunk.ends.tolist()
+            ratios = chunk.ratios.tolist()
+            zscores = chunk.zscores.tolist()
+            weights = chunk.weights.tolist()
+            ref_sizes = chunk.reference_sizes.tolist()
+            masked_vals = chunk.masked.tolist()
             branches: Iterable[str] = (
-                repeat(sanitize_bed_text(chunk.branch), tbl.num_rows)
+                repeat(sanitize_bed_text(chunk.branch), n_rows)
                 if isinstance(chunk.branch, str)
-                else (
-                    sanitize_bed_text(str(b)) for b in tbl.column("branch").to_pylist()
-                )
+                else (sanitize_bed_text(str(b)) for b in chunk.branch)
             )
             lines = [
                 f"{c_str}\t{s}\t{e}\t{c_str}:{s}-{e}\t"
@@ -220,90 +219,54 @@ def _format_segment_bed_batch(
     calls_only: bool,
     is_prenatal: bool,
 ) -> bytes:
-    contigs = batch.column("contig").to_pylist()
-    starts = batch.column("start").to_pylist()
-    ends = batch.column("end").to_pylist()
-    ratios = batch.column("ratio").to_pylist()
-    zscores = batch.column("zscore").to_pylist()
-    calls = batch.column("call").to_pylist()
+    cols = _unpack_segment_batch(
+        batch,
+        include_weights=not calls_only,
+        include_iscn=calls_only,
+        is_prenatal=is_prenatal,
+    )
     n = batch.num_rows
-    weights = batch.column("weight").to_pylist() if not calls_only else [None] * n
-    bin_counts = batch.column("bin_count").to_pylist() if not calls_only else [None] * n
-    col_names = set(batch.column_names)
-    iscns = (
-        batch.column("iscn").to_pylist()
-        if calls_only and "iscn" in col_names
-        else [None] * n
-    )
-    mosaic_fracs = (
-        batch.column("mosaic_fraction").to_pylist()
-        if "mosaic_fraction" in col_names
-        else [None] * n
-    )
-    mosaic_ci_lows = (
-        batch.column("mosaic_ci_low").to_pylist()
-        if "mosaic_ci_low" in col_names
-        else [None] * n
-    )
-    mosaic_ci_highs = (
-        batch.column("mosaic_ci_high").to_pylist()
-        if "mosaic_ci_high" in col_names
-        else [None] * n
-    )
-    if is_prenatal:
-        exp_ratios = batch.column("expected_ratio").to_pylist()
-        imp_ffs = batch.column("implied_ff").to_pylist()
-        discs = batch.column("discordant").to_pylist()
-        disc_reasons = batch.column("discordance_reason").to_pylist()
-        frag_srs = batch.column("frag_short_ratio").to_pylist()
-        frag_llrs = batch.column("frag_llr_size").to_pylist()
-        origins = batch.column("origin_call").to_pylist()
-    else:
-        exp_ratios = imp_ffs = discs = disc_reasons = frag_srs = frag_llrs = origins = [
-            None
-        ] * n
-
     lines: list[str] = []
     for idx in range(n):
         fields: list[str] = [
-            str(contigs[idx]),
-            str(starts[idx]),
-            str(ends[idx]),
-            _fmt_bed_float(ratios[idx], ""),
-            _fmt_bed_float(zscores[idx], ""),
+            str(cols.contigs[idx]),
+            str(cols.starts[idx]),
+            str(cols.ends[idx]),
+            _fmt_bed_float(cols.ratios[idx], ""),
+            _fmt_bed_float(cols.zscores[idx], ""),
         ]
         if calls_only:
-            fields.append(_fmt_bed_text(calls[idx]))
+            fields.append(_fmt_bed_text(cols.calls[idx]))
         else:
-            bc = bin_counts[idx]
+            bc = cols.bin_counts[idx]
             fields.extend(
                 [
-                    _fmt_bed_float(weights[idx], ""),
+                    _fmt_bed_float(cols.weights[idx], ""),
                     "" if bc is None else str(bc),
-                    _fmt_bed_text(calls[idx]),
+                    _fmt_bed_text(cols.calls[idx]),
                 ]
             )
         if is_prenatal:
             fields.extend(
                 [
-                    _fmt_bed_float(exp_ratios[idx], ""),
-                    _fmt_bed_float(imp_ffs[idx], ""),
-                    _fmt_bed_bool(discs[idx]),
-                    _fmt_bed_text(disc_reasons[idx]),
-                    _fmt_bed_float(frag_srs[idx], ""),
-                    _fmt_bed_float(frag_llrs[idx], ""),
-                    _fmt_bed_text(origins[idx]),
+                    _fmt_bed_float(cols.exp_ratios[idx], ""),
+                    _fmt_bed_float(cols.imp_ffs[idx], ""),
+                    _fmt_bed_bool(cols.discs[idx]),
+                    _fmt_bed_text(cols.disc_reasons[idx]),
+                    _fmt_bed_float(cols.frag_srs[idx], ""),
+                    _fmt_bed_float(cols.frag_llrs[idx], ""),
+                    _fmt_bed_text(cols.origins[idx]),
                 ]
             )
         fields.extend(
             [
-                _fmt_bed_float(mosaic_fracs[idx], "", 4),
-                _fmt_bed_float(mosaic_ci_lows[idx], "", 4),
-                _fmt_bed_float(mosaic_ci_highs[idx], "", 4),
+                _fmt_bed_float(cols.mosaic_fracs[idx], "", 4),
+                _fmt_bed_float(cols.mosaic_ci_lows[idx], "", 4),
+                _fmt_bed_float(cols.mosaic_ci_highs[idx], "", 4),
             ]
         )
         if calls_only:
-            fields.append(_fmt_bed_text(iscns[idx]))
+            fields.append(_fmt_bed_text(cols.iscns[idx]))
         lines.append("\t".join(fields) + "\n")
     return "".join(lines).encode("utf-8")
 
@@ -320,11 +283,7 @@ def write_segments_bed_streaming(
 ) -> Path:
     """Stream segment or call records in 65,536-row Arrow TSV slices to Rust BGZF+Tabix/CSI."""
     validate_threads(threads)
-    for seg in segments:
-        validate_contig_name(seg.contig)
-    if segments_table is not None and "contig" in segments_table.column_names:
-        for raw_c in dict.fromkeys(segments_table.column("contig").to_pylist()):
-            validate_contig_name(raw_c if isinstance(raw_c, str) else "")
+    _validate_segment_contigs(segments, segments_table)
     tbl = resolve_segments_table(
         segments,
         segments_table,

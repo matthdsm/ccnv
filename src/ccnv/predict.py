@@ -216,8 +216,7 @@ def _normalize_branches_once(
     sample_map: NDArray[np.float64] | None = None,
     tracks_loaded: bool = False,
 ) -> tuple[BinResult, ...]:
-    models = tuple(build_branch_model(inputs, branch) for branch in inputs.branches)
-    if not models:
+    if not inputs.branches:
         return ()
     if not tracks_loaded and (config.gc is not None or config.mappability is not None):
         sample_gc, sample_gc_q, sample_n_mask, sample_map = (
@@ -245,12 +244,12 @@ def _normalize_branches_once(
         or sample_map is not None
     )
     ordered_indices = [
-        i for i, m in enumerate(models) if m.branch == BRANCH_AUTOSOMAL
-    ] + [i for i, m in enumerate(models) if m.branch != BRANCH_AUTOSOMAL]
-    results: list[BinResult | None] = [None] * len(models)
+        i for i, branch in enumerate(inputs.branches) if branch == BRANCH_AUTOSOMAL
+    ] + [i for i, branch in enumerate(inputs.branches) if branch != BRANCH_AUTOSOMAL]
+    results: list[BinResult | None] = [None] * len(inputs.branches)
     auto_anchor: AutosomalAnchorState | None = None
     for idx in ordered_indices:
-        model = models[idx]
+        model = build_branch_model(inputs, inputs.branches[idx])
         if has_overrides:
             s_idx = align_sample_to_grid_indices(
                 inputs.sample.meta,
@@ -292,6 +291,7 @@ def _normalize_branches_once(
                 anchor=branch_anchor,
             )
         results[idx] = bin_res
+        del model
     return tuple(r for r in results if r is not None)
 
 
@@ -374,8 +374,15 @@ def run(config: PredictConfig) -> PredictionOutputs:
     """Run prediction and write bin, segment, call, and optional plot artifacts."""
     started_at, started = start_run_timer()
     _validate_config(config)
+    prefix = config.prefix.expanduser()
     if config.genes is not None and not config.plot:
         logger.warning("--genes is ignored when --no-plot is set")
+    if config.mode == "prenatal" and config.sex != "autosomal":
+        logger.warning("--sex is ignored in --mode prenatal")
+    if config.mode == "germline" and config.twins:
+        logger.warning("--twins is ignored in --mode germline")
+    if config.bins_vcf and not config.vcf:
+        logger.warning("--bins-vcf is ignored when --no-vcf is set")
     logger.debug("loading sample %s and reference %s", config.sample, config.reference)
     inputs = load_inputs(
         config.sample,
@@ -485,12 +492,23 @@ def run(config: PredictConfig) -> PredictionOutputs:
             raise PredictError(str(err)) from err
         if chry_bins is not None:
             bin_results = (*bin_results, chry_bins)
+    contig_lengths = inputs.contig_lengths
+    resolved_sex = inputs.sex
     branch_sys_var_log2 = (
         inputs.ref_meta.branch_sys_var_log2 if inputs.ref_meta is not None else None
     )
+    sample_bin_gc: NDArray[np.float64] | None = None
+    if config.mode == "prenatal" and prenatal_result is not None:
+        try:
+            sample_bin_gc = _sample_gc_from_inputs(
+                raw_sample, inputs.reference, override_gc=sample_gc
+            )
+        except (SchemaError, ValueError) as err:
+            raise PredictError(str(err)) from err
+    del inputs, msy_ctx, sample_gc, sample_gc_q, sample_n_mask, sample_map
     segments = segment_and_call(
         bin_results,
-        inputs.contig_lengths,
+        contig_lengths,
         penalty=config.penalty,
         z_threshold=config.z_threshold,
         ratio_threshold=config.ratio_threshold,
@@ -513,9 +531,6 @@ def run(config: PredictConfig) -> PredictionOutputs:
             else 0.0
         )
         try:
-            sample_bin_gc = _sample_gc_from_inputs(
-                raw_sample, inputs.reference, override_gc=sample_gc
-            )
             segments, lod_metrics, extra_warnings = annotate_sample_prenatal_segments(
                 segments,
                 raw_sample,
@@ -537,26 +552,8 @@ def run(config: PredictConfig) -> PredictionOutputs:
             prenatal_result, lod_metrics=lod_metrics, warnings=merged_warnings
         )
 
-    qc_json = qc_json_path(config.prefix, "predict")
+    qc_json = qc_json_path(prefix, "predict")
     try:
-        outputs = write_outputs(
-            prefix=config.prefix,
-            bins=bin_results,
-            segments=segments,
-            contig_lengths=inputs.contig_lengths,
-            plot=config.plot,
-            vcf=config.vcf,
-            bins_vcf=config.bins_vcf,
-            threads=config.threads,
-            cytobands=cytobands_track,
-            genes=genes_track,
-            z_threshold=config.z_threshold,
-            ratio_threshold=config.ratio_threshold,
-            prenatal_result=prenatal_result,
-            mode=config.mode,
-            qc_json_path=qc_json,
-            genome_build=genome_build,
-        )
         bundled_inputs: dict[str, tuple[str, str]] = {}
         if config.cytobands is None and cytobands_track is not None:
             bundled_inputs["cytobands"] = (
@@ -565,7 +562,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
             )
         if config.plot and config.genes is None and genes_track is not None:
             bundled_inputs["genes"] = ("ccnv.io", BUNDLED_HG38_GENES_RESOURCE)
-        inputs_fp, outputs_fp = compute_stage_fingerprints(
+        inputs_fp, _ = compute_stage_fingerprints(
             {
                 "sample": config.sample,
                 "reference": config.reference,
@@ -579,6 +576,30 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 "cytobands": config.cytobands,
                 "genes": config.genes if config.plot else None,
             },
+            bundled_inputs=bundled_inputs,
+            checksum=config.checksum,
+            threads=config.threads,
+        )
+        outputs = write_outputs(
+            prefix=prefix,
+            bins=bin_results,
+            segments=segments,
+            contig_lengths=contig_lengths,
+            plot=config.plot,
+            vcf=config.vcf,
+            bins_vcf=config.bins_vcf,
+            threads=config.threads,
+            cytobands=cytobands_track,
+            genes=genes_track,
+            z_threshold=config.z_threshold,
+            ratio_threshold=config.ratio_threshold,
+            prenatal_result=prenatal_result,
+            mode=config.mode,
+            qc_json_path=qc_json,
+            genome_build=genome_build,
+        )
+        _, outputs_fp = compute_stage_fingerprints(
+            {},
             {
                 "bins_bed": outputs.bins_bed,
                 "segments_bed": outputs.segments_bed,
@@ -588,7 +609,6 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 "calls_vcf": outputs.calls_vcf,
                 "plot_html": outputs.plot_html,
             },
-            bundled_inputs=bundled_inputs,
             checksum=config.checksum,
             threads=config.threads,
         )
@@ -600,8 +620,8 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 segments=segments,
                 prenatal_result=prenatal_result,
                 bin_results=bin_results,
-                sex=inputs.sex,
-                sample_name=config.prefix.name or "SAMPLE",
+                sex=resolved_sex,
+                sample_name=prefix.name or "SAMPLE",
                 run=resolve_run_metadata(
                     "predict",
                     config,
@@ -615,7 +635,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
         return outputs
     except OSError as err:
         raise PredictError(
-            f"failed to write prediction outputs for {config.prefix}: {err}"
+            f"failed to write prediction outputs for {prefix}: {err}"
         ) from err
 
 

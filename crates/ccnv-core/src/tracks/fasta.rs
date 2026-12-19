@@ -222,6 +222,7 @@ impl ContigBinScanner {
 
     fn finish(mut self) -> ContigGcCountArrays {
         if self.cur_bin < self.n_bins && self.pos > (self.cur_bin as u64) * self.bin_size {
+            self.win.flush_short_trailing_window(self.cur_eff_win);
             self.flush_current_bin();
         }
         (self.gc_bases, self.valid_bases, self.gc_quantile_counts)
@@ -879,5 +880,18 @@ mod tests {
         assert!(err_add.contains("overflow"), "unexpected error: {err_add}");
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn contig_bin_scanner_flushes_short_trailing_partial_bin_quantiles() {
+        use super::ContigBinScanner;
+
+        let mut scanner = ContigBinScanner::new(1000, 500).unwrap();
+        let seq = [b'G'; 620];
+        scanner.feed_bytes(&seq);
+        let (gb, vb, gqc) = scanner.finish();
+        assert_eq!(gb, vec![500, 120]);
+        assert_eq!(vb, vec![500, 120]);
+        assert_eq!(gqc[NUM_GC_QUANTILES + 7], 1);
     }
 }

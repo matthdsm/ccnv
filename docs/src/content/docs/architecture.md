@@ -218,7 +218,7 @@ flowchart LR
     PR_CHRY --> PG_5K
     PR_CHRY --> PG_ANCH["prenatal_grid.resolve_chry_anchor_ff"]
     PG_ANCH --> PM_FUSE
-    PR_CHRY --> N_DEV["normalization.apply_lower_tail_deviance_floor"]
+    PR_CHRY --> N_DEV["prenatal.apply_lower_tail_deviance_floor"]
     R_PRD --> S_C["predict.segment_and_call"]
     S_C --> R_PCR["_common.partition_contig_runs"]
     R_PCR --> DOM_RUN["domain.iter_contig_runs"]
@@ -236,7 +236,7 @@ flowchart LR
     R_PRD --> TR_CYTO["tracks.load_cytobands_track / tracks.load_default_cytobands_track"]
     R_PRD --> TR_GENE["genes.load_genes_track / genes.load_default_genes_track"]
     R_PRD --> R_OUT["report.write_outputs"]
-    R_OUT --> R_ISCN["iscn.annotate_segments_iscn / iscn.infer_contig_ploidies"]
+    R_OUT --> R_ISCN["iscn.annotate_segments_iscn / iscn.resolve_segment_ploidies / iscn.infer_contig_ploidies"]
     R_OUT --> R_BED["bed.write_bins_bed_streaming / bed.write_segments_bed_streaming"]
     R_OUT --> R_VCF["vcf.write_bins_vcf / vcf.write_segments_vcf"]
     R_OUT --> R_HTML["html.render_genome_plot"]

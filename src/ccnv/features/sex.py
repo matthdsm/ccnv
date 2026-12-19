@@ -141,7 +141,9 @@ def _sum_counts_by_sample(
     step = (
         chunk_rows
         if chunk_rows is not None and chunk_rows > 0
-        else max(1024, (64 * 1024 * 1024) // max(n_samples, 1))
+        else max(
+            1024, (64 * 1024 * 1024) // max(n_samples * int(counts.dtype.itemsize), 1)
+        )
     )
     for r0 in range(0, n_bins, step):
         r1 = min(r0 + step, n_bins)
@@ -357,16 +359,28 @@ def infer_germline_sex_2d(
     signal_contig: str | None = None,
     cutoff: float | None = None,
     explicit_labels: Sequence[SexLabel | None] | None = None,
+    sample_mask: NDArray[np.bool_] | None = None,
 ) -> SexInference:
     """Infer germline sex in 2D non-PAR/XTR (d_X, d_Y) ploidy space with 4.5-sigma ellipse quarantine."""
     if min_group_size < 1:
         raise ReferenceError("min_sex_group_size must be a positive integer")
-    n_bins, n_samples = cohort.counts.shape
+    n_bins, total_samples = cohort.counts.shape
     usable_arr = np.asarray(usable, dtype=np.bool_)
     if usable_arr.shape != (n_bins,):
         raise InvalidInputError("usable length must match cohort bin count")
+    if sample_mask is not None:
+        s_mask = np.asarray(sample_mask, dtype=np.bool_)
+        if s_mask.shape != (total_samples,):
+            raise InvalidInputError("sample_mask length must match cohort sample count")
+        if not bool(np.any(s_mask)):
+            raise ReferenceError("cannot infer sex on zero selected samples")
+    else:
+        s_mask = None
+    n_samples = total_samples if s_mask is None else int(np.count_nonzero(s_mask))
     empty_q = np.zeros(n_samples, dtype=np.bool_)
     lib_totals = _sum_counts_by_sample(cohort.counts)
+    if s_mask is not None:
+        lib_totals = lib_totals[s_mask]
     if np.any(lib_totals <= 0):
         raise ReferenceError("every sample must have a positive total count")
 
@@ -392,6 +406,8 @@ def infer_germline_sex_2d(
     auto_mask = auto_raw & usable_arr if np.any(auto_raw & usable_arr) else auto_raw
     exp_auto = float(np.sum(exposure[auto_mask]))
     sum_auto = _sum_counts_by_sample(cohort.counts, auto_mask)
+    if s_mask is not None:
+        sum_auto = sum_auto[s_mask]
     if exp_auto <= 0.0 or np.any(sum_auto <= 0.0):
         return SexInference(None, None, (), False, "zero autosomal depth", empty_q)
     rate_auto = sum_auto / exp_auto
@@ -406,11 +422,15 @@ def infer_germline_sex_2d(
     y_mask = _select_y_mask(y_clean, usable_arr, exposure, cohort.bin_size)
     denom_mask = usable_arr | y_mask
     denom_totals = _sum_counts_by_sample(cohort.counts, denom_mask)
+    y_sum = _sum_counts_by_sample(cohort.counts, y_mask)
+    if s_mask is not None:
+        denom_totals = denom_totals[s_mask]
+        y_sum = y_sum[s_mask]
     denom_safe = np.where(denom_totals > 0.0, denom_totals, lib_totals)
-    y_fracs = _sum_counts_by_sample(cohort.counts, y_mask) / denom_safe
+    y_fracs = y_sum / denom_safe
     recorded = tuple(float(v) for v in y_fracs)
     exp_y = max(float(np.sum(exposure[y_mask])), 1e-6)
-    raw_dy = 2.0 * (_sum_counts_by_sample(cohort.counts, y_mask) / exp_y) / rate_auto
+    raw_dy = 2.0 * (y_sum / exp_y) / rate_auto
 
     has_x = len(x_names) > 0
     if has_x:
@@ -425,7 +445,10 @@ def infer_germline_sex_2d(
             )
         x_mask = x_clean & usable_arr if np.any(x_clean & usable_arr) else x_clean
         exp_x = max(float(np.sum(exposure[x_mask])), 1e-6)
-        d_x = 2.0 * (_sum_counts_by_sample(cohort.counts, x_mask) / exp_x) / rate_auto
+        x_sum = _sum_counts_by_sample(cohort.counts, x_mask)
+        if s_mask is not None:
+            x_sum = x_sum[s_mask]
+        d_x = 2.0 * (x_sum / exp_x) / rate_auto
         cand_xy = (np.abs(d_x - 1.0) < 0.45) & (raw_dy > 0.20)
         y_scale = (
             float(np.median(raw_dy[cand_xy]))

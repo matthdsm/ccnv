@@ -98,9 +98,9 @@ def write_gc_track_parquet(
 
 def read_sample_buffers(path: Path | str) -> SampleBuffers:
     """Read and validate a sample Parquet artifact directly into SampleBuffers."""
-    return SampleBuffers.from_table(
-        pq.read_table(Path(path).expanduser()), validate=True
-    )
+    pf = pq.ParquetFile(Path(path).expanduser())
+    validate_schema(pf.schema_arrow, ArtifactKind.SAMPLE)
+    return SampleBuffers.from_table(pf.read(), validate=True)
 
 
 _PRUNED_COHORT_SAMPLE_COLS: tuple[str, str, str, str, str] = (
@@ -127,14 +127,14 @@ def _check_nullable_fixed_list_rg(
     n_rg: int,
     col_name: str,
     list_width: int,
-) -> bool:
+) -> bool | None:
     stats = col_meta.statistics if col_meta.is_stats_set else None
     if stats is not None and stats.has_null_count:
         non_null_rows = (int(col_meta.num_values) - n_rg) // (list_width - 1)
         if int(stats.null_count) > n_rg - non_null_rows:
             raise SchemaError(f"column {col_name!r} contains null list elements")
         return int(stats.null_count) < int(col_meta.num_values)
-    return int(col_meta.num_values) > n_rg
+    return None
 
 
 def read_pruned_cohort_sample(
@@ -171,6 +171,9 @@ def read_pruned_cohort_sample(
     motifs_col_idx = pf.schema_arrow.get_field_index("motif_groups")
     has_frag_bands = False
     has_motif_groups = False
+    missing_non_null_cols: set[str] = set()
+    missing_bands_rgs: list[int] = []
+    missing_motifs_rgs: list[int] = []
     for rg_idx in range(pf.num_row_groups):
         rg_meta = pf.metadata.row_group(rg_idx)
         n_rg = int(rg_meta.num_rows)
@@ -179,30 +182,55 @@ def read_pruned_cohort_sample(
         for col_name, ci in non_null_col_indices:
             c_meta = rg_meta.column(ci)
             c_stats = c_meta.statistics if c_meta.is_stats_set else None
-            if (
-                c_stats is not None
-                and c_stats.has_null_count
-                and c_stats.null_count > 0
+            if c_stats is not None and c_stats.has_null_count:
+                if c_stats.null_count > 0:
+                    raise SchemaError(
+                        f"column {col_name!r} contains unexpected null values"
+                    )
+            elif (
+                col_name not in _PRUNED_COHORT_SAMPLE_COLS
+                and pf.schema_arrow.field(ci).nullable
             ):
-                raise SchemaError(
-                    f"column {col_name!r} contains unexpected null values"
-                )
-        if _check_nullable_fixed_list_rg(
+                missing_non_null_cols.add(col_name)
+        bands_state = _check_nullable_fixed_list_rg(
             rg_meta.column(bands_col_idx), n_rg, "frag_bands", NUM_FRAG_BANDS
-        ):
+        )
+        if bands_state is True:
             has_frag_bands = True
-        if _check_nullable_fixed_list_rg(
+        elif bands_state is None:
+            missing_bands_rgs.append(rg_idx)
+        motifs_state = _check_nullable_fixed_list_rg(
             rg_meta.column(motifs_col_idx), n_rg, "motif_groups", NUM_MOTIF_GROUPS
-        ):
+        )
+        if motifs_state is True:
             has_motif_groups = True
+        elif motifs_state is None:
+            missing_motifs_rgs.append(rg_idx)
 
-    tbl = pf.read(columns=list(_PRUNED_COHORT_SAMPLE_COLS))
+    for col_name, missing_rgs in (
+        ("frag_bands", missing_bands_rgs),
+        ("motif_groups", missing_motifs_rgs),
+    ):
+        if not missing_rgs:
+            continue
+        col = pf.read_row_groups(missing_rgs, columns=[col_name]).column(0)
+        non_null_rows = pc.drop_null(col) if col.null_count > 0 else col
+        if pc.list_flatten(non_null_rows).null_count > 0:
+            raise SchemaError(f"column {col_name!r} contains null list elements")
+        if col.null_count < len(col):
+            if col_name == "frag_bands":
+                has_frag_bands = True
+            else:
+                has_motif_groups = True
+
+    read_cols = [*_PRUNED_COHORT_SAMPLE_COLS, *sorted(missing_non_null_cols)]
+    tbl = pf.read(columns=read_cols)
     if tbl.num_rows != expected_rows:
         raise SchemaError(
             f"sample row count {tbl.num_rows} is outside expected grid size "
             f"{expected_rows} for bin_size={sample_meta.bin_size}"
         )
-    for col_name in _PRUNED_COHORT_SAMPLE_COLS:
+    for col_name in read_cols:
         if tbl.column(col_name).null_count > 0:
             raise SchemaError(f"column {col_name!r} contains unexpected null values")
 

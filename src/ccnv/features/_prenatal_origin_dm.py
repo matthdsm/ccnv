@@ -273,26 +273,36 @@ def _neutral_autosomal_motif_gc_strata(
         return None
 
     neutral_mask = np.zeros(gc_arr.size, dtype=np.bool_)
-    contig_to_idx = {name: idx for idx, name in enumerate(contig_names)}
+    exact_runs: dict[str, tuple[int, int]] = {}
+    norm_runs: dict[str, tuple[int, int]] = {}
+    if bin_contigs.size > 0:
+        changes = np.flatnonzero(bin_contigs[1:] != bin_contigs[:-1]) + 1
+        run_starts = np.concatenate(([0], changes))
+        run_ends = np.concatenate((changes, [bin_contigs.size]))
+        for rs, re_idx in zip(run_starts.tolist(), run_ends.tolist(), strict=True):
+            raw_name = contig_names[int(bin_contigs[rs])]
+            exact_runs.setdefault(raw_name, (rs, re_idx))
+            norm_runs.setdefault(normalize_chr(raw_name), (rs, re_idx))
+    finite_usable = usable & np.isfinite(gc_arr)
     for seg in segments:
+        norm_seg = normalize_chr(seg.contig)
         is_auto = (
             seg.contig in autosomal_contigs
             if autosomal_contigs is not None
-            else normalize_chr(seg.contig) not in _NON_AUTOSOME_CHRS
+            else norm_seg not in _NON_AUTOSOME_CHRS
         )
         if seg.call is not None or not is_auto:
             continue
-        c_idx = contig_to_idx.get(seg.contig)
-        if c_idx is None:
+        bounds = exact_runs.get(seg.contig)
+        if bounds is None:
+            bounds = norm_runs.get(norm_seg)
+        if bounds is None:
             continue
-        on_seg = (
-            (bin_contigs == c_idx)
-            & (bin_starts >= seg.start)
-            & (bin_ends <= seg.end)
-            & usable
-            & np.isfinite(gc_arr)
-        )
-        neutral_mask |= on_seg
+        rs, re_idx = bounds
+        lo = rs + int(np.searchsorted(bin_starts[rs:re_idx], seg.start, side="left"))
+        hi = rs + int(np.searchsorted(bin_ends[rs:re_idx], seg.end, side="right"))
+        if lo < hi:
+            neutral_mask[lo:hi] |= finite_usable[lo:hi]
     n_neut = int(np.count_nonzero(neutral_mask))
     if n_neut < n_strata:
         return None

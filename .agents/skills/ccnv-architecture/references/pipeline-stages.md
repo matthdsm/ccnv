@@ -24,7 +24,7 @@ Detailed behavior for all five `ccnv` stages (germline and shared core). For `--
 
 - Ingest cohort via root-list YAML/JSON samplesheet (`-s/--samplesheet`) or build a flat uniform-depth model from reference FASTA (`--fasta`).
 - Validate sample layouts (reject mixed paired-end/single-end cohorts).
-- Rebin sample buffers to target bin size (default 5000 bp) when contig lengths match: vectorized NumPy `reduceat` fast-path preserving all channels on integer-multiple coarsening, or cumulative knot interpolation preserving `count` + `mapq_sum` while zeroing fragmentomic channels and dropping `ccnv.fragmentomics` on non-nested grids.
+- Rebin sample buffers to target bin size (cohort native size by default, or 5000 bp for `--fasta`) when contig lengths match: vectorized NumPy `reduceat` fast-path preserving all channels on integer-multiple coarsening, or cumulative knot interpolation preserving `count` + `mapq_sum` while zeroing fragmentomic channels and dropping `ccnv.fragmentomics` on non-nested grids.
 - Run pre-reference 4-check cohort anomaly screening (`cohort_qc.screen_cohort_samples`):
   1. low-depth/empty-autosome
   2. GC-detrended autosomal imbalance

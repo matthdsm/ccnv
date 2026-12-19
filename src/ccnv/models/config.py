@@ -107,6 +107,22 @@ def _require_bool(val: object, name: str) -> None:
         raise TypeError(f"{name} must be a boolean")
 
 
+def _require_bin_size(val: object, name: str = "bin_size") -> None:
+    _require_pos_int(val, name)
+    if isinstance(val, int) and val > MAX_SCHEMA_COORD:
+        raise ValueError(f"{name} {val} exceeds uint32 bounds ({MAX_SCHEMA_COORD})")
+
+
+def _require_unit_interval(val: float, name: str) -> None:
+    if not (0.0 <= val <= 1.0):
+        raise ValueError(f"{name} must be between 0.0 and 1.0")
+
+
+def _require_mode(val: object) -> None:
+    if val not in ("germline", "prenatal"):
+        raise ValueError(f"mode must be 'germline' or 'prenatal', got {val!r}")
+
+
 class AnalysisMode(StrEnum):
     """Allowed pipeline analysis modes."""
 
@@ -291,7 +307,7 @@ class ExtractConfig:
 
     def __post_init__(self) -> None:
         """Validate extraction configuration invariants."""
-        _require_pos_int(self.bin_size, "bin_size")
+        _require_bin_size(self.bin_size)
         _require_pos_int(self.threads, "threads")
         _require_bool(self.checksum, "checksum")
 
@@ -337,16 +353,12 @@ class ReferenceConfig:
         _require_pos_int(self.min_cohort_size, "min_cohort_size")
         _require_pos_int(self.min_sex_group_size, "min_sex_group_size")
         if self.bin_size is not None:
-            _require_pos_int(self.bin_size, "bin_size")
+            _require_bin_size(self.bin_size)
         _require_pos_int(self.prenatal_bin_size, "prenatal_bin_size")
         if isinstance(self.seed, bool) or not isinstance(self.seed, int):
             raise TypeError("seed must be an integer")
-        if not (0.0 <= self.min_mappability <= 1.0):
-            raise ValueError("min_mappability must be between 0.0 and 1.0")
-        if self.mode not in ("germline", "prenatal"):
-            raise ValueError(
-                f"mode must be 'germline' or 'prenatal', got {self.mode!r}"
-            )
+        _require_unit_interval(self.min_mappability, "min_mappability")
+        _require_mode(self.mode)
         _require_bool(self.checksum, "checksum")
         if self.cohort_qc_action not in ("exclude", "warn", "fail"):
             raise ValueError(
@@ -378,11 +390,7 @@ class ReferenceGCConfig:
             object.__setattr__(self, "fasta", Path(self.fasta))
         if self.prefix is not None and not isinstance(self.prefix, Path):
             object.__setattr__(self, "prefix", Path(self.prefix))
-        _require_pos_int(self.bin_size, "bin_size")
-        if self.bin_size > MAX_SCHEMA_COORD:
-            raise ValueError(
-                f"bin_size {self.bin_size} exceeds uint32 bounds ({MAX_SCHEMA_COORD})"
-            )
+        _require_bin_size(self.bin_size)
         _require_bool(self.all_contigs, "all_contigs")
         _require_pos_int(self.threads, "threads")
         _require_bool(self.checksum, "checksum")
@@ -440,20 +448,17 @@ class PredictConfig:
         """Validate prediction configuration invariants."""
         _require_pos_int(self.threads, "threads")
         _require_pos_int(self.min_reference_bins, "min_reference_bins")
-        _require_nonneg_int(self.mask_repeats, "mask_repeats")
+        _require_pos_int(self.mask_repeats, "mask_repeats")
         _require_nonneg_int(self.max_blacklist_gap, "max_blacklist_gap")
-        if not (0.0 <= self.min_mappability <= 1.0):
-            raise ValueError("min_mappability must be between 0.0 and 1.0")
+        _require_unit_interval(self.min_mappability, "min_mappability")
         if self.sex not in ("autosomal", "female", "male"):
             raise ValueError(
                 f"sex must be 'autosomal', 'female', or 'male', got {self.sex!r}"
             )
-        if self.mode not in ("germline", "prenatal"):
-            raise ValueError(
-                f"mode must be 'germline' or 'prenatal', got {self.mode!r}"
-            )
-        if not (0.0 <= self.min_fetal_fraction_warning <= 1.0):
-            raise ValueError("min_fetal_fraction_warning must be between 0.0 and 1.0")
+        _require_mode(self.mode)
+        _require_unit_interval(
+            self.min_fetal_fraction_warning, "min_fetal_fraction_warning"
+        )
         _require_bool(self.twins, "twins")
         _require_bool(self.checksum, "checksum")
         _require_bool(self.mosaic, "mosaic")

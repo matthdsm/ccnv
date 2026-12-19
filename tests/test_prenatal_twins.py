@@ -476,9 +476,9 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
     ) -> None:
         import ccnv.features.rebinning as rebin_mod
         from ccnv._core import FRAG_BAND_EDGES
-        from ccnv.features.cohort import (
-            _read_pruned_fisher_summary,
-            _weighted_sample_summary,
+        from ccnv.features.cohort_prenatal import (
+            _read_pruned_fisher_with_dm,
+            _weighted_sample_with_dm,
         )
         from ccnv.features.rebinning import rebin_sample_buffers
 
@@ -507,7 +507,9 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         w_24 = np.ones(num_bands, dtype=np.float64)
         w_sq_24 = np.ones(num_bands, dtype=np.float64)
         w_mid_24 = np.full(num_bands, 150.0, dtype=np.float64)
-        inmem_mom = _weighted_sample_summary(bufs, 10_000, w_24, w_sq_24, w_mid_24)
+        inmem_mom = _weighted_sample_with_dm(
+            bufs, 10_000, w_24, w_sq_24, w_mid_24, None
+        )[0]
         expected_big = float(2 * half_u32)
         self.assertEqual(float(inmem_mom[1][0]), expected_big)
         self.assertEqual(float(inmem_mom[1][1]), 30.0)
@@ -517,7 +519,7 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             pq_path = Path(tmpdir) / "big_sample.ccnv"
             write_sample_parquet(bufs.to_table(), pq_path)
-            disk_mom = _read_pruned_fisher_summary(
+            disk_mom = _read_pruned_fisher_with_dm(
                 pq_path,
                 10_000,
                 2,
@@ -525,7 +527,8 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
                 w_24,
                 w_sq_24,
                 w_mid_24,
-            )
+                None,
+            )[0]
         self.assertEqual(float(disk_mom[1][0]), expected_big)
         self.assertEqual(float(disk_mom[1][1]), 30.0)
         self.assertEqual(float(disk_mom[3][0]), expected_big)
@@ -544,15 +547,15 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
             frag_gc_sum=np.zeros(4, dtype=np.float32),
             frag_bands=None,
         )
-        unpaired_inmem = _weighted_sample_summary(
-            unpaired_bufs, 10_000, w_24, w_sq_24, w_mid_24
-        )
+        unpaired_inmem = _weighted_sample_with_dm(
+            unpaired_bufs, 10_000, w_24, w_sq_24, w_mid_24, None
+        )[0]
         np.testing.assert_array_equal(unpaired_inmem[0], [expected_big, 30.0])
 
         with tempfile.TemporaryDirectory() as tmpdir:
             unpaired_pq = Path(tmpdir) / "unpaired_big.ccnv"
             write_sample_parquet(unpaired_bufs.to_table(), unpaired_pq)
-            unpaired_disk = _read_pruned_fisher_summary(
+            unpaired_disk = _read_pruned_fisher_with_dm(
                 unpaired_pq,
                 10_000,
                 2,
@@ -560,7 +563,8 @@ class TestConcordantMaleTwinAndMosaicChrY(unittest.TestCase):
                 w_24,
                 w_sq_24,
                 w_mid_24,
-            )
+                None,
+            )[0]
         np.testing.assert_array_equal(unpaired_disk[0], [expected_big, 30.0])
 
         # SampleBuffers remains strictly uint32-typed on integer channels; wide moment

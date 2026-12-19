@@ -109,9 +109,7 @@ def prepare_covariate_multipliers(
         raw_gc = np.asarray(gc, dtype=np.float64)
         in_range = np.isfinite(raw_gc) & (raw_gc >= 0.0) & (raw_gc <= 1.0)
         if np.any(in_range):
-            map_out = np.where(
-                np.isfinite(raw_gc) & (raw_gc < 0.0), np.float32(0.0), map_out
-            )
+            map_out = np.where(in_range, map_out, np.float32(0.0))
         usable_gc = in_range & (map_out > 0.0)
         usable_gc = usable_gc if np.any(usable_gc) else in_range
         if np.any(usable_gc) and (med := float(np.median(raw_gc[usable_gc]))) > 0.0:

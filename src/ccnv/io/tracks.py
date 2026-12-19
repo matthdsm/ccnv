@@ -36,6 +36,7 @@ from ccnv.models import (
     is_canonical_contig,
     iter_contig_runs,
     natural_sort_key,
+    normalize_chr,
     select_layout,
 )
 
@@ -62,6 +63,18 @@ _FASTA_SUFFIXES: Final[frozenset[str]] = frozenset({".fa", ".fasta", ".fna"})
 _BIGWIG_SUFFIXES: Final[frozenset[str]] = frozenset({".bw", ".bigwig"})
 _BED_SUFFIXES: Final[frozenset[str]] = frozenset({".bed", ".bedgraph", ".tsv", ".txt"})
 _GZ_SUFFIXES: Final[frozenset[str]] = frozenset({".gz", ".bgz", ".bgzf"})
+_INT64_MIN: Final[int] = -(1 << 63)
+_INT64_MAX: Final[int] = (1 << 63) - 1
+
+
+def _is_ucsc_header_line(line: str) -> bool:
+    """Return True if a stripped line is blank, a comment, or a UCSC track/browser directive."""
+    return (
+        not line
+        or line[0] == "#"
+        or line in ("track", "browser")
+        or line.startswith(("track ", "track\t", "browser ", "browser\t"))
+    )
 
 
 def _has_gzip_magic(path: Path) -> bool:
@@ -94,83 +107,6 @@ def _ensure_uncompressed_file(
     if _has_gzip_magic(expanded):
         raise compressed_exc(compressed_msg)
     return expanded
-
-
-def _bin_weighted_mean(
-    bin_starts: NDArray[np.int64],
-    bin_ends: NDArray[np.int64],
-    iv_starts: NDArray[np.int64],
-    iv_ends: NDArray[np.int64],
-    iv_values: NDArray[np.float64],
-    *,
-    full_bin_denominator: bool = False,
-) -> NDArray[np.float64]:
-    """Compute overlap-weighted mean track value for sorted non-overlapping bins."""
-    n_bins = bin_starts.size
-    default_val = 0.0 if full_bin_denominator else np.nan
-    result = np.full(n_bins, default_val, dtype=np.float64)
-    if n_bins == 0 or iv_starts.size == 0:
-        return result
-
-    valid = np.isfinite(iv_values) & (iv_ends > iv_starts)
-    if not np.any(valid):
-        return result
-    iv_s = iv_starts[valid]
-    iv_e = iv_ends[valid]
-    iv_v = iv_values[valid]
-
-    first_bin = np.searchsorted(bin_ends, iv_s, side="right")
-    last_bin = np.searchsorted(bin_starts, iv_e, side="left")
-    has_overlap = first_bin < last_bin
-    if not np.any(has_overlap):
-        return result
-
-    iv_s = iv_s[has_overlap]
-    iv_e = iv_e[has_overlap]
-    iv_v = iv_v[has_overlap]
-    first_bin = first_bin[has_overlap]
-    last_bin = last_bin[has_overlap]
-
-    weighted_sum = np.zeros(n_bins, dtype=np.float64)
-    covered_len = np.zeros(n_bins, dtype=np.float64)
-
-    single = (last_bin - first_bin) == 1
-    if np.any(single):
-        b_idx = first_bin[single]
-        ov = np.minimum(iv_e[single], bin_ends[b_idx]) - np.maximum(
-            iv_s[single], bin_starts[b_idx]
-        )
-        pos = ov > 0
-        if np.any(pos):
-            b_pos = b_idx[pos]
-            w_pos = ov[pos].astype(np.float64)
-            weighted_sum += np.bincount(
-                b_pos, weights=w_pos * iv_v[single][pos], minlength=n_bins
-            )
-            covered_len += np.bincount(b_pos, weights=w_pos, minlength=n_bins)
-
-    multi_indices = np.flatnonzero(~single)
-    for idx in multi_indices:
-        b0 = int(first_bin[idx])
-        b1 = int(last_bin[idx])
-        s = int(iv_s[idx])
-        e = int(iv_e[idx])
-        v = float(iv_v[idx])
-        b_slice = slice(b0, b1)
-        ov = np.minimum(e, bin_ends[b_slice]) - np.maximum(s, bin_starts[b_slice])
-        pos = ov > 0
-        if np.any(pos):
-            w = ov[pos].astype(np.float64)
-            weighted_sum[b_slice][pos] += w * v
-            covered_len[b_slice][pos] += w
-
-    has_cov = covered_len > 0
-    if full_bin_denominator:
-        bin_lengths = np.maximum(bin_ends - bin_starts, 1).astype(np.float64)
-        result[has_cov] = weighted_sum[has_cov] / bin_lengths[has_cov]
-    else:
-        result[has_cov] = weighted_sum[has_cov] / covered_len[has_cov]
-    return result
 
 
 def _extract_contig_grid(
@@ -548,33 +484,71 @@ def _load_bed_gc(
     starts: NDArray[np.int64],
     ends: NDArray[np.int64],
 ) -> NDArray[np.float64]:
-    """Load per-bin GC fraction from a 0-based half-open BED/bedGraph/TSV file."""
+    """Stream overlap-weighted per-bin GC fractions from a 0-based half-open BED/bedGraph/TSV file."""
     resolved = path.expanduser()
     if not resolved.is_file():
         raise CovariateError(f"GC track file not found: {resolved}")
 
-    _extract_contig_grid(contigs, starts, ends)
+    specs, bin_size, placements = _extract_contig_grid(contigs, starts, ends)
     if starts.size == 0:
         return np.empty(0, dtype=np.float64)
 
-    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    total_core = placements[-1][1].stop
+    weighted_sum = np.zeros(total_core, dtype=np.float64)
+    covered_len = np.zeros(total_core, dtype=np.float64)
+    target_info = {
+        cname: (src_slice.start, contig_len)
+        for (cname, contig_len), (_, src_slice, _) in zip(
+            specs, placements, strict=True
+        )
+    }
+    target_slices = {
+        cname: src_slice
+        for (cname, _), (_, src_slice, _) in zip(specs, placements, strict=True)
+    }
+    lookup = ContigLookup.from_names(target_info.keys())
+    chrom_cache: dict[str, tuple[str, bool, int, tuple[int, int]] | None] = {}
+    exact_seen: set[str] = set()
+    alias_acc: dict[str, tuple[int, str, NDArray[np.float64], NDArray[np.float64]]] = {}
+    matched_any = False
     checked_header = False
-    raw_by_contig: dict[str, tuple[list[int], list[int], list[float]]] = {}
+    bin_len_f = float(bin_size)
+
+    def _add_interval(
+        wsum: NDArray[np.float64],
+        clen: NDArray[np.float64],
+        base: int,
+        cs: int,
+        ce: int,
+        val: float,
+    ) -> None:
+        b0, b1 = cs // bin_size, (ce - 1) // bin_size
+        if b0 == b1:
+            ov = float(ce - cs)
+            idx = base + b0
+            wsum[idx] += ov * val
+            clen[idx] += ov
+            return
+        ov0 = float((b0 + 1) * bin_size - cs)
+        i0 = base + b0
+        wsum[i0] += ov0 * val
+        clen[i0] += ov0
+        if b1 - b0 > 1:
+            mid = slice(i0 + 1, base + b1)
+            wsum[mid] += bin_len_f * val
+            clen[mid] += bin_len_f
+        ov1 = float(ce - b1 * bin_size)
+        i1 = base + b1
+        wsum[i1] += ov1 * val
+        clen[i1] += ov1
+
+    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    open_fn = gzip.open if is_gz else open
     try:
-        with (
-            gzip.open(resolved, "rt", encoding="utf-8")
-            if is_gz
-            else resolved.open("rt", encoding="utf-8")
-        ) as fh:
+        with open_fn(resolved, "rt", encoding="utf-8") as fh:
             for raw_line in fh:
                 line = raw_line.strip()
-                if (
-                    not line
-                    or line in ("track", "browser")
-                    or line.startswith(
-                        ("#", "track ", "track\t", "browser ", "browser\t")
-                    )
-                ):
+                if _is_ucsc_header_line(line):
                     continue
                 parts = line.split()
                 if len(parts) < 4:
@@ -591,52 +565,81 @@ def _load_bed_gc(
                     raise CovariateError(
                         f"{resolved}: invalid numeric coordinate or GC value"
                     ) from error
-                s_list, e_list, v_list = raw_by_contig.setdefault(
-                    parts[0], ([], [], [])
-                )
-                s_list.append(s_val)
-                e_list.append(e_val)
-                v_list.append(gc_val)
+                if not (
+                    _INT64_MIN <= s_val <= _INT64_MAX
+                    and _INT64_MIN <= e_val <= _INT64_MAX
+                ):
+                    raise CovariateError(
+                        f"{resolved}: invalid numeric coordinate or GC value"
+                    )
+                raw_chrom = parts[0]
+                if raw_chrom in chrom_cache:
+                    entry = chrom_cache[raw_chrom]
+                elif raw_chrom in target_info:
+                    entry = (raw_chrom, True, 0, target_info[raw_chrom])
+                    chrom_cache[raw_chrom] = entry
+                else:
+                    rc = lookup.resolve(raw_chrom)
+                    if rc is None:
+                        entry = None
+                    else:
+                        nt = normalize_chr(rc)
+                        rk = (
+                            1
+                            if raw_chrom == nt
+                            else (2 if raw_chrom == f"chr{nt}" else 3)
+                        )
+                        entry = (rc, False, rk, target_info[rc])
+                    chrom_cache[raw_chrom] = entry
+                if entry is None:
+                    continue
+                resolved_cname, is_exact, rank, (core_start, contig_len) = entry
+                matched_any = True
+                if is_exact:
+                    exact_seen.add(resolved_cname)
+                    alias_acc.pop(resolved_cname, None)
+                    target_w, target_c, base = weighted_sum, covered_len, core_start
+                else:
+                    if resolved_cname in exact_seen:
+                        continue
+                    prev = alias_acc.get(resolved_cname)
+                    if prev is None or rank < prev[0]:
+                        ts = target_slices[resolved_cname]
+                        span = ts.stop - ts.start
+                        a_w = np.zeros(span, dtype=np.float64)
+                        a_c = np.zeros(span, dtype=np.float64)
+                        alias_acc[resolved_cname] = (rank, raw_chrom, a_w, a_c)
+                    elif prev[1] != raw_chrom:
+                        continue
+                    else:
+                        a_w, a_c = prev[2], prev[3]
+                    target_w, target_c, base = a_w, a_c, 0
+                if not math.isfinite(gc_val) or e_val <= s_val:
+                    continue
+                clamped_s = max(s_val, 0)
+                clamped_e = min(e_val, contig_len)
+                if clamped_e <= clamped_s:
+                    continue
+                _add_interval(target_w, target_c, base, clamped_s, clamped_e, gc_val)
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as error:
         raise CovariateError(f"failed to read GC track {resolved}: {error}") from error
 
-    by_contig: dict[
-        str, tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]
-    ] = {}
-    try:
-        for contig_key, (s_list, e_list, v_list) in raw_by_contig.items():
-            by_contig[contig_key] = (
-                np.asarray(s_list, dtype=np.int64),
-                np.asarray(e_list, dtype=np.int64),
-                np.asarray(v_list, dtype=np.float64),
-            )
-    except OverflowError as error:
-        raise CovariateError(
-            f"{resolved}: invalid numeric coordinate or GC value"
-        ) from error
-
-    lookup = ContigLookup.from_names(by_contig.keys())
-    contig_arr = np.asarray(contigs, dtype=object)
-    out = np.full(starts.size, np.nan, dtype=np.float64)
-    matched_any = False
-
-    for contig in dict.fromkeys(contigs):
-        bed_contig = lookup.resolve(str(contig))
-        if bed_contig is None:
-            continue
-        matched_any = True
-        mask = contig_arr == contig
-        iv_starts, iv_ends, iv_vals = by_contig[bed_contig]
-        out[mask] = _bin_weighted_mean(
-            starts[mask],
-            ends[mask],
-            iv_starts,
-            iv_ends,
-            iv_vals,
-        )
-
     if not matched_any:
         raise CovariateError(f"GC track {resolved} contains none of the target contigs")
+    for cname, (_, _, a_w, a_c) in alias_acc.items():
+        ts = target_slices[cname]
+        weighted_sum[ts] = a_w
+        covered_len[ts] = a_c
+
+    core_vals = np.full(total_core, np.nan, dtype=np.float64)
+    has_cov = covered_len > 0.0
+    core_vals[has_cov] = weighted_sum[has_cov] / covered_len[has_cov]
+    if len(placements) == 1 and placements[0][2] is None:
+        return core_vals
+    out = np.empty(starts.size, dtype=np.float64)
+    for dst_slice, src_slice, bin_idx in placements:
+        chunk = core_vals[src_slice]
+        out[dst_slice] = chunk if bin_idx is None else chunk[bin_idx]
     return out
 
 
@@ -721,7 +724,8 @@ def load_gc_track(
     finite = np.isfinite(gc)
     if np.any(finite):
         fv = gc[finite]
-        if 1.0 < float(np.median(fv)) and float(np.max(fv)) <= 100.0 + 1e-5:
+        med = float(np.median(fv))
+        if 1.0 < med <= 100.0 + 1e-5 and float(np.percentile(fv, 99)) <= 100.0 + 1e-5:
             fv = fv / 100.0
         fv = np.where((fv >= -1e-5) & (fv <= 1.0 + 1e-5), np.clip(fv, 0.0, 1.0), fv)
         gc[finite] = fv
@@ -753,7 +757,7 @@ def _parse_cytoband_lines(
     bands: list[Cytoband] = []
     for raw_line in lines:
         line = raw_line.strip()
-        if not line or line.startswith(("#", "track", "browser")):
+        if _is_ucsc_header_line(line):
             continue
         fields = line.split("\t") if "\t" in line else line.split()
         if len(fields) < 4:
@@ -801,7 +805,8 @@ def load_cytobands_track(
     if not resolved.is_file():
         raise CovariateError(f"cytobands file not found: {resolved}")
 
-    open_fn = gzip.open if resolved.suffix.lower() == ".gz" else open
+    is_gz = resolved.suffix.lower() in _GZ_SUFFIXES or _has_gzip_magic(resolved)
+    open_fn = gzip.open if is_gz else open
     try:
         with open_fn(resolved, "rt", encoding="utf-8") as handle:
             return _parse_cytoband_lines(handle, contig_lengths)
@@ -867,27 +872,24 @@ def _matches_bundled_hg38_layout(
     return canonical_matches > 0
 
 
-def load_default_cytobands_track(
+def _resolve_bundled_hg38_contigs(
     contig_lengths: Mapping[str, int],
-    *,
     target_contigs: Iterable[str] | None = None,
-) -> tuple[Cytoband, ...] | None:
-    """Return bundled GRCh38 cytobands when canonical contigs match hg38 lengths."""
+) -> tuple[tuple[str, str], ...] | None:
+    """Resolve matching (sample_contig, hg38_contig) pairs for bundled GRCh38 tracks."""
     if isinstance(target_contigs, (str, bytes)):
         raise TypeError("target_contigs must be an iterable of contig names, not str")
     if not contig_lengths:
         return None
-
-    by_contig, hg38_lengths, hg38_lookup = _load_bundled_hg38_cytobands()
+    _, hg38_lengths, hg38_lookup = _load_bundled_hg38_cytobands()
     if not _matches_bundled_hg38_layout(contig_lengths, hg38_lengths, hg38_lookup):
         return None
-
     emit_names = (
         tuple(dict.fromkeys(target_contigs))
         if target_contigs is not None
         else tuple(contig_lengths.keys())
     )
-    bands: list[Cytoband] = []
+    pairs: list[tuple[str, str]] = []
     for sample_contig in emit_names:
         sample_len = contig_lengths.get(sample_contig, 0)
         if sample_len <= 0:
@@ -895,13 +897,28 @@ def load_default_cytobands_track(
         resolved = hg38_lookup.resolve(sample_contig)
         if resolved is None or hg38_lengths.get(resolved) != sample_len:
             continue
+        pairs.append((sample_contig, resolved))
+    return tuple(pairs)
+
+
+def load_default_cytobands_track(
+    contig_lengths: Mapping[str, int],
+    *,
+    target_contigs: Iterable[str] | None = None,
+) -> tuple[Cytoband, ...] | None:
+    """Return bundled GRCh38 cytobands when canonical contigs match hg38 lengths."""
+    pairs = _resolve_bundled_hg38_contigs(contig_lengths, target_contigs)
+    if pairs is None:
+        return None
+    by_contig, _, _ = _load_bundled_hg38_cytobands()
+    bands: list[Cytoband] = []
+    for sample_contig, resolved in pairs:
         for band in by_contig[resolved]:
             bands.append(
                 band
                 if band.contig == sample_contig
                 else replace(band, contig=sample_contig)
             )
-
     return tuple(
         sorted(bands, key=lambda b: (natural_sort_key(b.contig), b.start, b.end))
     )

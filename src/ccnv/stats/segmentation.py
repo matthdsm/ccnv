@@ -491,7 +491,7 @@ def _segment_and_prescore_contig(
         max_blacklist_gap=max_blacklist_gap,
     )
     if s_bins.size == 0:
-        return []
+        return [], 0
 
     clean_w, seg_w, seg_u, seg_ratios = _reduce_segment_means(
         c_ratios, c_weights, u, s_bins, e_bins

@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use noodles::core::Region;
 use noodles::fasta;
 
 pub(super) type HandoffRecord = Arc<Mutex<Option<(Vec<u8>, fasta::Record)>>>;
@@ -18,7 +17,7 @@ pub(super) struct ContigSlot {
 
 pub(super) struct BoundedIndexedFasta {
     fasta_path: PathBuf,
-    fai_index: fasta::fai::Index,
+    fai_records: HashMap<Vec<u8>, fasta::fai::Record>,
     slots: HashMap<Vec<u8>, ContigSlot>,
     disk_loads: AtomicUsize,
 }
@@ -31,12 +30,15 @@ impl BoundedIndexedFasta {
 
     pub(super) fn from_index(fasta_path: &Path, fai_index: fasta::fai::Index) -> Arc<Self> {
         let mut slots = HashMap::with_capacity(fai_index.as_ref().len());
+        let mut fai_records = HashMap::with_capacity(fai_index.as_ref().len());
         for rec in fai_index.as_ref() {
-            slots.entry(rec.name().to_vec()).or_default();
+            let name = rec.name().to_vec();
+            slots.entry(name.clone()).or_default();
+            fai_records.insert(name, rec.clone());
         }
         Arc::new(Self {
             fasta_path: fasta_path.to_path_buf(),
-            fai_index,
+            fai_records,
             slots,
             disk_loads: AtomicUsize::new(0),
         })
@@ -114,6 +116,59 @@ pub(super) struct IndexedFastaAdapter {
     pub(super) handoff: HandoffRecord,
 }
 
+fn read_contig_from_fai(fasta_path: &Path, rec: &fasta::fai::Record) -> io::Result<fasta::Record> {
+    let seq_len = usize::try_from(rec.length())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "contig length overflows usize"))?;
+    let line_bases = usize::try_from(rec.line_base_count().get())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "FAI line_bases overflows usize"))?;
+    let line_width = usize::try_from(rec.line_width().get())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "FAI line_width overflows usize"))?;
+    if line_width < line_bases {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid FASTA .fai record line dimensions",
+        ));
+    }
+    let pad = i64::try_from(line_width - line_bases)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "FAI line padding overflows i64"))?;
+    let file = File::open(fasta_path)?;
+    let file_len = file.metadata()?.len();
+    if file_len
+        .checked_sub(rec.position())
+        .is_none_or(|rem| rec.length() > rem)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "FASTA file truncated relative to .fai record",
+        ));
+    }
+    let mut reader = BufReader::new(file);
+    reader.seek(SeekFrom::Start(rec.position()))?;
+    let mut seq = Vec::new();
+    seq.try_reserve_exact(seq_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FAI contig length exceeds allocatable size",
+        )
+    })?;
+    seq.resize(seq_len, 0);
+    let full_lines = seq_len / line_bases;
+    let rem_bases = seq_len % line_bases;
+    let mut pos = 0usize;
+    for i in 0..full_lines {
+        reader.read_exact(&mut seq[pos..pos + line_bases])?;
+        pos += line_bases;
+        if pad > 0 && (i + 1 < full_lines || rem_bases > 0) {
+            reader.seek_relative(pad)?;
+        }
+    }
+    if rem_bases > 0 {
+        reader.read_exact(&mut seq[pos..pos + rem_bases])?;
+    }
+    let def = fasta::record::Definition::new(String::from_utf8_lossy(rec.name()).into_owned(), None);
+    Ok(fasta::Record::new(def, fasta::record::Sequence::from(seq)))
+}
+
 impl fasta::repository::Adapter for IndexedFastaAdapter {
     fn get(&mut self, name: &[u8]) -> Option<io::Result<fasta::Record>> {
         if let Ok(mut guard) = self.handoff.lock()
@@ -121,15 +176,9 @@ impl fasta::repository::Adapter for IndexedFastaAdapter {
         {
             return guard.take().map(|(_, rec)| Ok(rec));
         }
-        if !self.shared.slots.contains_key(name) {
-            return None;
-        }
+        let fai_rec = self.shared.fai_records.get(name)?;
         self.shared.disk_loads.fetch_add(1, Ordering::Relaxed);
-        let res = fasta::io::indexed_reader::Builder::default()
-            .set_index(self.shared.fai_index.clone())
-            .build_from_path(&self.shared.fasta_path)
-            .and_then(|mut reader| reader.query(&Region::new(name, ..)));
-        Some(res)
+        Some(read_contig_from_fai(&self.shared.fasta_path, fai_rec))
     }
 }
 
@@ -333,5 +382,57 @@ mod tests {
 
         let _ = std::fs::remove_file(&reg_fa);
         let _ = std::fs::remove_file(&irr_fa);
+    }
+
+    #[test]
+    fn direct_fai_seek_reads_multiline_fasta_with_and_without_trailing_newline() {
+        let dir = std::env::temp_dir();
+        for (tag, payload, expected_chr2) in [
+            ("lf", b">chr1\nACGT\nTGCA\n>chr2\nGGGG\nCCCC\n" as &[u8], b"GGGGCCCC"),
+            ("nolf", b">chr1\nACGT\nTGCA\n>chr2\nGGGG\nCCCC", b"GGGGCCCC"),
+        ] {
+            let fa = dir.join(format!("ccnv_fai_seek_{tag}_{}.fa", std::process::id()));
+            let fai = dir.join(format!("ccnv_fai_seek_{tag}_{}.fa.fai", std::process::id()));
+            std::fs::write(&fa, payload).unwrap();
+            std::fs::write(&fai, b"chr1\t8\t6\t4\t5\nchr2\t8\t22\t4\t5\n").unwrap();
+
+            let shared = BoundedIndexedFasta::open(&fa, &fai).unwrap();
+            shared.prepare_contig_tile_counts(&HashMap::from([
+                (b"chr1".as_slice(), 1),
+                (b"chr2".as_slice(), 1),
+            ]));
+            let g1 = shared.acquire_contig_tile(b"chr1").unwrap();
+            assert_eq!(g1.repo.get(b"chr1").unwrap().unwrap().as_ref().as_ref(), b"ACGTTGCA");
+            let g2 = shared.acquire_contig_tile(b"chr2").unwrap();
+            assert_eq!(
+                g2.repo.get(b"chr2").unwrap().unwrap().as_ref().as_ref(),
+                expected_chr2
+            );
+            let _ = std::fs::remove_file(&fa);
+            let _ = std::fs::remove_file(&fai);
+        }
+    }
+
+    #[test]
+    fn direct_fai_seek_rejects_u64_max_length_without_panicking() {
+        let dir = std::env::temp_dir();
+        let fa = dir.join(format!("ccnv_fai_overflow_{}.fa", std::process::id()));
+        let fai = dir.join(format!("ccnv_fai_overflow_{}.fa.fai", std::process::id()));
+        std::fs::write(&fa, b">chr1\nACGT\n").unwrap();
+        std::fs::write(&fai, b"chr1\t18446744073709551615\t6\t4\t5\n").unwrap();
+
+        let shared = BoundedIndexedFasta::open(&fa, &fai).unwrap();
+        shared.prepare_contig_tile_counts(&HashMap::from([(b"chr1".as_slice(), 1)]));
+        let err = match shared.acquire_contig_tile(b"chr1") {
+            Ok(_) => panic!("expected error for truncated FASTA / u64::MAX .fai length"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("truncated") || err.contains("allocatable"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_file(&fa);
+        let _ = std::fs::remove_file(&fai);
     }
 }

@@ -52,6 +52,7 @@ from ccnv.report.iscn import (
     format_iscn_notation,
     infer_contig_ploidies,
     resolve_cytoband_bounds,
+    resolve_segment_ploidies,
 )
 from ccnv.report.vcf import (
     _validate_vcf_sample_name,
@@ -85,6 +86,7 @@ __all__ = [
     "natural_sort_key",
     "render_genome_plot",
     "resolve_cytoband_bounds",
+    "resolve_segment_ploidies",
     "resolve_segments_table",
     "segments_to_table",
     "sort_bin_result",
@@ -120,6 +122,7 @@ def write_outputs(
     genome_build: str | None = None,
 ) -> PredictionOutputs:
     """Write compressed BED evidence, optional VCFs, and an interactive HTML plot."""
+    prefix = prefix.expanduser()
     sample_name = prefix.name if prefix.name else "SAMPLE"
     if vcf:
         _validate_vcf_sample_name(sample_name)
@@ -135,10 +138,16 @@ def write_outputs(
     segments = sort_segments(segments)
     is_prenatal = mode == "prenatal"
     if cytobands is not None:
+        segment_ploidies = resolve_segment_ploidies(
+            segments,
+            bins,
+            prenatal_result if is_prenatal else None,
+        )
         segments = annotate_segments_iscn(
             segments,
             cytobands,
             genome_build=genome_build,
+            segment_ploidies=segment_ploidies,
         )
     bins_bed = Path(f"{prefix}_bins.bed.gz")
     segments_bed = Path(f"{prefix}_segments.bed.gz")

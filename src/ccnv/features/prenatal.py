@@ -17,7 +17,6 @@ from ccnv.features.cohort import Cohort, validate_cohort
 from ccnv.features.cohort_prenatal import PrenatalDmCalibration
 from ccnv.features.fragmentomics import resolve_fisher_moment_weights
 from ccnv.features.normalization import (
-    apply_lower_tail_deviance_floor,
     estimate_adjacent_dispersion_tau,
     shrink_kish_kappa,
 )
@@ -88,7 +87,37 @@ _REQUIRED_REF_COLUMNS: Final[frozenset[str]] = _REQUIRED_CHRY_REF_COLUMNS | froz
     ("pca_loadings", "null_mean")
 )
 
-__all__ = ["fit_prenatal_models", "normalize_prenatal_chry", "predict_prenatal"]
+__all__ = [
+    "apply_lower_tail_deviance_floor",
+    "fit_prenatal_models",
+    "normalize_prenatal_chry",
+    "predict_prenatal",
+]
+
+
+def apply_lower_tail_deviance_floor(
+    counts: NDArray[np.float64],
+    expected: NDArray[np.float64],
+    ratios: NDArray[np.float64],
+    kappa: NDArray[np.float64],
+    shot_var: NDArray[np.float64],
+    bio_var: NDArray[np.float64],
+    tau: float,
+) -> NDArray[np.float64]:
+    """Apply lower-tail Poisson deviance inflation to shot noise while preserving bio variance."""
+    bio_pos = np.maximum(bio_var, 0.0)
+    shot_pos = np.maximum(shot_var, 0.0)
+    sig_u = tau * np.sqrt(np.maximum(shot_pos + bio_pos, 1e-12))
+    lower = (counts < expected) & (expected > 0.0)
+    if np.any(lower):
+        c_pos = np.maximum(counts, 1e-12)
+        term = np.where(counts > 0.0, counts * np.log(c_pos / expected), 0.0)
+        dev_sq = np.maximum(2.0 * (term - (counts - expected)), 1e-12)
+        sig_dev = tau * np.sqrt(kappa) * np.abs(ratios) / np.sqrt(dev_sq)
+        shot_sd = np.maximum(tau * np.sqrt(shot_pos), sig_dev)
+        sig_lower = np.hypot(tau * np.sqrt(bio_pos), shot_sd)
+        sig_u = np.where(lower, np.maximum(sig_u, sig_lower), sig_u)
+    return np.maximum(sig_u, 1e-12)
 
 
 def _check_ref_cols(table: pa.Table, required: frozenset[str]) -> None:
@@ -398,6 +427,7 @@ def fit_prenatal_models(
         roles,
         seed,
         cohort_gc_q=cohort_gc_q,
+        threads=threads,
     )
     frag_stage = _fit_frag_size_stage(
         cohort_5k, chry_fit, seed, sample_tables=sample_tables

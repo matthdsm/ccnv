@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Final
 
@@ -46,6 +47,7 @@ from ccnv.models import (
     BRANCH_PRENATAL_FFY,
     BranchFitArrays,
     PrenatalModelMetadata,
+    ReferenceError,
     SampleBuffers,
     SamplesheetEntry,
     decode_metadata,
@@ -224,6 +226,10 @@ def _fit_chry_ffy_stage(
     cohort_gc, cohort_mappability = tracks.gc, tracks.mappability
     n_samples = int(counts_5k.shape[1])
     n_chry_bins = int(np.count_nonzero(chry_mask_5k))
+    if n_chry_bins == 0:
+        raise ReferenceError(
+            "prenatal_ffy branch requires at least one chrY / sex_signal_contig bin"
+        )
     ffy_null_mean = np.zeros(n_chry_bins, dtype=np.float64)
     ffy_bio_disp = np.zeros(n_chry_bins, dtype=np.float32)
 
@@ -372,7 +378,7 @@ def _fit_chry_ffy_stage(
         elif y_f.size:
             yfrac_threshold = max(float(np.max(y_f)) * 2.0 + 1e-4, 0.002)
         else:
-            yfrac_threshold = 0.5 * float(np.min(y_m)) if y_m.size else 0.005
+            yfrac_threshold = max(0.5 * float(np.min(y_m)), 1e-4) if y_m.size else 0.005
     else:
         informative_mask = np.zeros(0, dtype=np.bool_)
         ffy_weights = np.zeros(0, dtype=np.float64)
@@ -452,6 +458,8 @@ def _project_scores_huber(
     x_rows: NDArray[np.float64],
     center: NDArray[np.float64],
     rot: NDArray[np.float64],
+    *,
+    threads: int = 1,
 ) -> NDArray[np.float64]:
     """Project centered 100 kb autosomal log2 profiles onto PCA axes using Huber regression."""
     centered = x_rows - center
@@ -462,10 +470,22 @@ def _project_scores_huber(
     if x_rows.shape[1] > k:
         rot_t = rot.T
         out = np.empty((n_rows, k), dtype=np.float64)
-        for i in range(n_rows):
-            out[i], _ = project_huber_pca_wave(
-                centered[i], rot_t, alpha=1e-4, clip=None
-            )
+        if threads > 1 and n_rows >= 4:
+            with ThreadPoolExecutor(max_workers=min(threads, n_rows)) as pool:
+                for i, row in enumerate(
+                    pool.map(
+                        lambda c: project_huber_pca_wave(
+                            c, rot_t, alpha=1e-4, clip=None
+                        )[0],
+                        centered,
+                    )
+                ):
+                    out[i] = row
+        else:
+            for i in range(n_rows):
+                out[i], _ = project_huber_pca_wave(
+                    centered[i], rot_t, alpha=1e-4, clip=None
+                )
         return out
     return centered @ rot
 
@@ -517,6 +537,7 @@ def _fit_auto_ffa_stage(
     seed: int,
     *,
     cohort_gc_q: NDArray[np.float32] | None = None,
+    threads: int = 1,
 ) -> _AutoFfaFit:
     """Fit 100 kb autosomal PCA + logit-link FFA ensemble and forward FFX baseline."""
     n_samples = int(cohort_5k.counts.shape[1])
@@ -641,7 +662,7 @@ def _fit_auto_ffa_stage(
         y_cv = np.clip(ff_targets[v_idx], 0.005, 0.85)
         run_outer_cv = has_pca_var and float(np.ptp(y_cv)) >= 1e-4
         s_valid = (
-            _project_scores_huber(x_sub[v_idx], sub_center, sub_rot)
+            _project_scores_huber(x_sub[v_idx], sub_center, sub_rot, threads=threads)
             if (has_pca_var and sub_center is not None)
             else np.zeros((v_idx.size, sub_rot.shape[1]), dtype=np.float64)
         )
@@ -662,8 +683,8 @@ def _fit_auto_ffa_stage(
                     p_m[tr_a] = True
                 f_k = min(n_feat, max(1, int(np.count_nonzero(p_m)) - 1), n_unmasked)
                 fc, fr = _fit_ffa_pca_subspace(x_sub[p_m], f_k, seed)
-                s_tr = _project_scores_huber(x_sub[tr_a], fc, fr)
-                s_va = _project_scores_huber(x_sub[va_a], fc, fr)
+                s_tr = _project_scores_huber(x_sub[tr_a], fc, fr, threads=threads)
+                s_va = _project_scores_huber(x_sub[va_a], fc, fr, threads=threads)
                 fw, fb, _ = _fit_scaled_pca_ensemble(
                     s_tr,
                     ff_targets[tr_a],
@@ -795,10 +816,12 @@ def _calibrate_standalone_dm(
         n_mask=tracks.n_mask,
         min_mappability=min_mappability,
     )
-    if n_samples >= 2 and np.any(
-        usable & (nz := ~np.all(cohort.counts == 0.0, axis=1))
-    ):
-        usable &= nz
+    if n_samples >= 2:
+        nz = np.zeros(int(cohort.counts.shape[0]), dtype=np.bool_)
+        for j in range(n_samples):
+            nz |= cohort.counts[:, j] != 0.0
+        if np.any(usable & nz):
+            usable &= nz
     order = tuple(dict.fromkeys(cohort.contigs))
     if len(cohort.in_memory_tables) == n_samples:
         return calibrate_prenatal_dm_from_samples(

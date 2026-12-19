@@ -5,7 +5,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from types import TracebackType
 from unittest.mock import patch
 
 import numpy as np
@@ -107,9 +106,7 @@ class TestNeighborsMemmap(unittest.TestCase):
         )
 
         created_memmaps: list[np.memmap] = []
-        closed_before_tmpdir_exit: list[bool] = []
         orig_memmap = np.memmap
-        orig_tmpdir_exit = tempfile.TemporaryDirectory.__exit__
         orig_loco = neighbors_mod.evaluate_loco_prototype_baseline
         calls = 0
 
@@ -132,27 +129,8 @@ class TestNeighborsMemmap(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as outer_tmp:
             scratch = Path(outer_tmp) / "scratch"
-
-            def spy_tmpdir_exit(
-                td_self: tempfile.TemporaryDirectory[str],
-                exc_type: type[BaseException] | None,
-                exc_val: BaseException | None,
-                exc_tb: TracebackType | None,
-            ) -> None:
-                if Path(td_self.name).parent == scratch:
-                    closed_before_tmpdir_exit.extend(
-                        bool(mm._mmap.closed) for mm in created_memmaps
-                    )
-                orig_tmpdir_exit(td_self, exc_type, exc_val, exc_tb)
-
             with (
-                patch("ccnv.stats.neighbors.np.memmap", side_effect=tracking_memmap),
-                patch.object(
-                    tempfile.TemporaryDirectory,
-                    "__exit__",
-                    autospec=True,
-                    side_effect=spy_tmpdir_exit,
-                ),
+                patch("ccnv.models.buffers.np.memmap", side_effect=tracking_memmap),
                 patch.object(
                     neighbors_mod,
                     "evaluate_loco_prototype_baseline",
@@ -178,8 +156,8 @@ class TestNeighborsMemmap(unittest.TestCase):
                 self.assertTrue(mm.flags.f_contiguous)
                 self.assertTrue(bool(np.isfortran(mm)))
                 self.assertTrue(bool(mm._mmap.closed))
-            self.assertEqual(closed_before_tmpdir_exit, [True, True])
             self.assertEqual(list(scratch.glob(".ccnv_disp_*")), [])
+            self.assertEqual(list(scratch.iterdir()), [])
 
     def test_calibrate_prototype_dispersion_multithreaded_matches_single_thread_deterministically(
         self,
