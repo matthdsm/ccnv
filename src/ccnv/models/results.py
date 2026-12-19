@@ -1,5 +1,7 @@
 """Typed prediction results shared by the numeric pipeline and writers."""
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -127,11 +129,22 @@ class SCAResult:
     confidence: float
     chrx_zscore: float
     ff_delta: float | None = None
+    priors: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
-        """Validate SCA call validity."""
+        """Validate SCA call validity and optional resolved prior mapping."""
         if self.call not in ("XX", "XY", "XO", "XXX", "XXY", "XYY", "DISCORDANT_MIXED"):
             raise ValueError(f"invalid SCA call: {self.call!r}")
+        if self.priors is not None:
+            normalized: dict[str, float] = {}
+            for key, val in self.priors.items():
+                fv = float(val)
+                if not math.isfinite(fv) or fv <= 0.0:
+                    raise ValueError(
+                        f"SCA prior for {key!r} must be finite and positive, got {val!r}"
+                    )
+                normalized[str(key)] = fv
+            object.__setattr__(self, "priors", normalized)
 
 
 @dataclass(frozen=True, slots=True)

@@ -493,6 +493,7 @@ class TestSCARayAndActiveFFFusion(unittest.TestCase):
         )
         self.assertEqual(extreme_gain.call, "DISCORDANT_MIXED")
         self.assertGreater(extreme_gain.mahalanobis_d2, 20.0)
+        self.assertGreater(extreme_gain.posteriors["DISCORDANT_MIXED"], 0.999)
 
     def test_student_t4_fusion_respects_cramer_rao_se_and_converged_weights(
         self,

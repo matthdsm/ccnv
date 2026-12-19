@@ -420,6 +420,63 @@ class TestSchemaV3ParquetAndRebinning(unittest.TestCase):
                 scan_alignment_bins(bam, [("chr1", 5_000)], 5_000, collect_motifs=False)
             self.assertFalse(spy.call_args.kwargs["collect_motifs"])
 
+    def test_non_nested_rebinning_uses_squared_overlap_weights_for_kappa(self) -> None:
+        from ccnv.features.binning import bin_intervals, rebin_counts_squared_weights
+        from ccnv.models import SampleBuffers, SampleMetadata
+
+        length = 21_000
+        s_src, e_src = bin_intervals(length, 7_000)
+        s_dst, e_dst = bin_intervals(length, 10_000)
+        src_counts = np.array([100.0, 200.0, 300.0], dtype=np.float64)
+        src_kappa = np.array([2.0, 3.0, 1.5], dtype=np.float64)
+
+        w_sq = rebin_counts_squared_weights(
+            s_src, e_src, src_counts * src_kappa, s_dst, e_dst
+        )
+        # Manual sum_i W_ji^2 * c_i * k_i for 7kb -> 10kb over [0, 21kb].
+        expected_w_sq = np.zeros(s_dst.size, dtype=np.float64)
+        for j in range(s_dst.size):
+            for i in range(s_src.size):
+                ov = max(
+                    0,
+                    min(int(e_dst[j]), int(e_src[i]))
+                    - max(int(s_dst[j]), int(s_src[i])),
+                )
+                w = ov / float(e_src[i] - s_src[i])
+                expected_w_sq[j] += w * w * src_counts[i] * src_kappa[i]
+        np.testing.assert_allclose(w_sq, expected_w_sq, rtol=1e-12)
+
+        meta = SampleMetadata(
+            bin_size=7_000,
+            contig_lengths={"chr1": length},
+            contig_order=("chr1",),
+            qc={},
+            filters={},
+        )
+        bufs = SampleBuffers(
+            meta=meta,
+            count=src_counts.astype(np.uint32),
+            paired_count=np.zeros(3, dtype=np.uint32),
+            frag_len_sum=np.zeros(3, dtype=np.uint64),
+            short_frag_count=np.zeros(3, dtype=np.uint32),
+            endpoint_count=np.zeros(3, dtype=np.uint32),
+            frag_gc_sum=np.zeros(3, dtype=np.float32),
+            mapq_sum=np.array([500, 12000, 15000], dtype=np.uint32),
+            kappa_frag=src_kappa.astype(np.float32),
+        )
+        rebinned = rebin_sample_buffers(bufs, 10_000)
+        assert rebinned.kappa_frag is not None
+        assert rebinned.mapq_sum is not None
+        # Check mapq_sum stays bounded by 60 * count everywhere.
+        self.assertTrue(bool(np.all(rebinned.mapq_sum <= 60 * rebinned.count)))
+        # Rebinned kappa must strictly be less than naive linear-weight kappa on split bins.
+        from ccnv.features.binning import rebin_counts
+
+        den = rebin_counts(s_src, e_src, src_counts, s_dst, e_dst)
+        lin_num = rebin_counts(s_src, e_src, src_counts * src_kappa, s_dst, e_dst)
+        np.testing.assert_allclose(rebinned.kappa_frag, w_sq / den, rtol=1e-5)
+        self.assertLess(float(rebinned.kappa_frag[0]), float(lin_num[0] / den[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

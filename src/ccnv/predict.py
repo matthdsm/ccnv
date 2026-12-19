@@ -83,6 +83,7 @@ from ccnv.models import (
     reconstruct_sample_grid,
     unique_dictionary_contigs,
 )
+from ccnv.models.schemas import decode_dictionary_contigs
 from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
 from ccnv.qc.sample import (
     compute_stage_fingerprints,
@@ -294,6 +295,63 @@ def _normalize_branches_once(
     return tuple(r for r in results if r is not None)
 
 
+def _sample_gc_from_inputs(
+    raw_sample: SampleBuffers,
+    reference: pa.Table,
+    *,
+    override_gc: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64] | None:
+    """Align override GC, reference bin GC, and frag_gc_sum fallback onto raw_sample."""
+    n_rows = raw_sample.num_rows
+    if n_rows == 0:
+        return None
+    gc_out = np.full(n_rows, np.nan, dtype=np.float64)
+    if override_gc is not None:
+        ov_arr = np.asarray(override_gc, dtype=np.float64)
+        if ov_arr.shape != (n_rows,):
+            raise ValueError(
+                f"override_gc must have shape ({n_rows},), got {ov_arr.shape}"
+            )
+        ov_hit = np.isfinite(ov_arr) & (ov_arr >= 0.0) & (ov_arr <= 1.0)
+        gc_out[ov_hit] = ov_arr[ov_hit]
+    if (
+        "gc" in reference.column_names
+        and "contig" in reference.column_names
+        and "start" in reference.column_names
+        and "end" in reference.column_names
+        and reference.num_rows > 0
+    ):
+        ref_contigs = decode_dictionary_contigs(reference.column("contig"))
+        ref_starts = np.asarray(
+            reference.column("start").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.int64,
+        )
+        ref_ends = np.asarray(
+            reference.column("end").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.int64,
+        )
+        ref_gc = np.asarray(
+            reference.column("gc").combine_chunks().to_numpy(zero_copy_only=False),
+            dtype=np.float64,
+        )
+        s_idx = align_sample_to_grid_indices(
+            raw_sample.meta, ref_contigs, ref_starts, ref_ends, allow_alias=True
+        )
+        hit = (s_idx >= 0) & np.isfinite(ref_gc) & (ref_gc >= 0.0)
+        if np.any(hit):
+            idx_hit = s_idx[hit]
+            need = ~np.isfinite(gc_out[idx_hit])
+            if np.any(need):
+                gc_out[idx_hit[need]] = ref_gc[hit][need]
+    if raw_sample.frag_gc_sum is not None:
+        c_arr = np.asarray(raw_sample.count, dtype=np.float64)
+        fgc_arr = np.asarray(raw_sample.frag_gc_sum, dtype=np.float64)
+        fill = (~np.isfinite(gc_out)) & (c_arr > 0.0) & np.isfinite(fgc_arr)
+        if np.any(fill):
+            gc_out[fill] = np.clip(fgc_arr[fill] / c_arr[fill], 0.0, 1.0)
+    return gc_out if bool(np.any(np.isfinite(gc_out))) else None
+
+
 def _sample_usable_from_bin_results(
     raw_sample: SampleBuffers,
     bin_results: tuple[BinResult, ...],
@@ -455,6 +513,9 @@ def run(config: PredictConfig) -> PredictionOutputs:
             else 0.0
         )
         try:
+            sample_bin_gc = _sample_gc_from_inputs(
+                raw_sample, inputs.reference, override_gc=sample_gc
+            )
             segments, lod_metrics, extra_warnings = annotate_sample_prenatal_segments(
                 segments,
                 raw_sample,
@@ -465,6 +526,7 @@ def run(config: PredictConfig) -> PredictionOutputs:
                 bins=bin_results,
                 dyadic_kappas=dyadic_kappas,
                 sys_var_log2_auto=sys_var_auto,
+                bin_gc=sample_bin_gc,
             )
         except (SchemaError, ValueError) as err:
             raise PredictError(str(err)) from err

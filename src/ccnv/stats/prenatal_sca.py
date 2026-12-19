@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -23,6 +24,8 @@ from ccnv.models.results import (
 from ccnv.stats.mosaic import integrate_bounded_loglik_gl16
 
 __all__ = [
+    "DEFAULT_SCA_ANEUPLOID_PRIOR",
+    "SCA_ANEUPLOID_PRIOR_ENV",
     "SCARayClassification",
     "TwinClassification",
     "classify_sca_ray_4d",
@@ -30,7 +33,82 @@ __all__ = [
     "fuse_active_fetal_fraction_student_t4",
     "fuse_indirect_fetal_fraction",
     "prepare_indirect_ff_channels",
+    "resolve_sca_priors",
 ]
+
+DEFAULT_SCA_ANEUPLOID_PRIOR: Final[float] = 0.002
+SCA_ANEUPLOID_PRIOR_ENV: Final[str] = "CCNV_SCA_ANEUPLOID_PRIOR"
+_SCA_STATE_PRIOR_ENVS: Final[dict[SCACall, str]] = {
+    "XO": "CCNV_SCA_PRIOR_XO",
+    "XXX": "CCNV_SCA_PRIOR_XXX",
+    "XXY": "CCNV_SCA_PRIOR_XXY",
+    "XYY": "CCNV_SCA_PRIOR_XYY",
+}
+_OPPOSITE_SEX_SCA_PRIOR: Final[float] = 1e-6
+_MIN_SCA_PRIOR: Final[float] = 1e-12
+_MAX_TOTAL_FF: Final[float] = 0.60
+
+
+def _parse_prior_env(name: str, raw: str, *, upper: float) -> float:
+    try:
+        val = float(raw.strip())
+    except ValueError as err:
+        raise ValueError(
+            f"environment variable {name} must be a finite float in [{_MIN_SCA_PRIOR:g}, {upper}), got {raw!r}"
+        ) from err
+    if not math.isfinite(val) or not (_MIN_SCA_PRIOR <= val < upper):
+        raise ValueError(
+            f"environment variable {name} must be a finite float in [{_MIN_SCA_PRIOR:g}, {upper}), got {raw!r}"
+        )
+    return val
+
+
+def resolve_sca_priors(
+    fetal_sex: FetalSex,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> dict[SCACall, float]:
+    """Resolve sex-conditioned SCA prior probabilities from environment variables.
+
+    All four per-state override variables are validated when set and non-empty so
+    malformed values fail fast on every sample. Same-sex overrides apply to the
+    active sex states while opposite-sex states remain at the fixed floor.
+    """
+    if fetal_sex not in ("F", "M"):
+        raise ValueError(f"fetal_sex must be 'F' or 'M', got {fetal_sex!r}")
+    src = os.environ if env is None else env
+    raw_base = src.get(SCA_ANEUPLOID_PRIOR_ENV)
+    base_prior = (
+        _parse_prior_env(SCA_ANEUPLOID_PRIOR_ENV, raw_base, upper=0.49)
+        if raw_base is not None and raw_base.strip() != ""
+        else DEFAULT_SCA_ANEUPLOID_PRIOR
+    )
+    euploid: SCACall = "XX" if fetal_sex == "F" else "XY"
+    same_sex_aneuploid: tuple[SCACall, ...] = (
+        ("XO", "XXX") if fetal_sex == "F" else ("XXY", "XYY")
+    )
+    priors: dict[SCACall, float] = dict.fromkeys(
+        _SCA_RAY_DIRECTIONS, _OPPOSITE_SEX_SCA_PRIOR
+    )
+    for state, env_name in _SCA_STATE_PRIOR_ENVS.items():
+        raw_state = src.get(env_name)
+        parsed = (
+            _parse_prior_env(env_name, raw_state, upper=0.99)
+            if raw_state is not None and raw_state.strip() != ""
+            else None
+        )
+        if state in same_sex_aneuploid:
+            priors[state] = base_prior if parsed is None else parsed
+    other_sum = sum(v for k, v in priors.items() if k != euploid)
+    euploid_mass = 1.0 - other_sum
+    if euploid_mass <= 1e-3:
+        raise ValueError(
+            f"resolved SCA priors leave insufficient euploid probability for {euploid} "
+            f"({euploid_mass:.6g}); reduce {SCA_ANEUPLOID_PRIOR_ENV} or per-state overrides"
+        )
+    priors[euploid] = euploid_mass
+    return priors
+
 
 _SCA_RAY_DIRECTIONS: Final[dict[SCACall, tuple[float, float, float, float]]] = {
     "XX": (0.0, 0.0, 1.0, 1.0),
@@ -205,6 +283,7 @@ def fuse_active_fetal_fraction_student_t4(
     b_arr = np.array([p[2] for p in valid], dtype=np.float64)
     se_arr = np.array([p[3] for p in valid], dtype=np.float64)
     nu = max(float(df), 1.0)
+    nu_eff = (nu - 2.0) if nu > 2.0 else nu
     inv_var = 1.0 / np.square(se_arr)
     b_sq = np.square(b_arr)
     inv_var_b2 = inv_var * b_sq
@@ -221,7 +300,7 @@ def fuse_active_fetal_fraction_student_t4(
     )
     for _ in range(max(1, max_iter)):
         r = y_arr - (a_arr + b_arr * current_f)
-        w = inv_var / (1.0 + np.square(r / se_arr) / nu)
+        w = inv_var / (1.0 + np.square(r / se_arr) / nu_eff)
         denom = float(np.sum(w * b_sq))
         if denom <= 1e-12:
             break
@@ -234,7 +313,7 @@ def fuse_active_fetal_fraction_student_t4(
         current_f = next_f
 
     r_final = y_arr - (a_arr + b_arr * current_f)
-    z2_nu = np.square(r_final / se_arr) / nu
+    z2_nu = np.square(r_final / se_arr) / nu_eff
     w_final = inv_var / (1.0 + z2_nu)
     info_w = float(np.sum(w_final * b_sq))
     safe_info_w = max(info_w, 1e-12)
@@ -243,10 +322,8 @@ def fuse_active_fetal_fraction_student_t4(
         float(np.sum(w_final * np.square(r_final))) / float(k - 1) if k > 1 else 1.0
     )
     var_birge = max(1.0, chi2_red) / safe_info_w
-    obs_info = ((nu + 1.0) / nu) * float(
-        np.sum(inv_var_b2 * (1.0 - z2_nu) / np.square(1.0 + z2_nu))
-    )
-    var_curv = 1.0 / obs_info if obs_info > 0.25 * info_w else 1.0 / safe_info_w
+    obs_info_norm = float(np.sum(inv_var_b2 * (1.0 - z2_nu) / np.square(1.0 + z2_nu)))
+    var_curv = 1.0 / max(obs_info_norm, 0.25 * safe_info_w)
     return float(current_f), float(math.sqrt(max(var_birge, var_curv, 1e-8)))
 
 
@@ -427,7 +504,7 @@ def classify_sca_ray_4d(
             if clinical_priors is not None
             else _SCA_DEFAULT_PRIORS[k]
         )
-        log_joints[k] = log_lik + math.log(max(prior_val, 1e-12))
+        log_joints[k] = log_lik + math.log(max(prior_val, _MIN_SCA_PRIOR))
 
     max_log = max(log_joints.values())
     unnorm = {k: math.exp(v - max_log) for k, v in log_joints.items()}
@@ -447,7 +524,7 @@ def classify_sca_ray_4d(
     call: SCACall
     if off_ray:
         call = "DISCORDANT_MIXED"
-        p_mixed = float(np.clip(scipy.stats.chi2.cdf(best_d2, df=deg_f), 0.51, 1.0))
+        p_mixed = float(min(1.0, scipy.stats.chi2.cdf(best_d2, df=deg_f)))
         scale_rem = 1.0 - p_mixed
         for ray_k in list(posteriors.keys()):
             posteriors[ray_k] *= scale_rem
@@ -513,6 +590,20 @@ def classify_sca_ray_4d(
         active_ff_source=act_source,
         active_ff_se=act_se,
     )
+
+
+def _truncated_normal_lower_mean(mu: float, sigma: float, lower: float) -> float:
+    """Compute E[X | X >= lower] for X ~ N(mu, sigma^2) without tail overflow."""
+    if sigma <= 1e-9:
+        return max(mu, lower)
+    alpha = (lower - mu) / sigma
+    if alpha > 6.0:
+        inv_mills = alpha + 1.0 / alpha - 2.0 / (alpha * alpha * alpha)
+    else:
+        log_phi = -0.5 * (alpha * alpha + math.log(2.0 * math.pi))
+        log_sf = float(scipy.special.log_ndtr(-alpha))
+        inv_mills = math.exp(log_phi - log_sf)
+    return max(lower, mu + sigma * inv_mills)
 
 
 def classify_twin_pregnancy(
@@ -685,9 +776,10 @@ def classify_twin_pregnancy(
 
             ll_mm = float(_eval_forward_ll(np.array([1.0], dtype=np.float64))[0])
             u_star = min(max(hat_fy / max(f_lik, 1e-6), _FM_U_MIN), _FM_U_MAX)
-            sig_u = math.sqrt(sig_y * sig_y + (u_star * sig_lik) ** 2) / max(
+            raw_sig_u = math.sqrt(sig_y * sig_y + (u_star * sig_lik) ** 2) / max(
                 f_lik, 1e-6
             )
+            sig_u = min(raw_sig_u, _FM_U_MAX - _FM_U_MIN)
             ll_fm, _, _ = integrate_bounded_loglik_gl16(
                 _eval_forward_ll,
                 _FM_U_MIN,
@@ -702,8 +794,6 @@ def classify_twin_pregnancy(
         if has_male_meas and (is_twin or x_concordant):
             if not has_sample_auto:
                 p_fm_cond = 0.49
-            elif d_ll > 0.0:
-                p_fm_cond = float(scipy.special.expit(d_ll + math.log(0.55 / 0.45)))
             else:
                 p_fm_cond = float(scipy.special.expit(d_ll))
         elif not has_male_meas:
@@ -733,12 +823,18 @@ def classify_twin_pregnancy(
         has_sex_split = has_male_meas
 
         if call == "FM":
+            m_ff = min(hat_fy, _MAX_TOTAL_FF)
             if is_twin:
-                out_act_ff = max(f_auto, hat_fy + 0.02)
+                out_act_ff = float(
+                    np.clip(
+                        _truncated_normal_lower_mean(f_auto, sigma_auto, m_ff),
+                        m_ff,
+                        _MAX_TOTAL_FF,
+                    )
+                )
                 out_se = sigma_auto
                 out_src = _join_ff_sources(auto_srcs, fallback=active_ff_source)
-            m_ff = hat_fy
-            f_ff = max(0.0, (out_act_ff if is_twin else max(f_auto, f_lik)) - hat_fy)
+            f_ff = max(0.0, (out_act_ff if is_twin else max(f_auto, f_lik)) - m_ff)
             conf = (
                 float(np.clip(posteriors["FM"], 0.50, 0.999))
                 if is_twin

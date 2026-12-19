@@ -112,8 +112,8 @@ def _compute_prenatal_lod(
     else:
         d_mb = max(float(sample_depth_per_mb), 1.0)
         v_sys = max(float(sys_var_per_mb), 0.0)
-        r35_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 35.0) + v_sys / 35.0)
-        r3_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 3.0) + v_sys / 3.0)
+        r35_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 35.0) + v_sys)
+        r3_v = 2.0 * z_target * math.sqrt(1.0 / (d_mb * 3.0) + v_sys)
         raw_35 = min(max(r35_v, 0.005), 0.999)
         raw_3 = min(max(r3_v, raw_35), 0.999)
     lod_35 = min(_eff_to_bio_ff(raw_35, mu_f, mu_m) * lod_scale, 1.0)

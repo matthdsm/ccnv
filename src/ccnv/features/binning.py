@@ -20,6 +20,7 @@ __all__ = [
     "compute_bin_exposure",
     "rebin_counts",
     "rebin_counts_matrix",
+    "rebin_counts_squared_weights",
 ]
 
 
@@ -253,6 +254,54 @@ def rebin_counts(
         target_cum = np.rint(target_cum)
     target_counts = np.diff(target_cum)
     return np.maximum(target_counts, 0.0)
+
+
+def rebin_counts_squared_weights(
+    source_starts: NDArray[np.int64],
+    source_ends: NDArray[np.int64],
+    source_values: NDArray[np.floating] | NDArray[np.integer],
+    target_starts: NDArray[np.int64],
+    target_ends: NDArray[np.int64],
+) -> NDArray[np.float64]:
+    """Accumulate sum_i W_ji^2 * v_i for overlap weights W_ji = |I_j cap S_i| / |S_i|."""
+    n_dst = target_starts.size
+    n_src = source_starts.size
+    if n_dst == 0:
+        return np.empty(0, dtype=np.float64)
+    if n_src == 0:
+        return np.zeros(n_dst, dtype=np.float64)
+    if source_ends[-1] != target_ends[-1]:
+        raise InvalidInputError(
+            f"contig length mismatch: source ends at {source_ends[-1]}, "
+            f"target ends at {target_ends[-1]}"
+        )
+    vals = np.asarray(source_values, dtype=np.float64)
+    if (
+        n_src == n_dst
+        and np.array_equal(source_starts, target_starts)
+        and np.array_equal(source_ends, target_ends)
+    ):
+        return np.maximum(vals.copy(), 0.0)
+
+    out = np.zeros(n_dst, dtype=np.float64)
+    src_w = np.maximum(source_ends - source_starts, 0).astype(np.float64)
+    i = 0
+    for j in range(n_dst):
+        d_lo = int(target_starts[j])
+        d_hi = int(target_ends[j])
+        while i < n_src and int(source_ends[i]) <= d_lo:
+            i += 1
+        acc = 0.0
+        k = i
+        while k < n_src and int(source_starts[k]) < d_hi:
+            if src_w[k] > 0.0:
+                ov = min(d_hi, int(source_ends[k])) - max(d_lo, int(source_starts[k]))
+                if ov > 0:
+                    w = float(ov) / float(src_w[k])
+                    acc += w * w * float(vals[k])
+            k += 1
+        out[j] = max(acc, 0.0)
+    return out
 
 
 def rebin_counts_matrix(

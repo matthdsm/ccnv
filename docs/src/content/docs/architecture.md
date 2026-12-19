@@ -204,7 +204,7 @@ flowchart LR
     PR_INF --> FG_KL["stats.fragmentomics.predict_ff_kl_deconvolution / stats.fragmentomics.predict_ff_fragmentomics"]
     PR_INF --> PG_5K["prenatal_grid.prepare_5k_msy_sample / prenatal_grid.compute_5k_msy_exposure"]
     PR_INF --> PX_INF["prenatal_chrx.coarsen_covariates_to_100k / prenatal_chrx.fit_100k_exogenous_expected / prenatal_chrx.compute_chrx_dm_log_bf"]
-    PX_INF --> PO_ANC["prenatal_origin.anchored_dm_log_bf"]
+    PX_INF --> PO_ANC["_prenatal_origin_dm.anchored_dm_log_bf"]
     R_PRD --> N_ONCE["_normalize_branches_once"]
     N_ONCE --> B_BM["predict.build_branch_model"]
     B_BM --> N_BM["normalization.build_branch_model_from_tables"]
@@ -232,7 +232,7 @@ flowchart LR
     PO_ANN --> PO_LOD["prenatal_origin.annotate_prenatal_origin_and_lod"]
     PO_LOD --> PO_5S["prenatal_origin.classify_segment_origin_5state"]
     PO_LOD --> PO_ANC
-    PO_5S --> MOS_GL["mosaic.integrate_bounded_loglik_gl16"]
+    PO_5S --> MOS_GL["mosaic.integrate_bounded_loglik_gl16_summary"]
     R_PRD --> TR_CYTO["tracks.load_cytobands_track / tracks.load_default_cytobands_track"]
     R_PRD --> TR_GENE["genes.load_genes_track / genes.load_default_genes_track"]
     R_PRD --> R_OUT["report.write_outputs"]

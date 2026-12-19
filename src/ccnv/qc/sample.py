@@ -426,6 +426,7 @@ def write_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:
     """Atomically write a sanitized QC mapping to a JSON file via sibling temp replacement."""
     raw = dict(payload)
     raw_run = raw.get("run")
+    raw_prenatal = raw.get("prenatal")
     sanitized = sanitize_qc_payload(raw)
     if (
         isinstance(sanitized, dict)
@@ -435,6 +436,17 @@ def write_qc_json(path: Path | str, payload: Mapping[str, object]) -> Path:
     ):
         sanitized["run"]["parameters"] = sanitize_qc_payload(
             raw_run["parameters"], round_floats=False
+        )
+    if (
+        isinstance(sanitized, dict)
+        and isinstance(raw_prenatal, Mapping)
+        and isinstance(raw_prenatal.get("sca"), Mapping)
+        and "priors" in raw_prenatal["sca"]
+        and isinstance(sanitized.get("prenatal"), dict)
+        and isinstance(sanitized["prenatal"].get("sca"), dict)
+    ):
+        sanitized["prenatal"]["sca"]["priors"] = sanitize_qc_payload(
+            raw_prenatal["sca"]["priors"], round_floats=False
         )
     return write_text_atomic(path, json.dumps(sanitized, indent=2) + "\n")
 

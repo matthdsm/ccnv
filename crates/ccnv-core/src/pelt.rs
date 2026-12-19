@@ -21,9 +21,10 @@ fn neumaier_add(sum: f64, comp: f64, x: f64) -> (f64, f64) {
 
 /// Mean-shifted prefix-sum weighted L2 PELT segmentation kernel.
 ///
-/// Mirrors `WeightedL2Cost` + `ruptures.Pelt._seg` exact DP recursion and
-/// first-minimum tie-breaking while returning `[]` for `n == 0` and `[n]` for
-/// `0 < n < 2 * min_size` after input validation.
+/// Guarantees exact global Optimal Partitioning optimality for all `min_size >= 1`
+/// and first-minimum tie-breaking via delayed Killick pruning (avoiding
+/// `ruptures.Pelt`'s premature-pruning bug when `min_size >= 2`), while returning
+/// `[]` for `n == 0` and `[n]` for `0 < n < 2 * min_size` after input validation.
 pub(crate) fn pelt_weighted_l2_core(
     values: &[f64],
     weights: &[f64],
@@ -157,17 +158,18 @@ pub(crate) fn pelt_weighted_l2_core(
     let mut prev_bkp = vec![0usize; n + 1];
     best_sum[0] = 0.0;
 
-    let mut admissible: Vec<usize> = Vec::new();
-    let mut candidates: Vec<(usize, f64)> = Vec::new();
+    let mut admissible: Vec<(usize, usize)> = Vec::new();
+    let mut candidates: Vec<(usize, usize, f64)> = Vec::new();
 
     for bkp in (0..n)
         .step_by(jump)
         .filter(|&k| k >= min_size)
         .chain(once(n))
     {
+        admissible.retain(|&(_, exp_bkp)| exp_bkp > bkp);
         let new_adm_pt = ((bkp - min_size) / jump) * jump;
-        if admissible.last() != Some(&new_adm_pt) {
-            admissible.push(new_adm_pt);
+        if admissible.last().map(|&(t, _)| t) != Some(new_adm_pt) {
+            admissible.push((new_adm_pt, usize::MAX));
         }
 
         candidates.clear();
@@ -177,7 +179,7 @@ pub(crate) fn pelt_weighted_l2_core(
         let mut best_c = 0.0_f64;
         let mut found_any = false;
 
-        for &t in &admissible {
+        for &(t, exp_bkp) in &admissible {
             let left_sum = best_sum[t];
             if !left_sum.is_finite() {
                 continue;
@@ -185,7 +187,7 @@ pub(crate) fn pelt_weighted_l2_core(
             let seg_pen = seg_error(t, bkp) + penalty_scaled;
             let (next_sum, next_comp) = neumaier_add(left_sum, best_comp[t], seg_pen);
             let cand_cost = next_sum + next_comp;
-            candidates.push((t, cand_cost));
+            candidates.push((t, exp_bkp, cand_cost));
             if !found_any || cand_cost < min_cost {
                 min_cost = cand_cost;
                 best_t = t;
@@ -202,9 +204,12 @@ pub(crate) fn pelt_weighted_l2_core(
         admissible.clear();
         let (pl_s, pl_c) = neumaier_add(best_s, best_c, penalty_scaled);
         let prune_limit = pl_s + pl_c;
-        for &(t, cand_cost) in &candidates {
+        let next_expire = bkp.saturating_add(min_size);
+        for &(t, exp_bkp, cand_cost) in &candidates {
             if cand_cost <= prune_limit {
-                admissible.push(t);
+                admissible.push((t, exp_bkp));
+            } else if min_size > 1 {
+                admissible.push((t, exp_bkp.min(next_expire)));
             }
         }
     }
@@ -407,5 +412,135 @@ mod tests {
             err.contains("exceed finite f64 precision"),
             "unexpected error: {err}"
         );
+    }
+
+    fn exact_op_cost(values: &[f64], weights: &[f64], start: usize, end: usize) -> f64 {
+        let mut ws = 0.0;
+        let mut wv = 0.0;
+        for (&v, &w) in values[start..end].iter().zip(&weights[start..end]) {
+            if v.is_finite() && w.is_finite() && w > 0.0 {
+                ws += w;
+                wv += w * v;
+            }
+        }
+        if ws <= 0.0 {
+            return 0.0;
+        }
+        let mu = wv / ws;
+        let mut rss = 0.0;
+        for (&v, &w) in values[start..end].iter().zip(&weights[start..end]) {
+            if v.is_finite() && w.is_finite() && w > 0.0 {
+                let d = v - mu;
+                rss += w * d * d;
+            }
+        }
+        rss
+    }
+
+    fn exact_op_weighted_l2(
+        values: &[f64],
+        weights: &[f64],
+        penalty: f64,
+        min_size: usize,
+        jump: usize,
+    ) -> (Vec<usize>, f64) {
+        let n = values.len();
+        if n < 2 * min_size {
+            return (vec![n], exact_op_cost(values, weights, 0, n) + penalty);
+        }
+        let mut best = vec![f64::INFINITY; n + 1];
+        let mut prev = vec![0usize; n + 1];
+        best[0] = 0.0;
+        let mut adm: Vec<usize> = Vec::new();
+        for bkp in (0..n)
+            .step_by(jump)
+            .filter(|&k| k >= min_size)
+            .chain(std::iter::once(n))
+        {
+            let new_t = ((bkp - min_size) / jump) * jump;
+            if adm.last() != Some(&new_t) {
+                adm.push(new_t);
+            }
+            for &t in &adm {
+                if !best[t].is_finite() {
+                    continue;
+                }
+                let cand = best[t] + exact_op_cost(values, weights, t, bkp) + penalty;
+                if cand < best[bkp] {
+                    best[bkp] = cand;
+                    prev[bkp] = t;
+                }
+            }
+        }
+        let mut bkps = Vec::new();
+        let mut cur = n;
+        while cur > 0 {
+            bkps.push(cur);
+            cur = prev[cur];
+        }
+        bkps.reverse();
+        (bkps, best[n])
+    }
+
+    fn partition_total_cost(
+        values: &[f64],
+        weights: &[f64],
+        bkps: &[usize],
+        penalty: f64,
+    ) -> f64 {
+        let mut start = 0;
+        let mut total = 0.0;
+        for &end in bkps {
+            total += exact_op_cost(values, weights, start, end) + penalty;
+            start = end;
+        }
+        total
+    }
+
+    #[test]
+    fn delayed_pruning_restores_global_optimality_for_min_size_ge_2() {
+        let v1 = [0.0, 0.0, 0.0, 20.0, -20.0];
+        let w1 = [1.0; 5];
+        let bkps1 = pelt_weighted_l2_core(&v1, &w1, 40.0, 2, 1).unwrap();
+        assert_eq!(bkps1, vec![5]);
+        assert!((partition_total_cost(&v1, &w1, &bkps1, 40.0) - 840.0).abs() < 1e-9);
+
+        let v2 = [0.0, 0.0, 0.0, 3.0, -3.0];
+        let bkps2 = pelt_weighted_l2_core(&v2, &w1, 1.0, 2, 1).unwrap();
+        assert_eq!(bkps2, vec![5]);
+        assert!((partition_total_cost(&v2, &w1, &bkps2, 1.0) - 19.0).abs() < 1e-9);
+
+        // Deterministic xorshift64 PRNG across random short arrays.
+        let mut state: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next_u64 = || -> u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let min_sizes = [1usize, 2, 3, 5];
+        let jumps = [1usize, 2, 3];
+        for trial in 0..200 {
+            let n = 5 + (next_u64() as usize % 21);
+            let mut vals = Vec::with_capacity(n);
+            let mut weights = Vec::with_capacity(n);
+            for _ in 0..n {
+                let r = (next_u64() % 1000) as f64 / 50.0 - 10.0;
+                let w = 0.25 + (next_u64() % 20) as f64 * 0.5;
+                vals.push(r);
+                weights.push(w);
+            }
+            let min_size = min_sizes[trial % min_sizes.len()];
+            let jump = jumps[(trial / min_sizes.len()) % jumps.len()];
+            let penalty = 0.5 + (next_u64() % 80) as f64;
+            let got = pelt_weighted_l2_core(&vals, &weights, penalty, min_size, jump).unwrap();
+            let (want, want_cost) = exact_op_weighted_l2(&vals, &weights, penalty, min_size, jump);
+            let got_cost = partition_total_cost(&vals, &weights, &got, penalty);
+            assert!(
+                (got_cost - want_cost).abs() <= 1e-9 * want_cost.max(1.0),
+                "trial {trial}: got {got:?} (cost {got_cost}) vs want {want:?} (cost {want_cost}), n={n} min_size={min_size} jump={jump} pen={penalty}"
+            );
+            assert_eq!(got, want, "trial {trial}: breakpoint mismatch");
+        }
     }
 }

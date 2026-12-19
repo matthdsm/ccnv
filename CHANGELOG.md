@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Prediction Segmentation, SCA & Origin Fixes**: Restored exact multi-bin PELT optimality, added env-configurable screening SCA priors (`0.002` default) in QC, and fixed posterior mosaic CIs, twin/FF fusion, smooth `10 Mb` origin priors, GC motif raking, LoD fallback, and rebinning dispersion.
 - **Prenatal SCA & Origin Edge Cases**: Fixed diagonal 4D SCA ray normalization and vote-safe `chrX` `45,X` splitting, corrected `5/4` Student-t4 active-FF curvature, and fixed GL16 quadrature aliasing and `100 kb` empty-slice warnings during prenatal reference fitting.
 - **Prenatal SCA, Twin & Origin Calibration**: Oriented affine 4D SCA rays and Student-t4 fusion with a diffuse indirect precision floor to stop shrinkage-driven discordance, and anchored fragmentomic/motif origin and `frag_llr_size` to each sample's neutral autosomes.
 
