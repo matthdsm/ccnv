@@ -144,7 +144,9 @@ class TestDocsMarkdown(unittest.TestCase):
             for p in base.rglob("*.md")
             if "__pycache__" not in p.parts
         )
-        cls.github_md_files = [p for p in root_md if p.exists()] + sub_md
+        skills_dir = cls.repo_root / ".agents" / "skills"
+        skill_md = sorted(skills_dir.rglob("*.md")) if skills_dir.is_dir() else []
+        cls.github_md_files = [p for p in root_md if p.exists()] + sub_md + skill_md
         cls.tracked_md_files = cls.starlight_md_files + cls.github_md_files
 
     @staticmethod
@@ -775,13 +777,14 @@ class TestDocsMarkdown(unittest.TestCase):
             + "\n".join(failures),
         )
 
-    def test_workspace_skills_frontmatter_and_links(self) -> None:
-        """Verify every workspace skill has valid frontmatter and resolving relative links."""
+    def test_workspace_skills_frontmatter_and_agents_index(self) -> None:
+        """Verify workspace skill frontmatter and bidirectional parity with AGENTS.md."""
         skills_dir = self.repo_root / ".agents" / "skills"
         skill_files = sorted(skills_dir.glob("*/SKILL.md"))
         self.assertGreaterEqual(len(skill_files), 1)
         errors: list[str] = []
         name_re = re.compile(r"^[a-z0-9-]+$")
+        disk_skills: set[str] = set()
         for skill_file in skill_files:
             rel = skill_file.relative_to(self.repo_root)
             raw = skill_file.read_text(encoding="utf-8")
@@ -804,25 +807,35 @@ class TestDocsMarkdown(unittest.TestCase):
                 errors.append(
                     f"{rel}: skill name {name!r} does not match directory {skill_file.parent.name!r}"
                 )
+            else:
+                disk_skills.add(name)
             desc = loaded.get("description")
             if not isinstance(desc, str) or not desc.strip().startswith("Use when"):
                 errors.append(
                     f"{rel}: description must be a non-empty string starting with 'Use when'"
                 )
-            body = self._mask_fenced_code(raw[fm_match.end() :])
-            for lineno, raw_line in enumerate(body.splitlines(), 1):
-                masked_line = re.sub(
-                    r"(?<!\[)`[^`\n]*`(?!\](?:\(|:))",
-                    lambda m: " " * len(m.group(0)),
-                    raw_line,
+
+        agents_text = (self.repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        section_match = re.search(
+            r"(?ms)^## Workspace Skills[^\n]*\n(.*?)(?=^## |\Z)", agents_text
+        )
+        if section_match is None:
+            errors.append("AGENTS.md: missing '## Workspace Skills' section")
+        else:
+            indexed_skills = set(
+                re.findall(r"(?m)^\|\s*`([a-z0-9-]+)`\s*\|", section_match.group(1))
+            )
+            missing_from_agents = sorted(disk_skills - indexed_skills)
+            missing_from_disk = sorted(indexed_skills - disk_skills)
+            if missing_from_agents:
+                errors.append(
+                    f"AGENTS.md missing workspace skills: {missing_from_agents}"
                 )
-                for link in _extract_inline_link_targets(masked_line):
-                    dest = _extract_link_destination(link)
-                    if dest.startswith(("#", "http://", "https://", "mailto:")):
-                        continue
-                    target = dest.split("#", 1)[0].split("?", 1)[0]
-                    if target and not (skill_file.parent / target).resolve().exists():
-                        errors.append(f"{rel}:{lineno}: broken relative link '{link}'")
+            if missing_from_disk:
+                errors.append(
+                    f"AGENTS.md lists nonexistent workspace skills: {missing_from_disk}"
+                )
+
         self.assertEqual(
             errors, [], "Workspace skill validation errors:\n" + "\n".join(errors)
         )

@@ -21,7 +21,7 @@ Enforces dual-target Markdown/LaTeX contracts checked by `tests/test_docs_markdo
 
 ## Target-Specific Rules
 
-| Rule | Starlight (`docs/src/content/docs/**/*.md`) | GFM (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE.md`, `src/**/README.md`, `tests/**/README.md`) |
+| Rule | Starlight (`docs/src/content/docs/**/*.md`) | GFM (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE.md`, `src/**/README.md`, `tests/**/README.md`, `.agents/skills/**/*.md`) |
 | --- | --- | --- |
 | Frontmatter / H1 | Valid YAML `title` (+ optional `description`/`slug`); no `# ` H1 in body; add slug to `docs/astro.config.mjs` `sidebar`. | Standard Markdown headings. |
 | Inline math | Always `$...$`; never `` $`...`$ `` (`remark-math` breaks); never put `$` in headings. | Use `` $`...`$ `` when touching `-`, `–`, `(`, `)` or containing `{`, `}`, `_`, `*`. |

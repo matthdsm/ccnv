@@ -31,3 +31,16 @@ description: Use when working on ccnv --mode prenatal, fetal fraction estimation
 
 - Core pipeline stages, module layout, and Schema `3.0.0` storage contracts: **ccnv-architecture**
 - CLI provenance JSON and Galaxy flag parity: **ccnv-cli-provenance**
+
+## Verification
+
+```bash
+pixi run pytest -q tests/test_prenatal*.py
+```
+
+## Common Mistakes
+
+- Mutating singleton calling state when `--no-twins` emits advisory `"suspected_twin_discordance"`.
+- Omitting strict symmetric `mode == ref_meta.mode` validation between reference and prediction.
+- Emitting or expecting a `male_sex` CNV branch in `--mode prenatal`.
+- Skipping 24-band fragment length or 8-motif collection during prenatal `predict` streaming.

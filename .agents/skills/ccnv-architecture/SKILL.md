@@ -33,3 +33,16 @@ description: Use when implementing, debugging, or refactoring ccnv pipeline stag
 - Prenatal mode (`--mode prenatal`), fetal fraction, SCA/twins, and origin classification: **ccnv-prenatal**
 - CLI provenance JSON, SHA-256 checksums, and Galaxy flag parity: **ccnv-cli-provenance**
 - Markdown/LaTeX rules, API docstrings, and `architecture.md` call-graph DAGs: **ccnv-docs-markdown**
+
+## Verification
+
+```bash
+pixi run pytest -q tests/test_contracts.py tests/test_schemas.py tests/test_pipeline.py
+```
+
+## Common Mistakes
+
+- Hardcoding human chromosome layouts instead of using alignment-header contigs.
+- Ignoring alignment-header contig authority (order, lengths, partial final bins).
+- Mixing paired-end and single-end samples inside one reference cohort.
+- Preserving stale `ccnv.fragmentomics` metadata after non-nested in-memory rebinning.
