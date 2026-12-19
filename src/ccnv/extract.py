@@ -273,7 +273,7 @@ def run(config: ExtractConfig) -> None:
     try:
         _, outputs_fp = compute_stage_fingerprints(
             {},
-            {"sample_parquet": output},
+            {"sample_parquet": parquet_path(config.prefix)},
             checksum=config.checksum,
             threads=config.threads,
         )

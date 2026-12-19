@@ -162,7 +162,7 @@ def run(config: ReferenceConfig) -> Path:
         try:
             _, outputs_fp = compute_stage_fingerprints(
                 {},
-                {"reference_parquet": path},
+                {"reference_parquet": parquet_path(config.prefix)},
                 checksum=config.checksum,
                 threads=config.threads,
             )
