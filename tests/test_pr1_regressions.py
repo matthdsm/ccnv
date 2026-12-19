@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -38,7 +41,7 @@ from ccnv.models import (
     SegmentResult,
 )
 from ccnv.predict import _sample_gc_from_inputs
-from ccnv.qc.predict import build_predict_qc_payload
+from ccnv.qc.predict import build_predict_qc_payload, write_predict_qc_json
 from ccnv.reference import assemble_reference_table
 from ccnv.stats.mosaic import integrate_bounded_loglik_gl16_summary
 from ccnv.stats.prenatal_sca import (
@@ -672,6 +675,86 @@ class TestPR1NumericalRegressions(unittest.TestCase):
                 abs_tol=1e-12,
             )
         )
+
+    def test_gl16_summary_does_not_clip_decreasing_boundary_likelihood(self) -> None:
+        lam = 100.0
+        _, _, _, ci_lo, ci_hi = integrate_bounded_loglik_gl16_summary(
+            lambda x: -lam * x,
+            0.0,
+            1.0,
+            mode_hint=0.0,
+            peak_half_width=0.5,
+        )
+        norm_const = 1.0 - math.exp(-lam)
+        exp_lo = -math.log(1.0 - 0.025 * norm_const) / lam
+        exp_hi = -math.log(1.0 - 0.975 * norm_const) / lam
+        self.assertAlmostEqual(ci_lo, exp_lo, delta=1e-6)
+        self.assertAlmostEqual(ci_hi, exp_hi, delta=1e-5)
+
+    def test_sample_gc_from_inputs_prefers_override_with_fallbacks(self) -> None:
+        raw_sample = make_sample_buffers(
+            {"chr1": 15000},
+            bin_size=5000,
+            counts=[100, 100, 100],
+            frag_gc_sums=[41.0, 42.0, 43.0],
+        )
+        ref_table = pa.table(
+            {
+                "contig": pa.array(["chr1", "chr1", "chr1"]).dictionary_encode(),
+                "start": pa.array([0, 5000, 10000], type=pa.int64()),
+                "end": pa.array([5000, 10000, 15000], type=pa.int64()),
+                "gc": pa.array([0.50, 0.52, -1.0], type=pa.float64()),
+            }
+        )
+        override = np.array([0.33, np.nan, np.nan], dtype=np.float64)
+        gc = _sample_gc_from_inputs(raw_sample, ref_table, override_gc=override)
+        self.assertIsNotNone(gc)
+        assert gc is not None
+        self.assertAlmostEqual(float(gc[0]), 0.33, places=12)
+        self.assertAlmostEqual(float(gc[1]), 0.52, places=12)
+        self.assertAlmostEqual(float(gc[2]), 0.43, places=12)
+        with self.assertRaisesRegex(ValueError, "override_gc must have shape"):
+            _sample_gc_from_inputs(
+                raw_sample,
+                ref_table,
+                override_gc=np.array([0.33], dtype=np.float64),
+            )
+
+    def test_write_predict_qc_json_preserves_sca_prior_precision(self) -> None:
+        priors = resolve_sca_priors("F", env={"CCNV_SCA_PRIOR_XO": "1e-12"})
+        table = _make_predict_sample_table()
+        pr = FetalFractionResult(
+            "F",
+            0.123456789,
+            "FFA",
+            None,
+            0.123456789,
+            0.123456789,
+            1.0,
+            0.0,
+            0.004,
+            SCAResult("XX", False, 0.995, 0.1, priors=priors),
+        )
+        payload = build_predict_qc_payload("prenatal", table, (), prenatal_result=pr)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = Path(tmpdir) / "sample.ccnv.predict_qc.json"
+            write_predict_qc_json(out_path, payload)
+            data = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["prenatal"]["sca"]["priors"]["XO"], 1e-12)
+        self.assertEqual(data["prenatal"]["sca"]["priors"]["XX"], priors["XX"])
+        self.assertEqual(data["prenatal"]["active_ff"], round(0.123456789, 6))
+
+    def test_resolve_sca_priors_validates_opposite_sex_env_and_keeps_floor(
+        self,
+    ) -> None:
+        priors = resolve_sca_priors(
+            "F",
+            env={"CCNV_SCA_PRIOR_XO": "0.03", "CCNV_SCA_PRIOR_XXY": "0.05"},
+        )
+        self.assertAlmostEqual(priors["XO"], 0.03)
+        self.assertAlmostEqual(priors["XXY"], 1e-6)
+        with self.assertRaisesRegex(ValueError, "CCNV_SCA_PRIOR_XXY"):
+            resolve_sca_priors("F", env={"CCNV_SCA_PRIOR_XXY": "not-a-float"})
 
 
 if __name__ == "__main__":

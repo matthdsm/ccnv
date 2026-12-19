@@ -198,7 +198,7 @@ def _invert_posterior_cdf_quantiles(
         v = np.asarray(
             eval_loglik(mid + half * _QUAD_NODES_4), dtype=np.float64
         ).ravel()
-        uv = np.where(np.isfinite(v), np.exp(np.clip(v - ref_max, -700.0, 0.0)), 0.0)
+        uv = np.where(np.isfinite(v), np.exp(np.clip(v - ref_max, -700.0, 700.0)), 0.0)
         return float(np.sum(uv * (half * _QUAD_WEIGHTS_4)))
 
     qs: list[float] = []

@@ -298,12 +298,22 @@ def _normalize_branches_once(
 def _sample_gc_from_inputs(
     raw_sample: SampleBuffers,
     reference: pa.Table,
+    *,
+    override_gc: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64] | None:
-    """Align reference bin GC onto raw_sample with sample frag_gc_sum fallback."""
+    """Align override GC, reference bin GC, and frag_gc_sum fallback onto raw_sample."""
     n_rows = raw_sample.num_rows
     if n_rows == 0:
         return None
     gc_out = np.full(n_rows, np.nan, dtype=np.float64)
+    if override_gc is not None:
+        ov_arr = np.asarray(override_gc, dtype=np.float64)
+        if ov_arr.shape != (n_rows,):
+            raise ValueError(
+                f"override_gc must have shape ({n_rows},), got {ov_arr.shape}"
+            )
+        ov_hit = np.isfinite(ov_arr) & (ov_arr >= 0.0) & (ov_arr <= 1.0)
+        gc_out[ov_hit] = ov_arr[ov_hit]
     if (
         "gc" in reference.column_names
         and "contig" in reference.column_names
@@ -328,7 +338,11 @@ def _sample_gc_from_inputs(
             raw_sample.meta, ref_contigs, ref_starts, ref_ends, allow_alias=True
         )
         hit = (s_idx >= 0) & np.isfinite(ref_gc) & (ref_gc >= 0.0)
-        gc_out[s_idx[hit]] = ref_gc[hit]
+        if np.any(hit):
+            idx_hit = s_idx[hit]
+            need = ~np.isfinite(gc_out[idx_hit])
+            if np.any(need):
+                gc_out[idx_hit[need]] = ref_gc[hit][need]
     if raw_sample.frag_gc_sum is not None:
         c_arr = np.asarray(raw_sample.count, dtype=np.float64)
         fgc_arr = np.asarray(raw_sample.frag_gc_sum, dtype=np.float64)
@@ -499,7 +513,9 @@ def run(config: PredictConfig) -> PredictionOutputs:
             else 0.0
         )
         try:
-            sample_bin_gc = _sample_gc_from_inputs(raw_sample, inputs.reference)
+            sample_bin_gc = _sample_gc_from_inputs(
+                raw_sample, inputs.reference, override_gc=sample_gc
+            )
             segments, lod_metrics, extra_warnings = annotate_sample_prenatal_segments(
                 segments,
                 raw_sample,

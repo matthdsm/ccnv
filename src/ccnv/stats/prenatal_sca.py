@@ -68,7 +68,12 @@ def resolve_sca_priors(
     *,
     env: Mapping[str, str] | None = None,
 ) -> dict[SCACall, float]:
-    """Resolve sex-conditioned SCA prior probabilities from environment variables."""
+    """Resolve sex-conditioned SCA prior probabilities from environment variables.
+
+    All four per-state override variables are validated when set and non-empty so
+    malformed values fail fast on every sample. Same-sex overrides apply to the
+    active sex states while opposite-sex states remain at the fixed floor.
+    """
     if fetal_sex not in ("F", "M"):
         raise ValueError(f"fetal_sex must be 'F' or 'M', got {fetal_sex!r}")
     src = os.environ if env is None else env
@@ -85,14 +90,15 @@ def resolve_sca_priors(
     priors: dict[SCACall, float] = dict.fromkeys(
         _SCA_RAY_DIRECTIONS, _OPPOSITE_SEX_SCA_PRIOR
     )
-    for state in same_sex_aneuploid:
-        env_name = _SCA_STATE_PRIOR_ENVS[state]
+    for state, env_name in _SCA_STATE_PRIOR_ENVS.items():
         raw_state = src.get(env_name)
-        priors[state] = (
+        parsed = (
             _parse_prior_env(env_name, raw_state, upper=0.99)
             if raw_state is not None and raw_state.strip() != ""
-            else base_prior
+            else None
         )
+        if state in same_sex_aneuploid:
+            priors[state] = base_prior if parsed is None else parsed
     other_sum = sum(v for k, v in priors.items() if k != euploid)
     euploid_mass = 1.0 - other_sum
     if euploid_mass <= 1e-3:
