@@ -46,6 +46,7 @@ from ccnv.models import (
     BRANCH_PRENATAL_FFY,
     BranchFitArrays,
     PrenatalModelMetadata,
+    ReferenceError,
     SampleBuffers,
     SamplesheetEntry,
     decode_metadata,
@@ -224,6 +225,10 @@ def _fit_chry_ffy_stage(
     cohort_gc, cohort_mappability = tracks.gc, tracks.mappability
     n_samples = int(counts_5k.shape[1])
     n_chry_bins = int(np.count_nonzero(chry_mask_5k))
+    if n_chry_bins == 0:
+        raise ReferenceError(
+            "prenatal_ffy branch requires at least one chrY / sex_signal_contig bin"
+        )
     ffy_null_mean = np.zeros(n_chry_bins, dtype=np.float64)
     ffy_bio_disp = np.zeros(n_chry_bins, dtype=np.float32)
 
@@ -372,7 +377,7 @@ def _fit_chry_ffy_stage(
         elif y_f.size:
             yfrac_threshold = max(float(np.max(y_f)) * 2.0 + 1e-4, 0.002)
         else:
-            yfrac_threshold = 0.5 * float(np.min(y_m)) if y_m.size else 0.005
+            yfrac_threshold = max(0.5 * float(np.min(y_m)), 1e-4) if y_m.size else 0.005
     else:
         informative_mask = np.zeros(0, dtype=np.bool_)
         ffy_weights = np.zeros(0, dtype=np.float64)

@@ -294,6 +294,22 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
             dst_kappa = np.where(
                 den_k > 0.0, num_k / np.maximum(den_k, 1e-12), 1.0
             ).astype(np.float32)
+        dst_mean_mapq: NDArray[np.float32] | None = None
+        if bufs.mean_mapq is not None:
+            c_f64 = np.asarray(bufs.count, dtype=np.float64)
+            mm_f64 = np.asarray(bufs.mean_mapq, dtype=np.float64)
+            valid_mm = (
+                np.isfinite(c_f64)
+                & (c_f64 > 0.0)
+                & np.isfinite(mm_f64)
+                & (mm_f64 >= 0.0)
+            )
+            w_mm = np.where(valid_mm, c_f64, 0.0)
+            num_m = np.add.reduceat(np.where(valid_mm, w_mm * mm_f64, 0.0), r_idx)
+            den_m = np.add.reduceat(w_mm, r_idx)
+            dst_mean_mapq = np.where(
+                den_m > 0.0, num_m / np.maximum(den_m, 1e-12), -1.0
+            ).astype(np.float32)
         return SampleBuffers(
             meta=replace(meta, bin_size=target_bin_size),
             count=dst_count,
@@ -320,6 +336,7 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
             mapq_sum=dst_mapq,
             motif_groups=dst_motifs,
             kappa_frag=dst_kappa,
+            mean_mapq=dst_mean_mapq,
         )
 
     if (
@@ -377,6 +394,34 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
         non_nested_kappa = np.where(
             has_pos, num_all / np.maximum(den_all, 1e-12), 1.0
         ).astype(np.float32)
+    non_nested_mean_mapq: NDArray[np.float32] | None = None
+    if bufs.mean_mapq is not None and meta.contig_order:
+        num_m_parts: list[NDArray[np.float64]] = []
+        den_m_parts: list[NDArray[np.float64]] = []
+        off = 0
+        for name in meta.contig_order:
+            length = meta.contig_lengths[name]
+            src_n = (length + meta.bin_size - 1) // meta.bin_size
+            c_slice = bufs.count[off : off + src_n]
+            m_slice = bufs.mean_mapq[off : off + src_n]
+            off += src_n
+            s_src, e_src = bin_intervals(length, meta.bin_size)
+            s_dst, e_dst = bin_intervals(length, target_bin_size)
+            c_f = np.asarray(c_slice, dtype=np.float64)
+            m_f = np.asarray(m_slice, dtype=np.float64)
+            valid_m = np.isfinite(c_f) & (c_f > 0.0) & np.isfinite(m_f) & (m_f >= 0.0)
+            w_m = np.where(valid_m, c_f, 0.0)
+            num_m_parts.append(
+                rebin_counts(
+                    s_src, e_src, np.where(valid_m, w_m * m_f, 0.0), s_dst, e_dst
+                )
+            )
+            den_m_parts.append(rebin_counts(s_src, e_src, w_m, s_dst, e_dst))
+        num_m_all = np.concatenate(num_m_parts)
+        den_m_all = np.concatenate(den_m_parts)
+        non_nested_mean_mapq = np.where(
+            den_m_all > 0.0, num_m_all / np.maximum(den_m_all, 1e-12), -1.0
+        ).astype(np.float32)
     return SampleBuffers(
         meta=replace(meta, bin_size=target_bin_size, fragmentomics=None),
         count=dst_counts,
@@ -389,4 +434,5 @@ def rebin_sample_buffers(bufs: SampleBuffers, target_bin_size: int) -> SampleBuf
         mapq_sum=non_nested_mapq,
         motif_groups=None,
         kappa_frag=non_nested_kappa,
+        mean_mapq=non_nested_mean_mapq,
     )

@@ -174,6 +174,7 @@ def _coarsen_weighted(
             s_s[0] == d_s[0]
             and s_e[-1] == d_e[-1]
             and bool(np.array_equal(s_s[1:], s_e[:-1]))
+            and bool(np.array_equal(d_s[1:], d_e[:-1]))
         ):
             den = rebin_counts(s_s, s_e, w_bp, d_s, d_e)
             pos = den > 0.0
