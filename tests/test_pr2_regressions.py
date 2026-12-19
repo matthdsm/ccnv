@@ -15,7 +15,10 @@ from scipy.stats import norm
 
 from ccnv._core import FRAG_BAND_EDGES
 from ccnv.features.binning import build_coordinate_grid
-from ccnv.features.cnv_branches import _pre_pca_repeat_outlier_mask
+from ccnv.features.cnv_branches import (
+    _pre_pca_repeat_outlier_mask,
+    fit_cnv_branches,
+)
 from ccnv.features.cohort import Cohort
 from ccnv.features.cohort_prenatal import build_fisher_weighted_cohort
 from ccnv.features.fragmentomics import (
@@ -46,6 +49,7 @@ from ccnv.models import (
     FetalFractionResult,
     FragmentomicsMetadata,
     PrenatalModelMetadata,
+    ReferenceConfig,
     SamplesheetEntry,
     SCAResult,
     SchemaError,
@@ -696,6 +700,64 @@ class TestP21P22RepeatMaskAndTrimmedVar(unittest.TestCase):
         )
         self.assertTrue(bool(np.all(masked[:5])))
         self.assertFalse(bool(np.any(masked[5:])))
+
+    def test_fit_cnv_branches_repeat_mask_summary_includes_pre_pca_mask(self) -> None:
+        rng = np.random.default_rng(19)
+        n_per_chr, n_samples = 100, 30
+        n_bins = 2 * n_per_chr
+        contigs = ("chr1",) * n_per_chr + ("chr2",) * n_per_chr
+        starts = np.concatenate(
+            [
+                np.arange(n_per_chr, dtype=np.int64) * 50_000,
+                np.arange(n_per_chr, dtype=np.int64) * 50_000,
+            ]
+        )
+        ends = starts + 50_000
+        counts = rng.poisson(40.0, size=(n_bins, n_samples)).astype(np.float32)
+        for b in range(5):
+            counts[b] = rng.poisson(
+                40.0 * rng.choice([0.1, 1.0, 3.0], size=n_samples)
+            ).astype(np.float32)
+        cohort = Cohort(
+            counts=counts,
+            contigs=contigs,
+            starts=starts,
+            ends=ends,
+            contig_lengths={
+                "chr1": n_per_chr * 50_000,
+                "chr2": n_per_chr * 50_000,
+            },
+            bin_size=50_000,
+            paths=tuple(Path(f"s{i}.ccnv") for i in range(n_samples)),
+            ref_mean_mapq=np.full(n_bins, 60.0, dtype=np.float32),
+        )
+        res = fit_cnv_branches(
+            cohort,
+            config=ReferenceConfig(bin_size=50_000, mode="germline"),
+            is_flat=False,
+            autosomes=("chr1", "chr2"),
+            sex_contigs=(),
+            signal=None,
+            sexes=None,
+            inference=None,
+            cohort_gc=None,
+            cohort_map=None,
+            cohort_n_mask=None,
+            cohort_gc_q=None,
+        )
+        auto_masked = res.branches[0].masked
+        self.assertIsNotNone(res.repeat_mask_summary)
+        assert res.repeat_mask_summary is not None
+        self.assertTrue(bool(np.all(auto_masked[:5])))
+        self.assertGreaterEqual(res.repeat_mask_summary["autosomal"], 5)
+        self.assertEqual(
+            res.repeat_mask_summary["autosomal"],
+            int(np.count_nonzero(auto_masked)),
+        )
+        self.assertEqual(
+            res.repeat_mask_summary["total"],
+            res.repeat_mask_summary["autosomal"],
+        )
 
     def test_trimmed_variance_debiasing_and_df_factor_cap(self) -> None:
         rng = np.random.default_rng(55)

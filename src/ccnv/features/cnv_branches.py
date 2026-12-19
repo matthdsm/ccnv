@@ -183,7 +183,7 @@ class _BranchFitOutcome:
     fit: BranchFitArrays
     pca_rank: int
     sys_var_log2: float
-    dispersion_masked: int
+    repeat_masked: int
     anchor: _AutosomalBranchAnchor | None = None
 
 
@@ -506,6 +506,7 @@ def _fit_branch(
         logger.debug("branch %s: mask kept %d/%d bins", branch, u_count, n_bins)
         cov_mat = _branch_covariate_matrix(usable, b_gc, b_map, b_flen, b_ep, anchor)
 
+        n_pre_masked = 0
         if is_flat:
             b_pca_mean = np.zeros(n_bins, dtype=np.float32)
             b_pca_mean[usable] = np.float32(0.5 if branch == BRANCH_MALE_SEX else 1.0)
@@ -591,7 +592,8 @@ def _fit_branch(
                 pre_mask = _pre_pca_repeat_outlier_mask(
                     counts, expected, usable, kappa_frag=b_kap
                 )
-                if np.any(pre_mask):
+                n_pre_masked = int(np.count_nonzero(pre_mask))
+                if n_pre_masked > 0:
                     usable = usable & ~pre_mask
                     u_idx = np.flatnonzero(usable)
                     u_count = int(u_idx.size)
@@ -601,7 +603,7 @@ def _fit_branch(
                     logger.debug(
                         "branch %s: pre-PCA repeat mask excluded %d bins (%d remain)",
                         branch,
-                        int(np.count_nonzero(pre_mask)),
+                        n_pre_masked,
                         u_count,
                     )
                 pca_res = fit_whitened_pca(
@@ -813,7 +815,7 @@ def _fit_branch(
         fit=fit,
         pca_rank=raw_rank,
         sys_var_log2=float(sys_var_log2),
-        dispersion_masked=n_disp_masked,
+        repeat_masked=n_pre_masked + n_disp_masked,
         anchor=out_anchor,
     )
 
@@ -895,10 +897,8 @@ def fit_cnv_branches(
     branch_sys_var_log2 = {out.fit.branch: out.sys_var_log2 for out in outcomes}
     repeat_mask_summary: dict[str, int] | None = None
     if not is_flat:
-        repeat_mask_summary = {
-            out.fit.branch: out.dispersion_masked for out in outcomes
-        }
-        repeat_mask_summary["total"] = sum(out.dispersion_masked for out in outcomes)
+        repeat_mask_summary = {out.fit.branch: out.repeat_masked for out in outcomes}
+        repeat_mask_summary["total"] = sum(out.repeat_masked for out in outcomes)
 
     return CnvBranchFitResult(
         branches=tuple(out.fit for out in outcomes),
