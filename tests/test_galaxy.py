@@ -244,7 +244,7 @@ def _command_cases(
         fasta_cond=fa_cached,
     )
     r0 = _ad(
-        "bin_size=5000;checksum=--checksum;loglevel=WARNING",
+        "bin_size=;checksum=--checksum;loglevel=WARNING",
         source_cond=src_min,
         mode_cond=_ad("mode=germline"),
         covariates=cov_min,
@@ -807,6 +807,10 @@ class TestGalaxyToolSuite(unittest.TestCase):
                         self.assertIn("--no-checksum", argv)
                     if label == "ref_gc_max":
                         self.assertTrue((work_dir / "reference.fa.fai").is_symlink())
+                    if label == "reference_min":
+                        self.assertNotIn("--bin-size", argv)
+                    if label == "reference_max":
+                        self.assertIn("--bin-size", argv)
                     if xml_name == "ccnv_reference.xml":
                         self.assertGreaterEqual(
                             len(load_samplesheet(work_dir / "samplesheet.json")), 1

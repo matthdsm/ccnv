@@ -51,7 +51,9 @@
     #if $mode_cond.mode == "prenatal":
         cmd+=(--prenatal-binsize '$mode_cond.prenatal_binsize');
     #end if
-    cmd+=(--bin-size '$bin_size');
+    #if str($bin_size) not in ("", "None"):
+        cmd+=(--bin-size '$bin_size');
+    #end if
     #if str($contigs.autosomal_contig).strip():
         #for $contig in str($contigs.autosomal_contig).replace(",", " ").split():
             cmd+=(--autosomal-contig='$contig');
@@ -131,7 +133,7 @@
                 <param argument="--prenatal-binsize" type="integer" value="100000" min="1" label="Prenatal coarse bin size (bp)" help="Target bin size in base pairs (must be &gt;= --bin-size) for coarsening autosomal and chrX counts for FFA and FFX models."/>
             </when>
         </conditional>
-        <param argument="--bin-size" type="integer" value="5000" min="1" label="Target bin size (bp)" help="Primary bin width for the reference model. Compatible sample Parquets are rebinned in memory if needed."/>
+        <param argument="--bin-size" type="integer" optional="true" value="" min="1" label="Target bin size (bp, optional)" help="Primary bin width for the reference model; leave empty to use the cohort native bin size (or 5000 bp for flat FASTA). Compatible sample Parquets are rebinned in memory if needed."/>
         <expand macro="covariate_tracks_macro"/>
         <section name="contigs" title="Contig and sex inference options" expanded="false">
             <param argument="--autosomal-contig" type="text" optional="true" value="" label="Autosomal contigs (optional, comma- or space-separated)" help="Override default autosome detection (e.g. chr1,chr2,chr3).">
@@ -236,7 +238,7 @@
 
 ``ccnv reference`` builds a reusable Schema v3.0.0 CNV reference model (``.ccnv``) from a cohort of control sample Parquets or a flat reference FASTA (germline mode only).
 
-In cohort mode, it performs pre-reference cohort anomaly screening, 1 Mb super-block DESeq2 depth scaling, optional GC/mappability/fragmentomic Poisson bias regression, sex inference and outlier quarantine, Gavish-Donoho SVHT PCA denoising, autosomal-anchored off-chromosome Prototype Graph construction, pre-EB repeat auto-masking, Smyth Empirical Bayes biological overdispersion shrinkage, arm-scale systematic variance calibration (``branch_sys_var_log2``), and cohort-pooled ``ref_mean_mapq`` aggregation. In ``prenatal`` mode, it additionally fits closed-form Poisson MSY ``FFY``, unified 100 kb ``FFA`` and ``FFX`` regressions, fetal/maternal fragment-length density deconvolution, 24-band Fisher read weights, within-sample Dirichlet-Multinomial dispersion and 8-motif densities, and the 35-feature ``FF_size`` ensemble.
+In cohort mode, it performs pre-reference cohort anomaly screening, 1 Mb super-block DESeq2 depth scaling, optional GC/mappability/fragmentomic Poisson bias regression, sex inference and outlier quarantine, Gavish-Donoho SVHT PCA denoising, autosomal-anchored off-chromosome Prototype Graph construction, pre-PCA and pre-EB repeat auto-masking, Smyth Empirical Bayes biological overdispersion shrinkage, arm-scale systematic variance calibration (``branch_sys_var_log2``), and cohort-pooled ``ref_mean_mapq`` aggregation. In ``prenatal`` mode, it additionally fits closed-form Poisson MSY ``FFY``, unified 100 kb ``FFA`` and ``FFX`` regressions, fetal/maternal fragment-length density deconvolution, 24-band Fisher read weights, within-sample Dirichlet-Multinomial dispersion and 8-motif densities, and the 35-feature ``FF_size`` ensemble.
 
 **Outputs**
 
