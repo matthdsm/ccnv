@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-19
+
 ### Added
 
 - **MAPQ Precision Weighting & 8-Channel Cleavage Motifs**: Extended sample Parquet files with `mapq_sum` and `motif_groups` and references with `ref_mean_mapq`, enabling continuous MAPQ weighting and single-end 5' cleavage motif origin calling.
@@ -127,7 +129,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Reports, Visualization & QC**: Indexed BED tracks, optional VCFv4.2 calls, interactive Plotly WebGL HTML genome plots with cytoband ideograms, and structured JSON QC reports with `ref-qc` usability verdicts.
 - **Galaxy Suite, Docs & Packaging**: Four-tool IUC-compatible Galaxy suite, full documentation site, multi-platform Python wheels, and multi-architecture GHCR Docker images.
 
-[Unreleased]: https://github.com/matthdsm/ccnv/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/matthdsm/ccnv/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/matthdsm/ccnv/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/matthdsm/ccnv/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/matthdsm/ccnv/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/matthdsm/ccnv/compare/v1.1.0...v1.2.0
